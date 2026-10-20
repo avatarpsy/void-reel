@@ -1254,6 +1254,20 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                     modifiedAt: Date.now(),
                   },
                 }));
+                // A take from the person's phone must outlive this tab: the
+                // page deletes its inbox row as soon as we answer, so save the
+                // project now (as the Record button does) or the take exists
+                // only in this browser. Found with the founder's first iPhone
+                // take, 20 Oct 2026.
+                if (category === RECORDINGS_CATEGORY) {
+                  try {
+                    const proj = useProjectStore.getState().project;
+                    if (sharedProjectId()) await useProjectStore.getState().forceSave();
+                    else await autoSaveManager.forceSave(proj);
+                  } catch (e) {
+                    console.warn("[add-media-from-url] save after recording failed", e);
+                  }
+                }
                 reply({ type: "voidspace:media-added", requestId: msg.requestId, ok: true, mediaId: result.actionId });
               } else {
                 const e: any = result.error;
