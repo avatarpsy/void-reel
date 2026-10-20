@@ -53,6 +53,7 @@ import {
 } from "@openreel/ui";
 import { useKieAIStore } from "../../stores/kieai-store";
 import { mediaName, mediaId } from "../../utils/media-name";
+import { groupMediaSections } from "../../services/media-sections";
 
 const formatDuration = (seconds: number): string => {
   const mins = Math.floor(seconds / 60);
@@ -1555,42 +1556,14 @@ export const AssetsPanel: React.FC = () => {
               <EmptyState embedded={isEmbedded} onPick={() => openMediaPicker()} />
             ) : (() => {
               // Bucket items by `category` (Voidspace stamps these:
-              // "Scene Videos", "Narrations", "Music"). Items without a
-              // category fall into "Imported" so user-uploaded files
-              // stay visually distinct from generated content. Within
-              // a bucket, sort by sceneNumber when present so the
-              // panel matches the timeline left-to-right.
-              const buckets = new Map<string, typeof filteredItems>();
-              for (const item of filteredItems) {
-                const key = String(item.category || "Imported");
-                if (!buckets.has(key)) buckets.set(key, []);
-                buckets.get(key)!.push(item);
-              }
-              for (const [, arr] of buckets) {
-                arr.sort((a, b) => {
-                  const an = a.sceneNumber ?? Number.POSITIVE_INFINITY;
-                  const bn = b.sceneNumber ?? Number.POSITIVE_INFINITY;
-                  if (an !== bn) return an - bn;
-                  return mediaName(a).localeCompare(mediaName(b));
-                });
-              }
-              // Stable section order: Voidspace categories first, then
-              // any other category alphabetically, then user imports.
-              const ORDER = ["Scene Videos", "Narrations", "Voice", "Music", "Frames"];
-              const sectionKeys = Array.from(buckets.keys()).sort((a, b) => {
-                const ai = ORDER.indexOf(a);
-                const bi = ORDER.indexOf(b);
-                if (ai !== -1 && bi !== -1) return ai - bi;
-                if (ai !== -1) return -1;
-                if (bi !== -1) return 1;
-                if (a === "Imported") return 1;
-                if (b === "Imported") return -1;
-                return a.localeCompare(b);
-              });
+              // "Scene Videos", "Narrations", "Music"; the person's own
+              // takes are "Recordings"). Items without a category fall
+              // into "Imported". Recordings come first, newest take on
+              // top; other sections keep scene order (services/media-sections.ts).
+              const sections = groupMediaSections(filteredItems, mediaName);
               return (
                 <div className="flex flex-col gap-4">
-                  {sectionKeys.map((section) => {
-                    const items = buckets.get(section)!;
+                  {sections.map(({ section, items }) => {
                     return (
                       <div key={section} className="flex flex-col gap-2">
                         <div className="flex items-center justify-between sticky top-0 z-10 bg-background-secondary/95 backdrop-blur py-1">

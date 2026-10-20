@@ -50,6 +50,7 @@ import { HistoryPanel } from "./inspector/HistoryPanel";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import { toast } from "../../stores/notification-store";
 import { useSettingsStore } from "../../stores/settings-store";
+import { RECORDINGS_CATEGORY } from "../../services/media-sections";
 import { useAnalytics, AnalyticsEvents } from "../../hooks/useAnalytics";
 import { startTour, ONBOARDING_KEY, startMoGraphTour, MOGRAPH_TOUR_KEY } from "./tour";
 import {
@@ -887,28 +888,37 @@ export const Toolbar: React.FC = () => {
       const primaryFile = new File([screenBlob], `${primaryLabel}_${timestamp}.webm`, {
         type: screenBlob.type || (isAudio ? "audio/webm" : "video/webm"),
       });
+      // File every take where the person will look for it, with the time it
+      // was made. An audio-only recording IS the user's voice: "Voice" (the
+      // narration tools read that category; the disk save below uses the
+      // `narration` kind so it ALSO shows in the cross-project Library). A
+      // camera or screen take goes under "Recordings", which the Media tab
+      // lists first, newest on top (services/media-sections.ts). Before this,
+      // video takes landed in the generic "Imported" bucket at the bottom.
+      const addedAt = Date.now();
+      const tagTake = (id: string, category: string, role?: string) => {
+        useProjectStore.setState((s: any) => ({
+          project: {
+            ...s.project,
+            mediaLibrary: {
+              ...s.project.mediaLibrary,
+              items: (s.project.mediaLibrary?.items ?? []).map((m: any) =>
+                m.id === id
+                  ? { ...m, category, ...(role ? { role: m.role ?? role } : {}), addedAt: m.addedAt ?? addedAt }
+                  : m,
+              ),
+            },
+            modifiedAt: Date.now(),
+          },
+        }));
+      };
+
       const primaryResult = await importMedia(primaryFile);
       if (primaryResult.success) {
         importCount++;
-        // An audio-only recording IS the user's voice — file it under "Voice"
-        // in the Media tab (instead of the generic "Imported" bucket it landed
-        // in, which is why it seemed to "disappear"). The disk save below uses
-        // the `narration` kind so it ALSO shows in the cross-project Library
-        // under Voice. Webcam/screen takes keep their default category.
-        if (isAudio && primaryResult.actionId) {
-          const vid = primaryResult.actionId;
-          useProjectStore.setState((s: any) => ({
-            project: {
-              ...s.project,
-              mediaLibrary: {
-                ...s.project.mediaLibrary,
-                items: (s.project.mediaLibrary?.items ?? []).map((m: any) =>
-                  m.id === vid ? { ...m, category: "Voice", role: m.role ?? "voice" } : m,
-                ),
-              },
-              modifiedAt: Date.now(),
-            },
-          }));
+        if (primaryResult.actionId) {
+          if (isAudio) tagTake(primaryResult.actionId, "Voice", "voice");
+          else tagTake(primaryResult.actionId, RECORDINGS_CATEGORY);
         }
       } else {
         errors.push(
@@ -924,6 +934,7 @@ export const Toolbar: React.FC = () => {
         const webcamResult = await importMedia(webcamFile);
         if (webcamResult.success) {
           importCount++;
+          if (webcamResult.actionId) tagTake(webcamResult.actionId, RECORDINGS_CATEGORY);
         } else {
           errors.push(
             webcamResult.error?.message || "Failed to import webcam recording",
@@ -987,8 +998,10 @@ export const Toolbar: React.FC = () => {
           savedToCloud
             ? "Voice take added to assets and saved to your library."
             : webcamBlob && webcamBlob.size > 0
-              ? "Screen and webcam added to assets. Use the timeline to composite them."
-              : `${primaryLabel} recording added to assets.`,
+              ? "Screen and webcam are in Media, under Recordings."
+              : isAudio
+                ? "Your voice take is in Media, under Voice."
+                : `Your ${primaryLabel.toLowerCase()} take is in Media, under Recordings.`,
         );
       } else if (errors.length > 0) {
         toast.error("Import failed", errors.join(". "));

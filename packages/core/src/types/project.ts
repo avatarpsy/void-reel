@@ -139,6 +139,12 @@ export interface MediaItem {
    * land in tidy buckets the moment they appear.
    */
   readonly category?: string;
+  /**
+   * When the item was added to this project (ms since epoch). Set on the
+   * person's own recordings (web takes and takes sent from the phone) so the
+   * "Recordings" section lists the newest take first. Persisted in project JSON.
+   */
+  readonly addedAt?: number;
   /** Scene number this asset belongs to (1-indexed). Voidspace only. */
   readonly sceneNumber?: number;
   /**

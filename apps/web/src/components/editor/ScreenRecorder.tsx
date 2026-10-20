@@ -12,6 +12,7 @@ import {
   Settings,
   AlertCircle,
   ScrollText,
+  Smartphone,
 } from "lucide-react";
 import { useRecorderStore } from "../../stores/recorder-store";
 import { useProjectStore } from "../../stores/project-store";
@@ -29,6 +30,13 @@ import { RecordingControls } from "./RecordingControls";
 import { Teleprompter } from "./Teleprompter";
 import { ensureWhisperModel } from "../../services/teleprompter-asr";
 import { toast } from "../../stores/notification-store";
+import {
+  canRecordOnPhone,
+  sendRecordOnPhone,
+  PHONE_EXPLAINER,
+  PHONE_SENT_MESSAGE,
+  type PhoneResult,
+} from "../../services/record-on-phone";
 import {
   Dialog,
   DialogContent,
@@ -114,6 +122,18 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
   // no screen sharing, so only the modes this browser can do are offered.
   const modeOptions = MODE_OPTIONS.filter((m) => ScreenRecorderService.isSupported(m.value));
   const isSupported = ScreenRecorderService.isSupported(options.mode ?? "screen");
+  /**
+   * "Phone": send a notification to the person's phone and record there. Needs
+   * no camera or screen access here, so it is offered on every browser, but
+   * only inside the studio page, which is what can reach the phone. Kept out
+   * of the saved recorder options on purpose: the next open starts on a real
+   * recording mode, not on a send button.
+   */
+  const phoneAvailable = React.useMemo(() => canRecordOnPhone(), []);
+  const [phoneMode, setPhoneMode] = useState(false);
+  const [phoneSend, setPhoneSend] = useState<
+    { state: "idle" } | { state: "sending" } | ({ state: "done" } & PhoneResult)
+  >({ state: "idle" });
   /** A camera take that came out as a near-still: the user decides, we never drop it. */
   const [badTake, setBadTake] = useState<{ result: RecordingResult; message: string } | null>(null);
   const features = ScreenRecorderService.getSupportedFeatures();
@@ -169,15 +189,17 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
   }, [isOpen, teleprompterEnabled]);
 
   const mode: RecordingMode = options.mode ?? "screen";
-  const showScreenSettings = mode === "screen" || mode === "both";
-  const showWebcam = mode === "camera" || mode === "both";
-  const showAudioOnly = mode === "audio";
+  const showScreenSettings = !phoneMode && (mode === "screen" || mode === "both");
+  const showWebcam = !phoneMode && (mode === "camera" || mode === "both");
+  const showAudioOnly = !phoneMode && mode === "audio";
   // Every mode but screen-only always records the mic; screen-only has a toggle.
   const micUsed = options.audio.microphone || mode !== "screen";
 
   // Picking a mode keeps the legacy webcam.enabled / microphone flags in sync so
   // the rest of the recorder + previews behave consistently.
   const setMode = (next: RecordingMode) => {
+    setPhoneMode(false);
+    setPhoneSend({ state: "idle" });
     setOptions({
       mode: next,
       webcam: { ...options.webcam, enabled: next === "camera" || next === "both" },
@@ -215,12 +237,41 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
 
   // The saved mode may not work in this browser (screen on a phone): switch to
   // the first one that does. Runs after the effect above, so its preview wins.
+  // A browser that can record nothing at all still has the phone.
   useEffect(() => {
     if (isOpen && !ScreenRecorderService.isSupported(mode) && modeOptions.length > 0) {
       setMode(modeOptions[0].value);
+    } else if (isOpen && modeOptions.length === 0 && phoneAvailable) {
+      choosePhone();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
+
+  // Every open starts fresh: not on the phone panel, no old "Sent" line.
+  useEffect(() => {
+    if (!isOpen) {
+      setPhoneMode(false);
+      setPhoneSend({ state: "idle" });
+    }
+  }, [isOpen]);
+
+  /** Show the phone panel; the camera preview is not needed for it. */
+  function choosePhone() {
+    stopPreview();
+    setPhoneMode(true);
+    setPhoneSend({ state: "idle" });
+  }
+
+  const handleSendToPhone = async () => {
+    if (phoneSend.state === "sending") return;
+    setPhoneSend({ state: "sending" });
+    const r = await sendRecordOnPhone({ script: teleprompterScript, aspect: projectAspectLabel });
+    setPhoneSend({
+      state: "done",
+      ok: r.ok,
+      message: r.ok ? PHONE_SENT_MESSAGE : r.message || "Couldn't reach your phone. Try again.",
+    });
+  };
 
   useEffect(() => {
     if (!isOpen) {
@@ -372,7 +423,7 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
             without this the fixed-centered Radix content overflows top AND
             bottom and the footer's Start Recording button is unreachable. */}
         <div className="p-6 space-y-6 flex-1 overflow-y-auto min-h-0">
-          {!isSupported && (
+          {!isSupported && !phoneMode && (
             <div className="flex items-start gap-3 p-4 bg-error/10 border border-error/30 rounded-lg">
               <AlertCircle
                 size={20}
@@ -390,7 +441,7 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
             </div>
           )}
 
-          {error && (
+          {error && !phoneMode && (
             <div className="flex items-start gap-3 p-4 bg-error/10 border border-error/30 rounded-lg">
               <AlertCircle
                 size={20}
@@ -413,14 +464,16 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
             </div>
             <div
               className="grid gap-2"
-              style={{ gridTemplateColumns: `repeat(${Math.max(1, modeOptions.length)}, minmax(0, 1fr))` }}
+              style={{
+                gridTemplateColumns: `repeat(${Math.max(1, modeOptions.length + (phoneAvailable ? 1 : 0))}, minmax(0, 1fr))`,
+              }}
             >
               {modeOptions.map(({ value, label, Icon }) => (
                 <button
                   key={value}
                   onClick={() => setMode(value)}
-                  className={`flex flex-col items-center justify-center gap-1.5 p-3 rounded-lg border transition-all ${
-                    mode === value
+                  className={`flex flex-col items-center justify-center gap-1.5 px-1 py-3 rounded-lg border transition-all ${
+                    !phoneMode && mode === value
                       ? "bg-primary/10 border-primary text-primary"
                       : "bg-background-tertiary border-border text-text-secondary hover:border-text-muted"
                   }`}
@@ -429,6 +482,19 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
                   <span className="text-xs font-medium">{label}</span>
                 </button>
               ))}
+              {phoneAvailable && (
+                <button
+                  onClick={choosePhone}
+                  className={`flex flex-col items-center justify-center gap-1.5 px-1 py-3 rounded-lg border transition-all ${
+                    phoneMode
+                      ? "bg-primary/10 border-primary text-primary"
+                      : "bg-background-tertiary border-border text-text-secondary hover:border-text-muted"
+                  }`}
+                >
+                  <Smartphone size={18} />
+                  <span className="text-xs font-medium">Phone</span>
+                </button>
+              )}
             </div>
             {showAudioOnly && (
               <p className="text-[10px] text-text-muted">
@@ -436,6 +502,30 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
               </p>
             )}
           </div>
+
+          {phoneMode && (
+            <div className="space-y-3">
+              <p className="text-sm text-text-secondary">{PHONE_EXPLAINER}</p>
+              <div>
+                <label className="block text-xs text-text-muted mb-2" htmlFor="phone-lines">
+                  Your lines (optional)
+                </label>
+                <textarea
+                  id="phone-lines"
+                  value={teleprompterScript}
+                  onChange={(e) => setTeleprompter({ script: e.target.value })}
+                  placeholder="What you want to say. It shows on your phone while you record."
+                  rows={4}
+                  className="w-full bg-background-tertiary border border-border rounded-lg p-3 text-sm text-text-primary placeholder:text-text-muted resize-y focus:outline-none focus:border-primary"
+                />
+              </div>
+              {phoneSend.state === "done" && (
+                <p role="status" className={`text-sm ${phoneSend.ok ? "text-green-500" : "text-error"}`}>
+                  {phoneSend.message}
+                </p>
+              )}
+            </div>
+          )}
 
           {showScreenSettings && (
           <div className="space-y-4">
@@ -499,6 +589,7 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
           </div>
           )}
 
+          {!phoneMode && (
           <div className="space-y-4">
             <div className="flex items-center gap-2 text-sm font-medium text-text-primary">
               <Settings size={16} />
@@ -580,6 +671,7 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
               </p>
             )}
           </div>
+          )}
 
           {showWebcam && (
           <div className="space-y-4">
@@ -730,7 +822,7 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
 
         <div className="flex items-center justify-between p-4 border-t border-border bg-background-tertiary flex-shrink-0">
           <p className="text-xs text-text-muted">
-            Recording will start after a 3-second countdown
+            {phoneMode ? "" : "Recording will start after a 3-second countdown"}
           </p>
 
           <div className="flex gap-3">
@@ -738,8 +830,18 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
               onClick={handleCancel}
               className="px-4 py-2 text-sm text-text-secondary hover:text-text-primary transition-colors"
             >
-              Cancel
+              {phoneMode && phoneSend.state === "done" && phoneSend.ok ? "Close" : "Cancel"}
             </button>
+            {phoneMode ? (
+              <button
+                onClick={handleSendToPhone}
+                disabled={phoneSend.state === "sending"}
+                className="flex items-center gap-2 px-5 py-2 bg-primary hover:bg-primary-hover text-white font-bold rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Smartphone size={14} />
+                <span>{phoneSend.state === "sending" ? "Sending…" : "Send to my phone"}</span>
+              </button>
+            ) : (
             <button
               onClick={handleStartRecording}
               disabled={!isSupported || status === "requesting"}
@@ -757,6 +859,7 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
                 </>
               )}
             </button>
+            )}
           </div>
         </div>
       </DialogContent>

@@ -11,7 +11,8 @@ import { useEngineStore } from "./stores/engine-store";
 import { liveSwapAuthority, LIVE_SWAP_AUTHORITY_TTL_MS, normSwapUrl, recordLiveSwap } from "./services/live-swap-authority";
 import { planTakeWindow } from "./services/replace-clip-take";
 import { ensureUrlMedia } from "./services/url-media";
-import { applyBoardUpdatesFor, isBoardLinkedClip, linkClipToShot, markBoardProjectReady, type BoardUpdate } from "./services/board-updates";
+import { applyBoardUpdatesFor, isBoardLinkedClip, linkClipToShot, markBoardProjectReady, whenBoardProjectReady, type BoardUpdate } from "./services/board-updates";
+import { RECORDINGS_CATEGORY, recentRecordings } from "./services/media-sections";
 const SharedVideo = lazy(() => import('./SharedVideo'));
 import { sharedProjectId, installSharePreparation } from '@openreel/asset-browser';
 import { useVoidspaceStore } from "./stores/voidspace-store";
@@ -1034,6 +1035,9 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                   };
                 })(),
                 mediaCount: proj.mediaLibrary?.items?.length ?? 0,
+                // The person's own takes (Media → Recordings), newest first,
+                // so the agent can find "my recording" and place it by mediaId.
+                recordings: recentRecordings((proj.mediaLibrary?.items ?? []) as any),
                 textClipCount: captionClips.length,
                 // WHERE THIS FILM CAME FROM. Empty for a project that was not
                 // compiled from a storyboard, which is how the host page knows
@@ -1141,6 +1145,8 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               width: m.width ?? null,
               height: m.height ?? null,
               hasAudio: m.hasAudio ?? null,
+              category: m.category ?? null,
+              ...(typeof m.addedAt === "number" ? { addedAt: m.addedAt } : {}),
             }));
             reply({ type: "voidspace:media", requestId: msg.requestId, items });
             break;
@@ -1166,9 +1172,22 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
              * an anonymous video that covers the picture and can never be
              * edited — which is what it used to do.
              */
-            const { url, name, graphic } = msg as {
+            /**
+             * `category` — the Media-tab section to file it under (default
+             * "Imported", or "Graphics" for a block). A take the person sent
+             * from their phone comes as "Recordings": stamped with `addedAt`
+             * so it lists first, newest on top.
+             *
+             * `projectId` — when given, the import waits for that project to
+             * finish loading and refuses if this editor holds another one, so
+             * a take is never imported into a project that is about to be
+             * replaced by the load (and then lost).
+             */
+            const { url, name, graphic, category: wantCategory, projectId: forProject } = msg as {
               url?: string;
               name?: string;
+              category?: string;
+              projectId?: string;
               graphic?: { block?: string; slots?: Record<string, string>; mode?: string; aspect?: string; source?: string; timing?: Record<string, { delay?: number; speed?: number }> };
             };
             if (!url || typeof url !== "string") {
@@ -1188,7 +1207,14 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                     ...(graphic.mode === "bake" ? {} : { alpha: true }),
                   }
                 : null;
+            const category =
+              typeof wantCategory === "string" && wantCategory.trim()
+                ? wantCategory.trim().slice(0, 40)
+                : null;
             try {
+              if (typeof forProject === "string" && forProject) {
+                await whenBoardProjectReady(forProject, 45_000);
+              }
               const { fetchMediaBlob } = await import("./services/voidspace-loader");
               const blob = await fetchMediaBlob(url);
               if (!blob) {
@@ -1214,7 +1240,10 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                           ? {
                               ...m,
                               originalUrl: m.originalUrl ?? url,
-                              category: m.category ?? (graphicTag ? "Graphics" : "Imported"),
+                              category: m.category ?? category ?? (graphicTag ? "Graphics" : "Imported"),
+                              ...(category === RECORDINGS_CATEGORY && m.addedAt == null
+                                ? { addedAt: Date.now() }
+                                : {}),
                               ...(graphicTag
                                 ? { metadata: { ...m.metadata, graphic: graphicTag } }
                                 : {}),
