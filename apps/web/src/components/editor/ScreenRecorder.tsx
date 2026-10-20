@@ -239,7 +239,11 @@ export const ScreenRecorder: React.FC<ScreenRecorderProps> = ({
   // the first one that does. Runs after the effect above, so its preview wins.
   // A browser that can record nothing at all still has the phone.
   useEffect(() => {
-    if (isOpen && !ScreenRecorderService.isSupported(mode) && modeOptions.length > 0) {
+    // A VERTICAL project is someone talking to camera, not a screen capture:
+    // opening on Screen at 1920x1080 (the default) was the wrong first offer.
+    if (isOpen && projectAspect < 0.9 && mode === "screen" && ScreenRecorderService.isSupported("camera")) {
+      setMode("camera");
+    } else if (isOpen && !ScreenRecorderService.isSupported(mode) && modeOptions.length > 0) {
       setMode(modeOptions[0].value);
     } else if (isOpen && modeOptions.length === 0 && phoneAvailable) {
       choosePhone();
