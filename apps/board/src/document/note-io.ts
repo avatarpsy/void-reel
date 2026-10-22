@@ -282,6 +282,16 @@ export async function noteToMarkdown(board: MountedBoard, noteId: string): Promi
   const { toDraftModel } = await import('@blocksuite/store');
   const snapshot = transformer.blockToSnapshot(toDraftModel(model as any));
   if (!snapshot) return '';
+  /**
+   * ── AN EDGELESS-ONLY NOTE IS STILL THE DOCUMENT (22 Oct 2026) ─────────────
+   * BlockSuite's markdown adapter skips a note whose `displayMode` is
+   * "edgeless" — in AFFiNE that note lives only on the canvas, not in the page.
+   * The board agent made the Morning Chai review that way, so every export of
+   * it came back empty and "Download → Word" did nothing. On this board every
+   * note IS a document, and the one being exported is what was asked for.
+   */
+  const props = (snapshot as any).props;
+  if (props && props.displayMode === 'edgeless') props.displayMode = 'both';
 
   // Library images become `![](url)` rather than `assets/x.png` — a path into a
   // zip that does not exist outside an export, and useless to the agent.
