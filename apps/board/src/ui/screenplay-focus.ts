@@ -25,6 +25,7 @@
  * type, and the line formats itself as a scene heading, a cue, dialogue or a
  * transition as you go. It saves as you pause, and again on the way out.
  */
+import { normalizeWheelDeltaY } from '@blocksuite/affine/blocks/surface';
 import { enterFocusMode } from './focus-lock';
 import { screenplayBlock, writeScript } from '../shot/screenplay-doc';
 import { createScreenplayEditor, type ScreenplayEditor } from '../shot/screenplay-editor';
@@ -359,7 +360,8 @@ export function installScreenplayFocus(
   const onWheel = (e: WheelEvent) => {
     if (!(e.ctrlKey || e.metaKey)) return;
     e.preventDefault(); // never the browser's own page zoom
-    setZoom(zoom * Math.exp(-e.deltaY * 0.0025), { x: e.clientX, y: e.clientY });
+    // The canvas's own step, so a script and a document zoom at the same speed.
+    setZoom(normalizeWheelDeltaY(e.deltaY, zoom), { x: e.clientX, y: e.clientY });
   };
 
   // ── lifecycle ─────────────────────────────────────────────────────────────

@@ -181,6 +181,24 @@ export function installDocumentFocus(
       surfaceGate = () => { off?.(); surfaceGate = null; };
     } catch { /* a missing toolbar service only means the toolbar shows */ }
   };
+  /**
+   * Ctrl/⌘ + = / − / 0 zoom the page — the same keys the screenplay answers to
+   * (screenplay-focus.ts), so both kinds of page behave alike. 0 is the size the
+   * page opened at: 100%, or the page's width when the pane is narrower.
+   */
+  const onZoomKey = (ev: KeyboardEvent) => {
+    if (!noteId || !(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
+    if (!['=', '+', '-', '_', '0'].includes(ev.key)) return;
+    const vp: any = board.std.get(GfxControllerIdentifier).viewport;
+    if (!vp?.setZoom) return;
+    ev.preventDefault();
+    if (ev.key === '0') {
+      const b = boundsOf(board, noteId);
+      if (b) focusOnPage(b, { smooth: false });
+      return;
+    }
+    vp.setZoom(ev.key === '-' || ev.key === '_' ? vp.zoom / 1.1 : vp.zoom * 1.1);
+  };
   let caretRaf = 0;
   /**
    * ── ONE CLICK, ONE CARET (founder, 22 Oct 2026) ─────────────────────────
@@ -408,6 +426,7 @@ export function installDocumentFocus(
 
     focusOnPage(bounds);
     document.addEventListener('selectionchange', onCaretMove);
+    document.addEventListener('keydown', onZoomKey, true);
     // CAPTURE: on the note's background the board stops the click before it
     // bubbles — exactly the clicks (margins, gaps) this exists for.
     document.addEventListener('click', onPageClick, true);
@@ -513,6 +532,7 @@ export function installDocumentFocus(
     titleSub?.unsubscribe?.();
     titleSub = null;
     document.removeEventListener('selectionchange', onCaretMove);
+    document.removeEventListener('keydown', onZoomKey, true);
     document.removeEventListener('click', onPageClick, true);
     surfaceGate?.();
   }
@@ -638,6 +658,7 @@ export function installDocumentFocus(
       onKey = null;
       titleSub?.unsubscribe?.();
       document.removeEventListener('selectionchange', onCaretMove);
+    document.removeEventListener('keydown', onZoomKey, true);
     document.removeEventListener('click', onPageClick, true);
       surfaceGate?.();
       // Torn down mid-focus, the hold would outlive the mode that owns it
