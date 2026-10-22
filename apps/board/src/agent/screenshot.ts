@@ -32,6 +32,7 @@ import type { MountedBoard } from '../blocksuite/editor';
 import { defaultApiBase } from '@openreel/asset-browser';
 import { getParentToken } from '../board/parent-auth';
 import { settleFrame } from './settle-frame';
+import { isolateForExport } from './screenshot-isolate';
 import { gateImages, type MissingPicture } from './screenshot-images';
 import { BROWSER_ONLY_MESSAGE } from '../board/native-media';
 
@@ -457,6 +458,8 @@ async function uploadPng(blob: Blob, name: string): Promise<string> {
  */
 const RENDER_MS = 30_000;
 const UPLOAD_MS = 15_000;
+/** How long an overrun render is given to stop before the next capture may start. */
+const STOP_MS = 5_000;
 /**
  * The whole of an `auto` call, however many regions it planned.
  *
@@ -551,6 +554,87 @@ interface FramingViewport {
   ): void;
 }
 
+/** BlockSuite's own export padding (`IMAGE_PADDING` in its clipboard). */
+const EXPORT_PAD = 5;
+
+/**
+ * The board, rendered block by block and composited — see the note where it
+ * is called. A FRAME is exported the old way, in one call, because BlockSuite
+ * draws a frame's contents as part of it and doing them separately as well
+ * would draw everything inside twice.
+ */
+async function renderInPieces(
+  board: MountedBoard,
+  clipboard: EdgelessClipboardController,
+  blocks: GfxModel[],
+  elements: GfxModel[],
+  box: { x: number; y: number; w: number; h: number },
+  scale: number,
+  background: string,
+  isStopped: () => boolean,
+): Promise<HTMLCanvasElement | undefined> {
+  const elOf = (m: GfxModel) =>
+    board.std.view.getBlock((m as unknown as { id: string }).id) as unknown as Element | null;
+
+  if (blocks.some((b) => (b as unknown as { flavour?: string }).flavour === 'affine:frame')) {
+    const els = blocks.map(elOf).filter((el): el is Element => !!el);
+    const release = isolateForExport(els);
+    try {
+      return await clipboard.toCanvas(blocks as never, elements as never, { dpr: scale, background });
+    } finally {
+      release();
+    }
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round((box.w + EXPORT_PAD * 2) * scale));
+  canvas.height = Math.max(1, Math.round((box.h + EXPORT_PAD * 2) * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return undefined;
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Bottom to top, as BlockSuite orders them (fractional `index`).
+  const ordered = [...blocks].sort((a, b) => {
+    const ia = String((a as unknown as { index?: string }).index ?? '');
+    const ib = String((b as unknown as { index?: string }).index ?? '');
+    return ia < ib ? -1 : ia > ib ? 1 : 0;
+  });
+  for (const block of ordered) {
+    if (isStopped()) throw new Error('The screenshot was stopped.');
+    const el = elOf(block);
+    const at = boundsOf(block);
+    if (!el || !at) continue;
+    const release = isolateForExport([el]);
+    let piece: HTMLCanvasElement | undefined;
+    try {
+      piece = await clipboard.toCanvas([block] as never, [] as never, { dpr: scale });
+    } finally {
+      release();
+    }
+    // Each piece's origin is its own bound minus the same padding as ours.
+    if (piece) ctx.drawImage(piece, (at.x - box.x) * scale, (at.y - box.y) * scale);
+  }
+
+  if (elements.length && !isStopped()) {
+    const piece = await clipboard.toCanvas([] as never, elements as never, { dpr: scale });
+    const eb = elementsBound(elements);
+    if (piece && eb) ctx.drawImage(piece, (eb.x - box.x) * scale, (eb.y - box.y) * scale);
+  }
+  return canvas;
+}
+
+/** The bound BlockSuite uses for canvas elements: `elementBound`, else `xywh`. */
+function elementsBound(models: GfxModel[]): { x: number; y: number } | null {
+  let x = Infinity, y = Infinity;
+  for (const m of models) {
+    const eb = (m as unknown as { elementBound?: { x: number; y: number } }).elementBound ?? boundsOf(m);
+    if (!eb) continue;
+    x = Math.min(x, eb.x); y = Math.min(y, eb.y);
+  }
+  return Number.isFinite(x) ? { x, y } : null;
+}
+
 async function captureNow(
   board: MountedBoard,
   subjects: GfxModel[],
@@ -600,17 +684,37 @@ async function captureNow(
         .map(m => `${m.id} (${m.problem}; source: ${m.source})`).join('; ')}.`,
     );
   }
-  const canvas = await withStage(
-    Promise.resolve(clipboard.toCanvas(
-      blocks as never,
-      elements as never,
-      { dpr: scale, background: getComputedStyle(document.body).backgroundColor || '#1b1d21' },
-    )),
-    RENDER_MS,
-    'drawing the board',
-    'A picture on the board may be pointing at a url that never answers. '
-      + 'Try a smaller scope — `ids` for the part you care about.',
-  );
+  /**
+   * ONE BLOCK AT A TIME, each cloned alone (screenshot-isolate.ts).
+   *
+   * BlockSuite's `toCanvas` runs html2canvas once per block and every run
+   * clones the whole document, so a board of 79 shot cards cost 79 full-board
+   * clones: a 30 s+ stall with the main thread frozen for 12 s at a stretch
+   * (measured headless, 22 Oct), on a board with no pictures at all. Here each
+   * block is exported on its own with everything else hidden from the clone,
+   * and the pieces are composited — the same pixels, linear cost, a turn for
+   * the event loop between blocks, and a capture that can be STOPPED between
+   * blocks when it overruns instead of grinding on in the background.
+   */
+  const background = getComputedStyle(document.body).backgroundColor || '#1b1d21';
+  let stopped = false;
+  const rendering = renderInPieces(board, clipboard, blocks, elements, box, scale, background, () => stopped);
+  let canvas: HTMLCanvasElement | undefined;
+  try {
+    canvas = await withStage(
+      rendering,
+      RENDER_MS,
+      'drawing the board',
+      'A picture on the board may be pointing at a url that never answers. '
+        + 'Try a smaller scope — `ids` for the part you care about.',
+    );
+  } catch (e) {
+    // Overran: stop at the next block, and hold the capture queue until it has
+    // (bounded — a render parked on a promise costs nothing).
+    stopped = true;
+    await withStage(rendering.then(() => undefined, () => undefined), STOP_MS, 'stopping', '').catch(() => {});
+    throw e;
+  }
   if (!canvas) throw new Error('The board could not be rendered to an image.');
   const rendered = Date.now();
 

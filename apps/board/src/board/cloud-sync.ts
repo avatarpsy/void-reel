@@ -200,6 +200,8 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
   let dirtySince: number | null = null;
   let lastEditAt = 0;
   let lastSavedAt: number | null = null;
+  /** Saves the server accepted, counted — `settle` uses it to tell progress from a stall. */
+  let landed = 0;
   let lastFocusPull = 0;
   /** `edits` as of the last keepalive sent, so pagehide after hidden sends once. */
   let keepaliveEdits = -1;
@@ -348,6 +350,7 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
       saveFailed = false;
       saveAttempts = 0;
       lastSavedAt = Date.now();
+      landed += 1;
       noteServerHas(sentSV);
       adoptSave(sentSV, await res.json().catch(() => null));
     })().finally(() => { saving = null; emit(); });
@@ -597,14 +600,28 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
     },
     async settle(timeoutMs = 6_000): Promise<boolean> {
       if (stopped || locked || !pulled) return false;
-      if (dirty || saving) {
+      /**
+       * UNTIL IT IS CLEAN, not "one save". A large edit keeps writing after the
+       * handler returns — the note re-measures its height, pictures size
+       * themselves — so the first save often lands with the board ALREADY dirty
+       * again, and this answered `saved: false` for an edit the cloud held
+       * (22 Oct: a no-op edit seconds later said `saved: true`). So it saves
+       * again while there is something new and time left. It stops early on a
+       * failed save: the retry is scheduled, and hammering would not help.
+       */
+      const deadline = Date.now() + timeoutMs;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const expired = new Promise<'expired'>(r => { timer = setTimeout(() => r('expired'), timeoutMs); });
+      while ((dirty || saving) && !stopped && !locked && Date.now() < deadline) {
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
         if (saveRetryTimer) { clearTimeout(saveRetryTimer); saveRetryTimer = null; }
-        let timer: ReturnType<typeof setTimeout> | undefined;
+        const landedBefore = landed;
         const work = (async () => { await save(); while (saving) await saving; })();
-        await Promise.race([work, new Promise<void>(r => { timer = setTimeout(r, timeoutMs); })]);
-        clearTimeout(timer);
+        if (await Promise.race([work.then(() => 'done' as const), expired]) === 'expired') break;
+        // Failed, full, or nothing was sent: never spin on a save that cannot land.
+        if (saveFailed || full || landed === landedBefore) break;
       }
+      clearTimeout(timer);
       return pulled && !dirty && !saving && !locked && !stopped;
     },
     status,

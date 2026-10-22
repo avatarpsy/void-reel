@@ -46,6 +46,7 @@
  * paragraphs before its first heading is common and those paragraphs must be
  * editable.
  */
+import { deleteBlocksCooperatively, oneUndoStep } from './cooperative';
 import { withoutMarks } from './align-marks';
 
 import type { MountedBoard } from '../blocksuite/editor';
@@ -408,21 +409,24 @@ export async function editSection(
    * window where a concurrent read sees nothing. Inserting first also means a
    * failure to build the new blocks leaves the old ones untouched.
    */
-  let inserted = 0;
-  if (where !== 'delete') {
-    const { insertMarkdownAt } = await import('./note-io');
-    inserted = await insertMarkdownAt(board, noteId, md, insertAt);
-  }
+  /**
+   * THE OLD BLOCKS ARE NAMED NOW, BEFORE ANYTHING MOVES. The insert below
+   * yields to the event loop between slices (see `cooperative.ts`), so an index
+   * computed afterwards from "how many went in" can be wrong by however many
+   * blocks the user typed meanwhile. Ids cannot be.
+   */
+  const doomed: string[] = removeCount > 0
+    ? ((note.children ?? []) as any[]).slice(removeFrom, removeFrom + removeCount).map((b) => b.id)
+    : [];
 
-  if (removeCount > 0) {
-    const kids: any[] = note.children ?? [];
-    // Indices shifted by whatever we just put in above them.
-    const from = removeFrom + (insertAt <= removeFrom ? inserted : 0);
-    const doomed = kids.slice(from, from + removeCount);
-    for (const block of doomed) {
-      try { board.store.deleteBlock(block); } catch { /* already gone */ }
+  // Insert AND delete are one Ctrl+Z, however many slices they take.
+  await oneUndoStep(board.store, async () => {
+    if (where !== 'delete') {
+      const { insertMarkdownBlocks } = await import('./note-io');
+      await insertMarkdownBlocks(board, noteId, md, insertAt);
     }
-  }
+    if (doomed.length) await deleteBlocksCooperatively(board.store, doomed);
+  });
 
   return { ok: true, outline: outline(board, noteId) };
 }

@@ -251,6 +251,16 @@ export const READ_ONLY_RPC: ReadonlySet<string> = new Set([
   'voidspace:board-sheet-export',
 ]);
 
+/**
+ * The writes that build a document in time slices (document/cooperative.ts) and
+ * therefore must not overlap one another — see `exclusive` in the dispatcher.
+ */
+export const SLICED_WRITE_RPC: ReadonlySet<string> = new Set([
+  'voidspace:board-document-edit',
+  'voidspace:board-document-create',
+  'voidspace:board-document-open',
+]);
+
 function checkWritable(board: MountedBoard): { ok: true } | ReturnType<typeof fail> {
   if (!board.store.readonly) return { ok: true };
   return fail(
@@ -748,19 +758,38 @@ export interface BoardRpcOptions {
 /**
  * How long a mutating call may wait for its cloud save before answering.
  *
- * NOT 8 s, although that was the brief: the page's bridge (`useBoardBridge`
- * `rpc`) gives most calls 8 s IN TOTAL and then answers "board did not
- * respond" — an edit that happened, reported as a failure, and retried into a
- * duplicate. So the wait is what is left of a 6.5 s budget after the handler
- * ran, between 1.5 s and 6 s. A save normally takes well under a second; one
- * that does not land in time is reported as `saved: false`, and keeps going.
+ * TWO REGIMES, chosen by the CALLER, because the page's bridge changed under it.
+ *
+ * A bridge that asks for receipts (`ack: true`, useBoardBridge since 22 Oct) is
+ * told the moment a call arrives and hears `voidspace:board-working` every
+ * `WORKING_PING_MS` until the answer — so it keeps waiting for as long as the
+ * board is really working, and a large document's save can be waited for
+ * properly. The bound is then the agent's own tool timeout (a routed client
+ * tool gets 30 s unless it declares more), so the whole call is kept under
+ * `CALL_BUDGET_MS`.
+ *
+ * A bridge that does not (a page loaded before that deploy, holding a newer
+ * board) still answers "board did not respond" after a flat 8 s IN TOTAL — an
+ * edit that happened, reported as a failure, and retried into a duplicate. For
+ * it the old small budget stands (`LEGACY_*`).
+ *
+ * Either way a save that does not land in time is `saved: false` and keeps
+ * going; `saved: false` means the cloud really does not have it yet.
  */
-export const SAVE_SETTLE_MS = 6_000;
-const SAVE_SETTLE_MIN_MS = 1_500;
-const CALL_BUDGET_MS = 6_500;
+export const SAVE_SETTLE_MS = 20_000;
+const SAVE_SETTLE_MIN_MS = 3_000;
+const CALL_BUDGET_MS = 25_000;
+const LEGACY_SAVE_SETTLE_MS = 6_000;
+const LEGACY_SAVE_SETTLE_MIN_MS = 1_500;
+const LEGACY_CALL_BUDGET_MS = 6_500;
 
-export function settleBudget(elapsedMs: number): number {
-  return Math.max(SAVE_SETTLE_MIN_MS, Math.min(SAVE_SETTLE_MS, CALL_BUDGET_MS - elapsedMs));
+/** How often a call in progress tells a receipt-taking bridge it is still alive. */
+export const WORKING_PING_MS = 2_000;
+
+export function settleBudget(elapsedMs: number, acked = false): number {
+  return acked
+    ? Math.max(SAVE_SETTLE_MIN_MS, Math.min(SAVE_SETTLE_MS, CALL_BUDGET_MS - elapsedMs))
+    : Math.max(LEGACY_SAVE_SETTLE_MIN_MS, Math.min(LEGACY_SAVE_SETTLE_MS, LEGACY_CALL_BUDGET_MS - elapsedMs));
 }
 
 export const UNSAVED_WARNING =
@@ -3855,6 +3884,20 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
     }),
   };
 
+  /**
+   * SLICED DOCUMENT WRITES RUN ONE AT A TIME, in arrival order. They yield to
+   * the event loop between slices, so two at once would interleave their blocks
+   * in one note. Only those are queued: everything else (a take landing, a
+   * progress tick) must not wait minutes behind a document being typeset.
+   */
+  let chain: Promise<unknown> = Promise.resolve();
+  const exclusive = <T>(fn: () => Promise<T> | T): Promise<T> => {
+    const run = chain.then(() => fn());
+    chain = run.catch(() => { /* the caller reports it */ });
+    return run;
+  };
+  const now = async <T>(fn: () => Promise<T> | T): Promise<T> => fn();
+
   const onMessage = async (e: MessageEvent) => {
     const data = e.data as Record<string, unknown> | null;
     const type = typeof data?.type === 'string' ? data.type : '';
@@ -3862,48 +3905,64 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
     const handler = handlers[type];
     if (!handler) return;
 
-    /**
-     * ── ONE AGENT ACTION IS ONE Ctrl+Z ──────────────────────────────────────
-     *
-     * BlockSuite merges consecutive writes into one undo unit until something
-     * calls `captureSync()`. That is right for a person typing, and wrong the
-     * moment a second author appears: with no boundary, whatever the agent does
-     * next merges into whatever the USER did last, so one Ctrl+Z takes back both
-     * — their sentence AND the agent's twelve cards — and there is no way to
-     * undo the agent's work alone.
-     *
-     * Several individual paths already closed the unit themselves (`drawOnCanvas`,
-     * `arrangeCanvas`, the shot block's own setters). That is exactly the problem:
-     * it was per-path, so whether an agent action was separately undoable
-     * depended on which verb it happened to be, and nothing checked the ones that
-     * did not. Doing it HERE makes it true of all of them, including every verb
-     * added later.
-     *
-     * READS ARE EXCLUDED on purpose. A checkpoint is harmless to the document but
-     * not free to the user: `board_read` runs on effectively every turn, and
-     * splitting somebody's in-progress typing into two undo units because an
-     * agent glanced at the board is a worse bug than the one being fixed.
-     */
-    if (!READ_ONLY_RPC.has(type)) {
-      try { board.std.store.captureSync(); } catch { /* never block an action over undo */ }
-    }
-
     const requestId = data?.requestId;
     const reply: Reply = payload => {
       (e.source as Window | null)?.postMessage({ ...payload, requestId }, '*');
     };
+
+    /**
+     * ── RECEIPTS: "GOT IT" AT ONCE, "STILL WORKING" UNTIL THE ANSWER ──────────
+     *
+     * Only for a bridge that asks (`ack: true`) — an older page would take the
+     * receipt for the answer. With them the page can tell "never delivered"
+     * (safe to send again) from "delivered, still applying" (read before
+     * retrying), and never needs a fixed guess at how long a large edit takes.
+     */
+    const acked = data?.ack === true && typeof requestId === 'string';
+    let pinger: ReturnType<typeof setInterval> | null = null;
+    if (acked) {
+      reply({ type: 'voidspace:board-ack' });
+      pinger = setInterval(() => reply({ type: 'voidspace:board-working' }), WORKING_PING_MS);
+    }
 
     try {
       // Awaited: canvas placement fetches over the network, so a handler may be
       // async. Replying before it finishes would tell the agent "done" while the
       // canvas was still empty.
       const started = Date.now();
-      const result = (await handler(data!)) as object;
+      const readOnly = READ_ONLY_RPC.has(type);
+      const result = (readOnly
+        ? await handler(data!)
+        : await (SLICED_WRITE_RPC.has(type) ? exclusive : now)(() => {
+          /**
+           * ── ONE AGENT ACTION IS ONE Ctrl+Z ──────────────────────────────────
+           *
+           * BlockSuite merges consecutive writes into one undo unit until
+           * something calls `captureSync()`. That is right for a person typing,
+           * and wrong the moment a second author appears: with no boundary,
+           * whatever the agent does next merges into whatever the USER did last,
+           * so one Ctrl+Z takes back both — their sentence AND the agent's twelve
+           * cards — and there is no way to undo the agent's work alone.
+           *
+           * Done HERE so it is true of every verb, including ones added later.
+           * READS ARE EXCLUDED on purpose: `board_read` runs on effectively every
+           * turn, and splitting somebody's in-progress typing into two undo
+           * units because an agent glanced at the board is a worse bug.
+           *
+           * WHEN THE CALL ACTUALLY STARTS, which for a sliced document write
+           * (`SLICED_WRITE_RPC`) may be after the previous one finishes: those
+           * yield to the event loop (document/cooperative.ts), so a second one
+           * arriving meanwhile must neither interleave its blocks with ours nor
+           * cut our undo unit in half with its own checkpoint.
+           */
+          try { board.std.store.captureSync(); } catch { /* never block an action over undo */ }
+          return handler(data!);
+        })) as object;
       reply({
         type: `${type}-result`,
-        ...(READ_ONLY_RPC.has(type)
+        ...(readOnly
           ? result
-          : await withSaveState(result, opts.settleCloud, settleBudget(Date.now() - started))),
+          : await withSaveState(result, opts.settleCloud, settleBudget(Date.now() - started, acked))),
       });
     } catch (err) {
       // Structured, not thrown: the agent can read a reason and retry, whereas a
@@ -3914,6 +3973,8 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         reason: 'handler_threw',
         message: (err as Error)?.message ?? String(err),
       });
+    } finally {
+      if (pinger) clearInterval(pinger);
     }
   };
 

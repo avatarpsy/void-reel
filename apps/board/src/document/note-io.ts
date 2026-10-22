@@ -54,6 +54,7 @@ import {
 } from './doc-images';
 
 import type { MountedBoard } from '../blocksuite/editor';
+import { insertBlocksCooperatively, oneUndoStep } from './cooperative';
 
 /** Fenced code, which the board has no block for — see `droppedConstructs`. */
 const FENCE = /^[ \t]{0,3}(```|~~~)/m;
@@ -95,7 +96,7 @@ async function transformerFor(board: MountedBoard) {
   });
 }
 
-async function adapterFor(board: MountedBoard) {
+export async function adapterFor(board: MountedBoard) {
   const transformer = await transformerFor(board);
   const { MarkdownAdapter } = await import('@blocksuite/affine/shared/adapters');
   // THE STORE'S provider, not `std.provider`. The block matchers are registered
@@ -143,6 +144,9 @@ const DEFAULT_HEIGHT = 1120;
  * Returns the note's id so the caller can select it, focus it, or hand it to
  * the agent. Throws with words fit for a person; every caller shows them.
  */
+/** Blocks a new document is born with; the rest follow in slices. */
+const FIRST_SLICE_BLOCKS = 24;
+
 export async function placeMarkdownDocument(
   board: MountedBoard,
   markdown: string,
@@ -230,11 +234,22 @@ export async function placeMarkdownDocument(
     xywh: `[${x},${y},${width},${DEFAULT_HEIGHT}]`,
   };
 
-  const model = await transformer.snapshotToBlock(
-    snapshot,
-    board.store,
-    board.pageId,
-  );
+  /**
+   * A LONG DOCUMENT LANDS IN SLICES. The note arrives with its opening blocks
+   * (so it is on the canvas, readable and selectable at once) and the rest go in
+   * after it in time slices, yielding between them — one undo step throughout.
+   * Built whole, a 20,000-word file froze the tab for as long as it took; see
+   * `cooperative.ts`.
+   */
+  const all: any[] = snapshot.children;
+  const rest = all.length > FIRST_SLICE_BLOCKS ? all.splice(FIRST_SLICE_BLOCKS) : [];
+  const model = await oneUndoStep(board.store, async () => {
+    const placed = await transformer.snapshotToBlock(snapshot, board.store, board.pageId);
+    if (placed?.id && rest.length) {
+      await insertBlocksCooperatively(transformer as any, board.store, placed.id, rest, Number.MAX_SAFE_INTEGER);
+    }
+    return placed;
+  });
   if (!model?.id) throw new Error('The document could not be added to the board.');
 
   /**
@@ -367,12 +382,7 @@ export async function sliceToMarkdown(board: MountedBoard, models: any[]): Promi
 
 /**
  * Put markdown INTO an existing note at a block index, and say how many blocks
- * it became.
- *
- * The count is what lets the caller fix up the indices of everything below —
- * `editSection` deletes the old blocks after inserting the new ones, and
- * without knowing how many arrived it would delete the wrong range. Returning
- * it is cheaper and far safer than re-reading the note and guessing.
+ * it became. See `insertMarkdownBlocks` for the ids.
  */
 export async function insertMarkdownAt(
   board: MountedBoard,
@@ -380,6 +390,24 @@ export async function insertMarkdownAt(
   markdown: string,
   index: number,
 ): Promise<number> {
+  return (await insertMarkdownBlocks(board, noteId, markdown, index)).length;
+}
+
+/**
+ * Put markdown INTO an existing note at a block index, and return the ids of
+ * the blocks it became, in order.
+ *
+ * Ids rather than a count: the insert yields to the event loop between slices,
+ * so the note's indices can move under it (the user typing above the section).
+ * `editSection` therefore deletes the OLD blocks by the ids it captured before
+ * inserting — never by an index computed from how many arrived.
+ */
+export async function insertMarkdownBlocks(
+  board: MountedBoard,
+  noteId: string,
+  markdown: string,
+  index: number,
+): Promise<string[]> {
   const note: any = board.store.getBlock(noteId)?.model;
   if (!note) throw new Error('That document is not on the board any more.');
 
@@ -398,16 +426,16 @@ export async function insertMarkdownAt(
   const children: any[] = snapshot?.children ?? [];
   if (!children.length) throw new Error('That text could not be read as markdown.');
 
-  const at = Math.max(0, Math.min(index < 0 ? 0 : index, (note.children ?? []).length));
-  let n = 0;
-  for (const child of children) {
-    // One at a time, each after the last: `snapshotToBlock` takes a single
-    // index, so inserting the whole run at one index would reverse it.
-    await transformer.snapshotToBlock(child, board.store, noteId, at + n);
-    n += 1;
-  }
+  /**
+   * One at a time, each after the last (`snapshotToBlock` takes a single index,
+   * so inserting the whole run at one index would reverse it) — and in TIME
+   * SLICES, yielding between them, as ONE undo step. See `cooperative.ts` for
+   * the 22 Oct freeze this replaced.
+   */
+  const created = await oneUndoStep(board.store, () =>
+    insertBlocksCooperatively(transformer as any, board.store, noteId, children, index));
   // Anything inserted by an EDIT gets its sizes too, or a logo replaced by the
   // agent comes back full width in a document where the old one was right.
   void sizeImagesFromHints(board, noteId).catch(() => { /* natural size */ });
-  return n;
+  return created;
 }

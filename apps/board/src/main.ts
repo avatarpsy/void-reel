@@ -544,6 +544,12 @@ async function boot(): Promise<void> {
       surfaceId: board.surfaceId,
       pageId: board.pageId,
       rev: getBoardRev(),
+      /**
+       * This board answers `ack: true` calls with a receipt and "still working"
+       * pings (agent/rpc.ts). Said here so the page can tell, when a call gets
+       * no receipt, that it was never delivered — rather than guessing.
+       */
+      receipts: true,
     },
     '*',
   );
