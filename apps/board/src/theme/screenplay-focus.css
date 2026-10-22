@@ -78,6 +78,14 @@ body[data-doc-focus] edgeless-note-mask {
   display: none;
 }
 
+/* A document open in focus shows a PAGE, so the board's own tools go: the
+   drawing toolbar along the bottom, the canvas zoom control, and the blue
+   selection outline around the note (22 Oct 2026 — "don't let users feel this
+   is incomplete or cheap"). The page keeps its own scrolling and keyboard. */
+body[data-doc-focus] edgeless-toolbar-widget,
+body[data-doc-focus] affine-edgeless-zoom-toolbar-widget,
+body[data-doc-focus] edgeless-selected-rect { display: none !important; }
+
 /* The board underneath is hidden rather than merely covered: its chrome sits in
    the same host and would otherwise still take clicks along the edges. */
 [data-focus-mode] .vs-board-bar,

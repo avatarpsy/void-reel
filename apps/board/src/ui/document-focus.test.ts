@@ -230,9 +230,10 @@ describe('finding the way back in', () => {
     const focus = installDocumentFocus(board as any, container);
     focus.open(noteId);
 
+    // Copy link sits beside it; the formats live in the one Download menu.
     const buttons = [...container.querySelectorAll('.vs-focus__actions .vs-focus__btn')];
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0]!.textContent).toMatch(/Download/);
+    expect(buttons.map(b => b.textContent?.trim())).toEqual(['Copy link', expect.stringMatching(/Download/)]);
+    buttons.splice(0, 1);
     // Closed until asked for, and marked closed for a screen reader too.
     expect(container.querySelector('[data-menu]')!.hasAttribute('hidden')).toBe(true);
     expect(buttons[0]!.getAttribute('aria-expanded')).toBe('false');

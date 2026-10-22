@@ -31,6 +31,7 @@
  */
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 import { Text } from '@blocksuite/store';
+import { ToolbarRegistryIdentifier } from '@blocksuite/affine/shared/services';
 
 import { toast } from './toast';
 import { frameCanvasOn } from './focus-lock';
@@ -102,6 +103,28 @@ export function installDocumentFocus(
    * keyboard (or typing on the last visible line) scrolls the page with it.
    * One check per frame, and only for a caret inside the open document.
    */
+  /**
+   * ── A PAGE, NOT AN OBJECT (22 Oct 2026) ─────────────────────────────────
+   * Clicking into the text selects the NOTE as a canvas element, and AFFiNE
+   * then floats its element toolbar — "Display in Page", style, scale,
+   * connector, lock — over the paragraph being written. That is chrome for
+   * arranging an object on a board; over a document it reads as a cheap
+   * editor. The element toolbar is the `Surface` flag; text formatting is the
+   * `Text` flag and stays. While a document is open, `Surface` is turned off
+   * the moment it comes on.
+   */
+  let surfaceGate: (() => void) | null = null;
+  const holdSurfaceToolbarOff = () => {
+    surfaceGate?.();
+    try {
+      const flags: any = board.std.get(ToolbarRegistryIdentifier).flags;
+      const SURFACE = 1;
+      const off = flags.value$.subscribe((v: number) => {
+        if (noteId && (v & SURFACE)) queueMicrotask(() => flags.toggle(SURFACE, false));
+      });
+      surfaceGate = () => { off?.(); surfaceGate = null; };
+    } catch { /* a missing toolbar service only means the toolbar shows */ }
+  };
   let caretRaf = 0;
   const onCaretMove = () => {
     if (caretRaf || !noteId) return;
@@ -262,6 +285,7 @@ export function installDocumentFocus(
 
     focusOnPage(bounds);
     document.addEventListener('selectionchange', onCaretMove);
+    holdSurfaceToolbarOff();
 
     /**
      * ── AND IT STAYS THERE ───────────────────────────────────────────────
@@ -363,26 +387,36 @@ export function installDocumentFocus(
     titleSub?.unsubscribe?.();
     titleSub = null;
     document.removeEventListener('selectionchange', onCaretMove);
+    surfaceGate?.();
   }
 
   async function exportAs(
     format: 'pdf' | 'docx' | 'md',
     opts: { upload?: boolean } = {},
   ): Promise<RenderedDocument & { url?: string }> {
-    if (!noteId) throw new Error('No document is open.');
+    const label = format === 'docx' ? 'Word document' : format === 'pdf' ? 'PDF' : 'markdown file';
+    /**
+     * EVERY failure answers the person (22 Oct 2026). These checks used to sit
+     * before the `try`, and the button's `.catch(() => {})` swallowed them:
+     * pressing "Microsoft Word" on a live board did nothing at all — no file,
+     * no message — which reads as a broken product.
+     */
+    const refuse = (message: string): never => {
+      toast(message, 'error');
+      throw new Error(message);
+    };
+    if (!noteId) refuse('No document is open — open one first.');
     // One at a time: a second press while the first is still typesetting is two
     // full passes over the same document.
-    if (exporting) throw new Error('A document is already being made — one moment.');
-
-    const markdown = await noteToMarkdown(board, noteId);
-    if (!markdown.trim()) throw new Error('This document is empty.');
+    if (exporting) refuse(`Your ${label} is still being made — one moment.`);
 
     exporting = true;
-    const label = format === 'docx' ? 'Word document' : format === 'pdf' ? 'PDF' : 'markdown file';
     const buttons = el.querySelectorAll<HTMLButtonElement>('.vs-focus__btn');
     buttons.forEach(b => { b.disabled = true; });
     if (format !== 'md') toast(`Making your ${label}…`, 'info');
     try {
+      const markdown = await noteToMarkdown(board, noteId!);
+      if (!markdown.trim()) throw new Error('This document is empty — write something first.');
       const made = await saveDocument(markdown, title(), format);
       const out = opts.upload ? await uploadDocument(made) : made;
       toast(
@@ -395,6 +429,7 @@ export function installDocumentFocus(
       );
       return out;
     } catch (e: any) {
+      console.warn('[document-focus] export failed', format, e);
       toast(e?.message || `That ${label} could not be made.`, 'error');
       // Rethrown: the button already showed the message, and an AGENT caller
       // must not be told a file exists when none does.
@@ -476,6 +511,7 @@ export function installDocumentFocus(
       onKey = null;
       titleSub?.unsubscribe?.();
       document.removeEventListener('selectionchange', onCaretMove);
+      surfaceGate?.();
       // Torn down mid-focus, the hold would outlive the mode that owns it
       // and the board would stay pinned to a document nobody is reading.
       unframe?.();
