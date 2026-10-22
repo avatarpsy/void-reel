@@ -1,5 +1,17 @@
 import * as React from "react"
 
+/** Same helper as @openreel/asset-browser's `frameOffset` (ui does not depend on it). */
+function frameOffset(): { left: number; top: number } | null {
+  try {
+    const fe = window.frameElement as HTMLElement | null
+    if (!fe) return null
+    const f = fe.getBoundingClientRect()
+    return { left: f.left + fe.clientLeft, top: f.top + fe.clientTop }
+  } catch {
+    return null
+  }
+}
+
 /**
  * KEEP WHAT THE USER IS LOOKING AT UNDER THE SAME PIXEL.
  *
@@ -57,8 +69,13 @@ export function useCenterShift(
       // a real move would fire a huge bogus shift and then another one on the
       // way back — so skip it and keep the last live baseline.
       if (r.width === 0 && r.height === 0) return
-      const cx = r.left + r.width / 2
-      const cy = r.top + r.height / 2
+      // On the PAGE, not just in this frame: a panel beside the frame moving
+      // its left edge is then measured here, in the same frame as the resize
+      // (the parent's pane-shift message landed a frame late — see
+      // `frameOffset` in @openreel/asset-browser, which then stays quiet).
+      const off = frameOffset()
+      const cx = (off?.left ?? 0) + r.left + r.width / 2
+      const cy = (off?.top ?? 0) + r.top + r.height / 2
       const before = prev
       prev = { cx, cy }
       if (!before) return

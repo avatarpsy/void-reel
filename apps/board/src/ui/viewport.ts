@@ -19,7 +19,7 @@
  * `asset-panel.ts`. Do not add a chrome-driven caller back.
  */
 
-import { onPaneShift } from '@openreel/asset-browser';
+import { frameOffset, onPaneShift } from '@openreel/asset-browser';
 
 interface BoardViewport {
   centerX: number;
@@ -157,8 +157,14 @@ export function installViewportAnchor(el: HTMLElement): () => void {
     // A hidden container measures 0×0 at the origin; treating that as a move
     // would fire a huge bogus correction and another one on the way back.
     if (r.width === 0 && r.height === 0) return;
-    const cx = r.left + r.width / 2;
-    const cy = r.top + r.height / 2;
+    // On the PAGE, not just in this document: a panel opening beside the frame
+    // (left or right, inside or outside it) is one measurement, taken in the
+    // same frame as the resize. The parent's pane-shift message landed a frame
+    // late and flashed the board 290px; `onPaneShift` now stays quiet whenever
+    // this works (see `frameOffset` in @openreel/asset-browser).
+    const off = frameOffset() ?? { left: 0, top: 0 };
+    const cx = off.left + r.left + r.width / 2;
+    const cy = off.top + r.top + r.height / 2;
     const before = prev;
     prev = { cx, cy };
     // The first measurement only establishes the baseline — the board is free

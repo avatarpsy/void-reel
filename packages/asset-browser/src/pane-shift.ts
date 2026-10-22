@@ -48,12 +48,37 @@ function isPaneShift(data: unknown): data is PaneShiftMessage {
 }
 
 /**
+ * ── SAME-ORIGIN, THE FRAME MEASURES ITSELF (22 Oct 2026) ────────────────────
+ * The parent's message lands a frame AFTER the layout changed, so a canvas
+ * that waited for it flashed the full shift for one frame (board: 489 → 779 →
+ * 489 when the chat sidebar opened). When this document can read its own
+ * `frameElement`, the in-frame anchors (`installViewportAnchor`,
+ * `useCenterShift`) measure on the PAGE in the same frame as the resize, and
+ * the message is not needed — applying it as well would move the canvas twice.
+ *
+ * Where this frame's content box sits on the page, or null at top level or in
+ * a cross-origin embed (the only case that still needs the message).
+ */
+export function frameOffset(): { left: number; top: number } | null {
+  try {
+    const fe = window.frameElement as HTMLElement | null;
+    if (!fe) return null;
+    const f = fe.getBoundingClientRect();
+    return { left: f.left + fe.clientLeft, top: f.top + fe.clientTop };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Listen for the parent's pane-shift notices.
  *
  * @param apply called with the on-screen delta of the left edge.
  * @returns a disposer.
  */
 export function onPaneShift(apply: (dx: number) => void): () => void {
+  // Same-origin: the anchors already saw it, in time. See `frameOffset`.
+  if (frameOffset()) return () => {};
   const onMessage = (e: MessageEvent) => {
     // Only the embedding parent may move our pane. Anything else posting this
     // shape is not describing our geometry and must not move the canvas.
