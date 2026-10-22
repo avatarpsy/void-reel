@@ -113,6 +113,8 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
     this.editor?.destroy();
     this.editor = null;
     this._writing = false;
+    this.keepAwake?.();
+    this.keepAwake = null;
     super.disconnectedCallback();
   }
 
@@ -158,9 +160,26 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
     this.store.updateBlock(this.model, { text: next });
   }
 
+  /**
+   * ── NEVER CULLED WHILE IT IS THE PAGE (22 Oct 2026) ──────────────────────
+   * The board puts to sleep (hidden, and no longer moved with the canvas) every
+   * block whose SAVED box is off screen. In focus the card grows far past that
+   * box, so scrolling to the end of a long script put it to sleep: an empty
+   * board, and a lock still holding a card frozen where it was. While it is
+   * the page it is kept awake — the same state the board gives what is on
+   * screen, so nothing else changes.
+   */
+  private keepAwake: (() => void) | null = null;
+
   /** Focus mode begins: the card becomes the page — full length, writable. */
   beginFocus(): void {
     this._writing = true;
+    this.keepAwake?.();
+    this.keepAwake = this.transformState$.subscribe((state) => {
+      if (state === 'idle' && this._writing) queueMicrotask(() => {
+        if (this._writing) this.transformState$.value = 'active';
+      });
+    });
     this.setAttribute('data-focus', '');
     // Take the pointer back now, not on Lit's next render: a click that lands
     // before it must already reach the editor.
@@ -174,6 +193,8 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
   endFocus(): void {
     this.save();
     this._writing = false;
+    this.keepAwake?.();
+    this.keepAwake = null;
     this.removeAttribute('data-focus');
     this.editor?.setEditable(false);
     this.editor?.view.contentDOM.blur();
