@@ -586,10 +586,17 @@ function blobToDataUrl(blob: Blob): Promise<string> {
  * which is the kind of difference nobody notices until a user cannot find the
  * file they just made.
  *
- * Keeps letters, digits, spaces, dots and hyphens; everything else goes, so the
- * result is safe on every OS and still recognisable as what the user named it.
+ * Removes only what a file system refuses, keeps a long dash as a hyphen and
+ * every script as written (a Hindi title used to become "presentation"), so
+ * the result is safe on every OS and still recognisable as what the user named
+ * it. Twin of the board's `documentFileName`.
  */
 export function exportFileName(projectName: string | undefined, format: 'pdf' | 'pptx'): string {
-  const base = String(projectName || '').replace(/[^\w .-]+/g, '').trim() || 'presentation';
+  const base = String(projectName || '')
+    .replace(/[‒-―]/g, '-')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.]+|[\s.]+$/g, '')
+    .slice(0, 120) || 'presentation';
   return `${base}.${format}`;
 }

@@ -1009,7 +1009,15 @@ function parseBody(markdown: string, title?: string): Block[] {
  * tests on both sides.
  */
 export function documentFileName(title: string | undefined, format: DocFormat): string {
-  const base = String(title || '').replace(/[^\w .-]+/g, '').trim() || 'document';
+  // Like a desktop app names a file (22 Oct 2026): "Morning Chai — review"
+  // became "Morning Chai  review" (dash dropped, two spaces), and a Hindi or
+  // Tamil title became "document". Only what a file system refuses is removed.
+  const base = String(title || '')
+    .replace(/[\u2012-\u2015]/g, '-')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s.]+|[\s.]+$/g, '')
+    .slice(0, 120) || 'document';
   return `${base}.${format}`;
 }
 

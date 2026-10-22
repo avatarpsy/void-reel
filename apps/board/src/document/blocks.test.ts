@@ -106,6 +106,9 @@ describe('documentFileName', () => {
     expect(documentFileName('Q3 Review', 'docx')).toBe('Q3 Review.docx');
     expect(documentFileName('Q3/Q4: "review" <draft>', 'pdf')).toBe('Q3Q4 review draft.pdf');
     expect(documentFileName('a\\b|c?d*e', 'pdf')).toBe('abcde.pdf');
+    // Named the way a desktop app would: a dash stays a dash, other scripts stay.
+    expect(documentFileName('Morning Chai — review', 'docx')).toBe('Morning Chai - review.docx');
+    expect(documentFileName('सुबह की चाय', 'pdf')).toBe('सुबह की चाय.pdf');
     for (const empty of ['', '   ', undefined, '///']) {
       expect(documentFileName(empty as any, 'pdf')).toBe('document.pdf');
     }
