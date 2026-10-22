@@ -328,6 +328,40 @@ export function installScreenplayFocus(
     if ((e.target as HTMLElement).matches('[data-page-scroll]')) editor?.focusAt();
   });
 
+  // ── zoom ──────────────────────────────────────────────────────────────────
+  /**
+   * ── ZOOMS LIKE A DOCUMENT (founder, 22 Oct 2026) ─────────────────────────
+   * A document on the board zooms with Ctrl/⌘ + wheel (a trackpad pinch is the
+   * same event); the screenplay is its own page over the canvas, so the gesture
+   * reached nothing — or zoomed the whole browser. Now the same gestures scale
+   * the sheet, around the pointer, plus Ctrl/⌘ + = / − / 0 like every editor.
+   * 1 is the default size (the page's own width, never wider than 100%).
+   */
+  let zoom = 1;
+  try { zoom = Number(localStorage.getItem('vs:screenplay-zoom')) || 1; } catch { /* default */ }
+  const scrollEl = (): HTMLElement | null => el.querySelector('[data-page-scroll]');
+  function setZoom(next: number, at?: { x: number; y: number }): void {
+    const sc = scrollEl();
+    const z = Math.min(3, Math.max(0.5, Math.round(next * 100) / 100));
+    if (!sc || z === zoom) return;
+    const r = sc.getBoundingClientRect();
+    const px = at ? at.x - r.left : sc.clientWidth / 2;
+    const py = at ? at.y - r.top : sc.clientHeight / 2;
+    const fx = (sc.scrollLeft + px) / Math.max(1, sc.scrollWidth);
+    const fy = (sc.scrollTop + py) / Math.max(1, sc.scrollHeight);
+    zoom = z;
+    sc.style.setProperty('--sp-zoom', String(z));
+    // Hold the point under the pointer still: same fraction of the page.
+    sc.scrollLeft = fx * sc.scrollWidth - px;
+    sc.scrollTop = fy * sc.scrollHeight - py;
+    try { localStorage.setItem('vs:screenplay-zoom', String(z)); } catch { /* per-viewer nicety */ }
+  }
+  const onWheel = (e: WheelEvent) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    e.preventDefault(); // never the browser's own page zoom
+    setZoom(zoom * Math.exp(-e.deltaY * 0.0025), { x: e.clientX, y: e.clientY });
+  };
+
   // ── lifecycle ─────────────────────────────────────────────────────────────
 
   function open(): void {
@@ -341,6 +375,9 @@ export function installScreenplayFocus(
 
     const mount = el.querySelector<HTMLElement>('[data-page]')!;
     synced = screenplayBlock(board.std)?.props.text ?? '';
+    const sc = scrollEl();
+    sc?.style.setProperty('--sp-zoom', String(zoom));
+    sc?.addEventListener('wheel', onWheel, { passive: false });
     editor = createScreenplayEditor(mount, {
       text: synced,
       editable: true,
@@ -376,6 +413,11 @@ export function installScreenplayFocus(
        * on screen, so the browser's print would stop after a screenful — and
        * the real file is set by the same layout as the page breaks you see.
        */
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ['=', '+', '-', '_', '0'].includes(ev.key)) {
+        ev.preventDefault();
+        setZoom(ev.key === '0' ? 1 : ev.key === '-' || ev.key === '_' ? zoom / 1.1 : zoom * 1.1);
+        return;
+      }
       if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'p') {
         ev.preventDefault();
         exportPdf().catch(() => {});
@@ -395,6 +437,7 @@ export function installScreenplayFocus(
     save();
     setMenu(false);
     el.hidden = true;
+    scrollEl()?.removeEventListener('wheel', onWheel);
     editor?.destroy();
     editor = null;
     leaveFocus?.();

@@ -287,9 +287,12 @@ body[data-doc-focus] edgeless-selected-rect { display: none !important; }
 .vs-focus .sp-focus-page {
   width: 51em;
   margin: 0 auto;
-  font-size: min(16px, calc(100cqw / 51));
+  /* × the reader's zoom (Ctrl/⌘ + wheel, pinch, Ctrl/⌘ + = − 0). */
+  font-size: calc(min(16px, calc(100cqw / 51)) * var(--sp-zoom, 1));
   cursor: text;
 }
+/* Zoomed past the pane, the sheet scrolls sideways like a page in Word. */
+.vs-focus__scroll { overflow-x: auto; }
 
 /* A board with nothing to assemble into a document yet (`document-view.ts`). */
 .vs-focus__empty {
