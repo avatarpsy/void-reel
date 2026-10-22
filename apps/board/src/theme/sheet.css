@@ -284,12 +284,12 @@
 
 /* PICTURE COLUMNS: the shot card's own pictures, sized to the row. */
 .vsg-pics { position: relative; display: flex; gap: 4px; height: 100%; align-items: center; min-width: 0; overflow: hidden; }
-.vsg-pic {
+/* Two classes: beats the 26px .vsg-thumb rule further down. */
+.vsg-pics .vsg-pic {
   height: min(calc(var(--vsg-row-h, 34px) - 8px), 400px); width: auto; max-width: 100%;
-  aspect-ratio: auto; object-fit: cover; flex: none; cursor: zoom-in;
+  object-fit: cover; flex: none; cursor: zoom-in;
 }
-.vsg-pics .vsg-pic:only-of-type { max-width: 100%; }
-.vsg-pic.is-broken { width: 40px; opacity: 0.3; }
+.vsg-pics .vsg-pic.is-broken { width: 40px; opacity: 0.3; }
 .vsg-pic-play { margin-left: -22px; width: 18px; font-size: 10px; color: #fff; text-shadow: 0 0 3px #000; pointer-events: none; }
 
 /* THE VIEWER: one picture big, the shot's words beside it. */
