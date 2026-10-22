@@ -18,18 +18,22 @@
  * The chat lives in the parent page, so hiding the board's own chrome leaves it
  * exactly where it was; the LEFT pane changes what it holds and nothing moves.
  *
- * ── THE PAGE IS THE EDITOR ───────────────────────────────────────────────────
- * It was a formatted page you clicked to swap for a textarea of raw Fountain —
- * two views that could never look alike. Now it is the same editor the canvas
- * sheet is (`shot/screenplay-editor.ts`), always writable: click anywhere and
- * type, and the line formats itself as a scene heading, a cue, dialogue or a
- * transition as you go. It saves as you pause, and again on the way out.
+ * ── IT IS THE CARD, ON THE BOARD — LIKE A DOCUMENT (22 Oct 2026) ─────────────
+ * This used to draw its own page and its own editor OVER the canvas, with its
+ * own zoom that re-laid-out the whole script on every step (a 19-page script
+ * froze the tab for seconds), and nothing else on the board could be seen.
+ * Now it frames the screenplay card itself, exactly as a document is framed:
+ * the card grows to the script's length and is writable
+ * (`ScreenplayBlockComponent.beginFocus`), the canvas scrolls and zooms it with
+ * the same gestures, speed and limits as a document, and zooming out shows the
+ * rest of the board. The editor that writes is the card's own, so there is one
+ * copy of the text and nothing to keep in step.
  */
-import { normalizeWheelDeltaY } from '@blocksuite/affine/blocks/surface';
-import { enterFocusMode } from './focus-lock';
+import { frameCanvasOn } from './focus-lock';
+import { focusOnPage, handleFocusZoomKey, keepCaretInView } from './viewport';
 import { screenplayBlock, writeScript } from '../shot/screenplay-doc';
-import { createScreenplayEditor, type ScreenplayEditor } from '../shot/screenplay-editor';
-import { screenplayView, shotsByScene } from '../shot/screenplay-view';
+import { screenplayView } from '../shot/screenplay-view';
+import type { ScreenplayBlockComponent } from '../shot/screenplay-block';
 import type { MountedBoard } from '../blocksuite/editor';
 import { toast } from './toast';
 import { copyBlockLink } from './copy-link';
@@ -38,9 +42,6 @@ const ESC_HTML: Record<string, string> = {
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
 };
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ESC_HTML[c]);
-
-/** One save per pause in the typing. */
-const SAVE_AFTER_MS = 450;
 
 export interface ScreenplayFocus {
   open(): void;
@@ -54,23 +55,19 @@ export interface ScreenplayFocus {
   destroy(): void;
 }
 
-/** Released on close, so one definition of "a focus mode is open" holds
- *  for every mode — see `focus-lock.ts`. */
-let leaveFocus: (() => void) | null = null;
 
 export function installScreenplayFocus(
   board: MountedBoard,
   container: HTMLElement,
 ): ScreenplayFocus {
   const el = document.createElement('div');
-  el.className = 'vs-focus';
+  // The LIVE variant, as a document's: only the bar takes the pointer, and the
+  // canvas underneath is the page.
+  el.className = 'vs-focus vs-focus--doc vs-focus--live';
   el.hidden = true;
   container.append(el);
 
-  let editor: ScreenplayEditor | null = null;
-  /** The block's text as of the last time this editor and it agreed. */
-  let synced = '';
-  let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let unframe: (() => void) | null = null;
   let onKey: ((e: KeyboardEvent) => void) | null = null;
   let docSub: { unsubscribe?: () => void } | null = null;
   let docQueued = false;
@@ -79,39 +76,21 @@ export function installScreenplayFocus(
   const nameEl = (): HTMLInputElement | null => el.querySelector('[data-name]');
   const hintEl = (): HTMLElement | null => el.querySelector('[data-hint]');
 
-  // ── writing ───────────────────────────────────────────────────────────────
 
-  /** Write the editor's text to the block, if it differs. One undo step each. */
-  function save(): void {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    const model = screenplayBlock(board.std);
-    const next = editor?.text();
-    if (!model || next === undefined) return;
-    synced = next;
-    if (next === model.props.text) return;
-    board.store.captureSync();
-    board.store.updateBlock(model, { text: next });
-  }
+  // ── the card ──────────────────────────────────────────────────────────────
 
-  function queueSave(): void {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => { save(); paintHint(); }, SAVE_AFTER_MS);
-  }
-
-  /**
-   * FROM OUTSIDE — the agent rewrote the script while it was open, which is
-   * the reason the chat stays on screen. Taken whenever this editor has
-   * nothing unsaved, focused or not: a caret blinking on the page must not
-   * stop "tighten scene four" from appearing. With unsaved typing, the typing
-   * wins — it is newer, and it is about to be saved.
-   */
-  function takeOutside(): void {
-    if (!editor) return;
-    const text = screenplayBlock(board.std)?.props.text ?? '';
-    if (text === synced) return;
-    if (editor.text() === synced) editor.setText(text);
-    synced = text;
-  }
+  const cardModel = () => screenplayBlock(board.std);
+  const cardEl = (): ScreenplayBlockComponent | null => {
+    const id = cardModel()?.id;
+    return id ? container.ownerDocument.querySelector(`voidspace-screenplay[data-block-id="${id}"]`) : null;
+  };
+  const cardBounds = () => {
+    const xywh = cardModel()?.xywh;
+    if (!xywh) return null;
+    try { const [x, y, w, h] = JSON.parse(String(xywh)); return { x, y, w, h }; } catch { return null; }
+  };
+  /** Pending typing, written to the block now. */
+  const save = () => cardEl()?.flush();
 
   /**
    * Rename the screenplay by rewriting its `Title:` line.
@@ -132,7 +111,6 @@ export function installScreenplayFocus(
       : `${line}\n\n${text}`;
     try {
       writeScript(board.std, board.surfaceId, updated);
-      takeOutside();
     } catch (e: any) {
       console.warn('[screenplay-focus] rename failed:', e?.message ?? e);
     }
@@ -230,8 +208,8 @@ export function installScreenplayFocus(
    */
   function paintHint(): void {
     const hint = hintEl();
-    if (!hint || !editor) return;
-    const pages = editor.pages();
+    if (!hint) return;
+    const pages = cardEl()?.pages() ?? 0;
     if (!pages) {
       hint.textContent = 'Type anywhere — a line like INT. KITCHEN — DAY starts a scene';
       return;
@@ -280,10 +258,7 @@ export function installScreenplayFocus(
             </div>
           </div>
         </div>
-      </header>
-      <div class="vs-focus__scroll" data-page-scroll>
-        <div class="sp-sheet sp-focus-page" data-page></div>
-      </div>`;
+      </header>`;
   }
 
   // ── input ─────────────────────────────────────────────────────────────────
@@ -322,104 +297,55 @@ export function installScreenplayFocus(
     // `.catch` because exportPdf is async; the toast has already spoken.
     if (act === 'pdf') { setMenu(false); exportPdf().catch(() => {}); return; }
     if (act === 'fountain') { setMenu(false); downloadFountain(); return; }
-    /**
-     * A click in the grey around the sheet writes at the end — the page is
-     * a document, and there is nowhere on it that should do nothing.
-     */
-    if ((e.target as HTMLElement).matches('[data-page-scroll]')) editor?.focusAt();
   });
 
-  // ── zoom ──────────────────────────────────────────────────────────────────
-  /**
-   * ── ZOOMS LIKE A DOCUMENT (founder, 22 Oct 2026) ─────────────────────────
-   * A document on the board zooms with Ctrl/⌘ + wheel (a trackpad pinch is the
-   * same event); the screenplay is its own page over the canvas, so the gesture
-   * reached nothing — or zoomed the whole browser. Now the same gestures scale
-   * the sheet, around the pointer, plus Ctrl/⌘ + = / − / 0 like every editor.
-   * 1 is the default size (the page's own width, never wider than 100%).
-   */
-  let zoom = 1;
-  try { zoom = Number(localStorage.getItem('vs:screenplay-zoom')) || 1; } catch { /* default */ }
-  const scrollEl = (): HTMLElement | null => el.querySelector('[data-page-scroll]');
-  function setZoom(next: number, at?: { x: number; y: number }): void {
-    const sc = scrollEl();
-    const z = Math.min(3, Math.max(0.5, Math.round(next * 100) / 100));
-    if (!sc || z === zoom) return;
-    const r = sc.getBoundingClientRect();
-    const px = at ? at.x - r.left : sc.clientWidth / 2;
-    const py = at ? at.y - r.top : sc.clientHeight / 2;
-    const fx = (sc.scrollLeft + px) / Math.max(1, sc.scrollWidth);
-    const fy = (sc.scrollTop + py) / Math.max(1, sc.scrollHeight);
-    zoom = z;
-    sc.style.setProperty('--sp-zoom', String(z));
-    // Hold the point under the pointer still: same fraction of the page.
-    sc.scrollLeft = fx * sc.scrollWidth - px;
-    sc.scrollTop = fy * sc.scrollHeight - py;
-    try { localStorage.setItem('vs:screenplay-zoom', String(z)); } catch { /* per-viewer nicety */ }
-  }
-  const onWheel = (e: WheelEvent) => {
-    if (!(e.ctrlKey || e.metaKey)) return;
-    e.preventDefault(); // never the browser's own page zoom
-    // The canvas's own step, so a script and a document zoom at the same speed.
-    setZoom(normalizeWheelDeltaY(e.deltaY, zoom), { x: e.clientX, y: e.clientY });
-  };
 
   // ── lifecycle ─────────────────────────────────────────────────────────────
 
+  /** Keep the caret on screen as the keyboard moves it — the document rule. */
+  let caretRaf = 0;
+  const onCaretMove = () => {
+    if (caretRaf || el.hidden) return;
+    caretRaf = requestAnimationFrame(() => {
+      caretRaf = 0;
+      const sel = document.getSelection();
+      const node = sel?.rangeCount ? sel.getRangeAt(0).endContainer : null;
+      const at = node && (node.nodeType === 1 ? node as Element : node.parentElement);
+      if (at && cardEl()?.contains(at)) keepCaretInView(document);
+    });
+  };
+
   function open(): void {
     if (!el.hidden) return;
+    const bounds = cardBounds();
+    const card = cardEl();
+    if (!bounds) { toast('There is no screenplay on this board yet.', 'error'); return; }
     paint();
     el.hidden = false;
-    // The board underneath must not take keys or pointer events while a modal
-    // surface is over it — see `focus-lock.ts`.
-    leaveFocus?.();
-    leaveFocus = enterFocusMode('screenplay');
-
-    const mount = el.querySelector<HTMLElement>('[data-page]')!;
-    synced = screenplayBlock(board.std)?.props.text ?? '';
-    const sc = scrollEl();
-    sc?.style.setProperty('--sp-zoom', String(zoom));
-    sc?.addEventListener('wheel', onWheel, { passive: false });
-    editor = createScreenplayEditor(mount, {
-      text: synced,
-      editable: true,
-      coverage: shotsByScene(board.std),
-      placeholder: 'Type anywhere. INT. KITCHEN — DAY starts a scene; a NAME in capitals, then a line under it, is dialogue.',
-      onChange: () => queueSave(),
-      onBlur: () => save(),
-    });
+    // The same body flag as a document: the board's own tools (drawing bar,
+    // zoom control, selection outline) stand down while a page is open.
+    document.body.setAttribute('data-doc-focus', '');
+    card?.beginFocus();
+    focusOnPage(bounds);
+    unframe?.();
+    unframe = frameCanvasOn(() => cardEl(), { name: 'screenplay', bounds: cardBounds });
     paintHint();
-    // An empty script is an invitation to type, so the caret is already there.
-    if (!synced.trim()) editor.focusAt();
 
-    /**
-     * Follow the board while open: coverage as shots are made, and the script
-     * itself when the agent rewrites it. Coalesced to a frame — `blockUpdated`
-     * fires on every pointermove of a drag on the canvas behind.
-     */
+    /** Coverage and page count follow the board while open (a frame at most). */
     docSub = board.store.slots.blockUpdated.subscribe(() => {
       if (el.hidden || docQueued) return;
       docQueued = true;
-      requestAnimationFrame(() => {
-        docQueued = false;
-        if (el.hidden || !editor) return;
-        editor.setCoverage(shotsByScene(board.std));
-        takeOutside();
-        paintHint();
-      });
+      requestAnimationFrame(() => { docQueued = false; if (!el.hidden) paintHint(); });
     });
+    document.addEventListener('selectionchange', onCaretMove);
 
     onKey = (ev: KeyboardEvent) => {
+      if (handleFocusZoomKey(ev, cardBounds)) return;
       /**
        * PRINTING MAKES THE PDF. The page is an editor that draws only the lines
        * on screen, so the browser's print would stop after a screenful — and
        * the real file is set by the same layout as the page breaks you see.
        */
-      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ['=', '+', '-', '_', '0'].includes(ev.key)) {
-        ev.preventDefault();
-        setZoom(ev.key === '0' ? 1 : ev.key === '-' || ev.key === '_' ? zoom / 1.1 : zoom * 1.1);
-        return;
-      }
       if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'p') {
         ev.preventDefault();
         exportPdf().catch(() => {});
@@ -436,16 +362,15 @@ export function installScreenplayFocus(
 
   function close(): void {
     if (el.hidden) return;
-    save();
     setMenu(false);
+    cardEl()?.endFocus();
     el.hidden = true;
-    scrollEl()?.removeEventListener('wheel', onWheel);
-    editor?.destroy();
-    editor = null;
-    leaveFocus?.();
-    leaveFocus = null;
+    unframe?.();
+    unframe = null;
+    document.body.removeAttribute('data-doc-focus');
     docSub?.unsubscribe?.();
     docSub = null;
+    document.removeEventListener('selectionchange', onCaretMove);
     if (onKey) document.removeEventListener('keydown', onKey, true);
     onKey = null;
   }

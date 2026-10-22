@@ -35,7 +35,7 @@ import { ToolbarRegistryIdentifier } from '@blocksuite/affine/shared/services';
 
 import { toast } from './toast';
 import { frameCanvasOn } from './focus-lock';
-import { focusOnPage, keepCaretInView } from './viewport';
+import { focusOnPage, handleFocusZoomKey, keepCaretInView } from './viewport';
 import { noteToMarkdown, documentTitle } from '../document/note-io';
 import { OPEN_DOCUMENT_EVENT } from '../document/toolbar';
 import { saveDocument, uploadDocument } from '../board/document-export';
@@ -187,17 +187,7 @@ export function installDocumentFocus(
    * page opened at: 100%, or the page's width when the pane is narrower.
    */
   const onZoomKey = (ev: KeyboardEvent) => {
-    if (!noteId || !(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
-    if (!['=', '+', '-', '_', '0'].includes(ev.key)) return;
-    const vp: any = board.std.get(GfxControllerIdentifier).viewport;
-    if (!vp?.setZoom) return;
-    ev.preventDefault();
-    if (ev.key === '0') {
-      const b = boundsOf(board, noteId);
-      if (b) focusOnPage(b, { smooth: false });
-      return;
-    }
-    vp.setZoom(ev.key === '-' || ev.key === '_' ? vp.zoom / 1.1 : vp.zoom * 1.1);
+    if (noteId) handleFocusZoomKey(ev, () => (noteId ? boundsOf(board, noteId) : null));
   };
   let caretRaf = 0;
   /**

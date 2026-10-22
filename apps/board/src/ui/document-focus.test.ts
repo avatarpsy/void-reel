@@ -17,6 +17,7 @@ const focusOnPage = vi.fn();
 vi.mock('./viewport', () => ({
   focusOnPage: (...a: any[]) => focusOnPage(...a),
   keepCaretInView: () => {},
+  handleFocusZoomKey: () => false,
 }));
 
 const toasts: Array<[string, string]> = [];

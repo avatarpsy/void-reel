@@ -356,13 +356,14 @@ export function keepCaretInView(doc: Document, margin = 64): void {
    * whole screen under the person's mouse (22 Oct 2026, measured: centre
    * 403 → 1354). Anything that is not a caret in a line is left alone.
    */
-  if (!el?.closest('[data-v-root]')) return;
+  // A document's lines are inline roots; the screenplay's are CodeMirror lines.
+  if (!el?.closest('[data-v-root], .cm-line')) return;
   let rect: DOMRect | null = null;
   const rects = range.getClientRects();
   if (rects.length) rect = rects[rects.length - 1] ?? null;
   if (!rect || (!rect.width && !rect.height)) {
     // A caret on an empty line has no rect of its own: use that LINE's box.
-    rect = el.closest('v-line')?.getBoundingClientRect() ?? null;
+    rect = el.closest('v-line, .cm-line')?.getBoundingClientRect() ?? null;
   }
   if (!rect || (!rect.width && !rect.height)) return;
   const host = (edgelessRoot() as HTMLElement | null)?.getBoundingClientRect();
@@ -374,5 +375,28 @@ export function keepCaretInView(doc: Document, margin = 64): void {
   else if (rect.top < top + margin / 2) dy = rect.top - (top + margin / 2);
   if (Math.abs(dy) < 1) return;
   viewport.setCenter(viewport.centerX, viewport.centerY + dy / viewport.zoom, true);
+}
+
+/**
+ * Ctrl/⌘ + = / − / 0 on a page in focus — ONE handler for a document and the
+ * screenplay, so both answer the same keys the same way. 0 is the size the page
+ * opened at (`focusOnPage`). True when the key was a zoom key and was handled.
+ */
+export function handleFocusZoomKey(
+  ev: KeyboardEvent,
+  pageBounds: () => { x: number; y: number; w: number; h: number } | null,
+): boolean {
+  if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return false;
+  if (!['=', '+', '-', '_', '0'].includes(ev.key)) return false;
+  const vp = edgelessRoot()?.gfx?.viewport as (BoardViewport & { setZoom?(z: number): void }) | undefined;
+  if (!vp?.setZoom) return false;
+  ev.preventDefault();
+  if (ev.key === '0') {
+    const b = pageBounds();
+    if (b) focusOnPage(b, { smooth: false });
+    return true;
+  }
+  vp.setZoom(ev.key === '-' || ev.key === '_' ? vp.zoom / 1.1 : vp.zoom * 1.1);
+  return true;
 }
 

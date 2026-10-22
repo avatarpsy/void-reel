@@ -279,20 +279,8 @@ body[data-doc-focus] edgeless-selected-rect { display: none !important; }
   box-shadow: var(--page-shadow);
 }
 
-/* THE SCREENPLAY'S PAGE — the editor, on a sheet 8.5in wide. Its typography
-   is ALL in `screenplay-page.css`, in em, where an em is 12pt of Courier; the
-   only thing decided here is how big an em is. 12pt at screen resolution is
-   16px, making the sheet 816px — and in a pane narrower than that the whole
-   page shrinks in proportion, rather than wrapping differently from paper. */
-.vs-focus .sp-focus-page {
-  width: 51em;
-  margin: 0 auto;
-  /* × the reader's zoom (Ctrl/⌘ + wheel, pinch, Ctrl/⌘ + = − 0). */
-  font-size: calc(min(16px, calc(100cqw / 51)) * var(--sp-zoom, 1));
-  cursor: text;
-}
-/* Zoomed past the pane, the sheet scrolls sideways like a page in Word. */
-.vs-focus__scroll { overflow-x: auto; }
+/* The screenplay in focus is its card on the canvas (`screenplay-block.ts`,
+   `[data-focus]`), so it needs no page of its own here. */
 
 /* A board with nothing to assemble into a document yet (`document-view.ts`). */
 .vs-focus__empty {

@@ -17,13 +17,15 @@
  *
  * ── IT BEHAVES LIKE A DOCUMENT ───────────────────────────────────────────────
  *   click          selects it; a drag moves it, like any object
- *   double-click   writes, with the caret where you clicked
- *   Escape / away  saves, and it is a page again
- *   the board bar  "Open in focus" when it is selected (`ui/board-ui.ts`)
+ *   double-click   opens it in focus (`ui/board-ui.ts`), where it is written
+ *   Escape         saves, and it is a card on the board again
  *
- * While it is only being read, the editor takes no pointer at all, so every
- * click and drag belongs to the canvas; the wheel is turned into scrolling
- * here, because a long script scrolls inside its page.
+ * On the board the editor takes no pointer, so every click and drag belongs to
+ * the canvas, and the wheel scrolls inside the card. In focus
+ * (`ui/screenplay-focus.ts`) the card is the PAGE, exactly as a document note
+ * is: it grows to the script's full length, is always writable, and the CANVAS
+ * scrolls and zooms it — so zooming out shows the rest of the board, and both
+ * kinds of page zoom with the same gesture at the same speed (22 Oct 2026).
  */
 import { GfxBlockComponent } from '@blocksuite/std';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
@@ -64,6 +66,14 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
        there is more. */
     .sp-card .cm-scroller { scrollbar-width: none; }
     .sp-card .cm-scroller::-webkit-scrollbar { display: none; }
+    /* IN FOCUS the card is the whole script, like a document note, and the
+       canvas does the scrolling. The host's height is an inline style from its
+       box, so it needs !important. The editor still draws only what is on
+       screen, so a 19-page script costs what a one-page one does. */
+    voidspace-screenplay[data-focus] { height: auto !important; }
+    voidspace-screenplay[data-focus] .sp-card,
+    voidspace-screenplay[data-focus] .sp-card .cm-editor { height: auto; overflow: visible; }
+    voidspace-screenplay[data-focus] .sp-card .cm-scroller { overflow: visible; }
   `;
 
   @state() private accessor _writing = false;
@@ -115,9 +125,9 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
       this.editor = createScreenplayEditor(mount, {
         text,
         coverage: shotsByScene(this.std),
-        placeholder: 'No screenplay yet — ask the agent to write one, or double-click to start typing.',
+        placeholder: 'No screenplay yet — ask the agent to write one, or double-click to open it and start typing.',
         onChange: () => this.queueSave(),
-        onBlur: () => this.stopWriting(),
+        onBlur: () => this.save(),
         onEscape: () => this.editor?.view.contentDOM.blur(),
       });
       return;
@@ -148,32 +158,32 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
     this.store.updateBlock(this.model, { text: next });
   }
 
-  private startWriting(e: MouseEvent): void {
-    if (!this.editor) return;
+  /** Focus mode begins: the card becomes the page — full length, writable. */
+  beginFocus(): void {
     this._writing = true;
-    /**
-     * Take the pointer back BEFORE asking where the click landed. The class
-     * would arrive with Lit's next render, but finding a character under a
-     * point is hit-testing, and an editor that ignores the pointer is one the
-     * hit-test passes straight through.
-     */
+    this.setAttribute('data-focus', '');
+    // Take the pointer back now, not on Lit's next render: a click that lands
+    // before it must already reach the editor.
     this.querySelector('.sp-card')?.classList.add('is-writing');
-    /**
-     * And put down the canvas selection the double-click's first click made.
-     * It brings the element toolbar and resize handles with it — furniture
-     * for arranging an OBJECT, floating over the words of a page being
-     * written. A document being written shows none, so neither does this.
-     */
     try { this.std.get(GfxControllerIdentifier).selection.clear(); } catch { /* cosmetic */ }
-    this.editor.setEditable(true);
-    this.editor.focusAt({ x: e.clientX, y: e.clientY });
+    this.editor?.setEditable(true);
+    if (!(this.model.props.text ?? '').trim()) this.editor?.focusAt();
   }
 
-  private stopWriting(): void {
+  /** Focus mode ends: saved, and a card on the board again. */
+  endFocus(): void {
     this.save();
     this._writing = false;
+    this.removeAttribute('data-focus');
     this.editor?.setEditable(false);
+    this.editor?.view.contentDOM.blur();
   }
+
+  /** Write any pending typing now (before an export, a rename, a close). */
+  flush(): void { this.save(); }
+
+  /** Pages as the PDF will set them; 0 for an empty script. */
+  pages(): number { return this.editor?.pages() ?? 0; }
 
   /**
    * THE WHEEL, while reading. The editor takes no pointer then, so the page
@@ -181,9 +191,9 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
    * out from under the pointer instead. A pinch still zooms.
    */
   private onWheel(e: WheelEvent): void {
-    if (isZoomWheel(e)) return;
+    // A pinch zooms; in focus the canvas scrolls the page, as for a document.
+    if (isZoomWheel(e) || this._writing) return;
     e.stopPropagation();
-    if (this._writing) return; // the editor scrolls itself
     const scroller = this.editor?.view.scrollDOM;
     if (!scroller) return;
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1;
@@ -199,10 +209,6 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
       class="sp-sheet sp-card ${this._writing ? 'is-writing' : ''}"
       style="font-size: ${width / PAGE_EMS}px"
       @wheel=${(e: WheelEvent) => this.onWheel(e)}
-      @dblclick=${(e: MouseEvent) => {
-        e.stopPropagation();
-        if (!this._writing) this.startWriting(e);
-      }}
       @pointerdown=${stop}
       @keydown=${stop}
     ></div>`;
