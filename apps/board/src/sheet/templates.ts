@@ -124,10 +124,13 @@ export function templateTab(id: TemplateId, opts: { rows?: number } = {}): { tit
           binding: { kind: 'shots' },
           rowHeight: PICTURE_ROW_HEIGHT,
           columns: [
+            // In flow: what it opens on, what happens, where it ends.
             { name: 'Shot', type: 'text', bind: 'shot.title', width: 200 },
-            ...PICTURE_COLUMNS,
-            { name: 'Scene', type: 'text', bind: 'shot.sceneKey', width: 170 },
+            PICTURE_COLUMNS[0]!,
             { name: 'Action', type: 'longtext', bind: 'shot.action', width: 320 },
+            PICTURE_COLUMNS[1]!,
+            PICTURE_COLUMNS[2]!,
+            { name: 'Scene', type: 'text', bind: 'shot.sceneKey', width: 170 },
             { name: 'Voiceover', type: 'longtext', bind: 'shot.voiceover', width: 260 },
             { name: 'Length', type: 'duration', bind: 'shot.durationSec' },
             { name: 'Model', type: 'text', bind: 'shot.model', width: 150 },

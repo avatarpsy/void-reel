@@ -611,9 +611,11 @@ export const PICTURE_COLUMNS: ReadonlyArray<ColumnSpec & { bind: (typeof PICTURE
 export const PICTURE_ROW_HEIGHT = 96;
 
 /**
- * Show a shot list's pictures: add whichever picture columns it lacks, after
- * the Shot column, and make one-line rows tall enough to see them. Only adds;
- * returns how many columns were added.
+ * Show a shot list's pictures: add whichever picture columns it lacks and make
+ * one-line rows tall enough to see them. Only adds; returns how many were added.
+ *
+ * Placed to read in FLOW, left to right: Shot, First frame, Action, Last frame,
+ * References — what it opens on, what happens, where it ends.
  */
 export function addPictureColumns(store: Store, blockId: string, tabId: string): number {
   return transactSheet(store, () => {
@@ -625,12 +627,18 @@ export function addPictureColumns(store: Store, blockId: string, tabId: string):
     const missing = PICTURE_COLUMNS.filter(p => !cols.some(c => c.bind === p.bind));
     if (!missing.length) return 0;
     if (cols.length + missing.length > SHEET_LIMITS.columns) throw new SheetError('too_many_columns', `A tab can have up to ${SHEET_LIMITS.columns} columns.`);
-    const at = Math.max(cols.findIndex(c => c.bind === 'shot.title'), cols.length ? 0 : -1);
-    const lo = at >= 0 ? cols[at]!.order : null;
-    const hi = cols[at + 1]?.order ?? null;
-    const keys = generateNKeysBetween(lo, hi, missing.length);
     const map = sub(y, 'columns');
-    missing.forEach((spec, i) => map.set(newId('c'), toYMap(columnRecord(tabId, keys[i]!, spec))));
+    for (const spec of missing) {
+      const now = readColumns(y, tabId);
+      const after = (bind: string) => now.findIndex(c => c.bind === bind);
+      let at = spec.bind === 'shot.firstFrame' ? after('shot.title')
+        : spec.bind === 'shot.lastFrame' ? Math.max(after('shot.action'), after('shot.firstFrame'), after('shot.title'))
+        : Math.max(after('shot.lastFrame'), after('shot.action'), after('shot.firstFrame'), after('shot.title'));
+      if (at < 0) at = now.length - 1;
+      const lo = at >= 0 ? now[at]!.order : null;
+      const hi = now[at + 1]?.order ?? null;
+      map.set(newId('c'), toYMap(columnRecord(tabId, generateKeyBetween(lo, hi), spec)));
+    }
     if (!tab.rowHeight) record(sub(y, 'tabs'), tabId)?.set('rowHeight', PICTURE_ROW_HEIGHT);
     return missing.length;
   });

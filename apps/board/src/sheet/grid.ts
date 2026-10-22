@@ -1808,7 +1808,7 @@ export class SheetGrid {
   private pictureCell(row: DisplayRow, col: SheetColumn): TemplateResult | typeof nothing {
     const pics = this.pictures(row, col);
     if (!pics.length) return nothing;
-    return html`<span class="vsg-pics" title=${pics.length > 1 ? `${pics.length} pictures — click one to see it full size` : 'Click to see it full size'}>${pics.map((p, i) => html`<img
+    return html`<span class="vsg-pics" title=${pics.length > 1 ? `${pics.length} pictures — click one to see it full size` : 'Click to see it full size'}>${pics.length > 1 ? html`<span class="vsg-pic-count" aria-hidden="true">${pics.length}</span>` : nothing}${pics.map((p, i) => html`<img
         class="vsg-thumb vsg-pic" data-pic=${i} src=${p.src} alt=${p.name} loading="lazy" draggable="false"
         @error=${(e: Event) => { const img = e.target as HTMLImageElement; if (p.url && img.src !== p.url) img.src = p.url; else img.classList.add('is-broken'); }} />${p.kind === 'video' ? html`<span class="vsg-pic-play" aria-hidden="true">▶</span>` : nothing}`)}</span>`;
   }
