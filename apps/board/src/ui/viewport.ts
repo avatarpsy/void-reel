@@ -347,14 +347,22 @@ export function keepCaretInView(doc: Document, margin = 64): void {
   const sel = doc.getSelection?.();
   if (!viewport || !viewport.zoom || !sel || !sel.rangeCount) return;
   const range = sel.getRangeAt(0);
+  const node = range.endContainer;
+  const el = (node.nodeType === 1 ? node : node.parentElement) as Element | null;
+  /**
+   * Only a caret IN A LINE of text is followed. A click in the gap between two
+   * paragraphs used to leave the selection on the note's background element —
+   * 1820px tall, no caret box — and measuring that "caret" scrolled the page a
+   * whole screen under the person's mouse (22 Oct 2026, measured: centre
+   * 403 → 1354). Anything that is not a caret in a line is left alone.
+   */
+  if (!el?.closest('[data-v-root]')) return;
   let rect: DOMRect | null = null;
   const rects = range.getClientRects();
   if (rects.length) rect = rects[rects.length - 1] ?? null;
   if (!rect || (!rect.width && !rect.height)) {
-    // A caret on an empty line has no rect of its own: use its line's box.
-    const node = range.endContainer;
-    const el = (node.nodeType === 1 ? node : node.parentElement) as Element | null;
-    rect = el?.getBoundingClientRect() ?? null;
+    // A caret on an empty line has no rect of its own: use that LINE's box.
+    rect = el.closest('v-line')?.getBoundingClientRect() ?? null;
   }
   if (!rect || (!rect.width && !rect.height)) return;
   const host = (edgelessRoot() as HTMLElement | null)?.getBoundingClientRect();

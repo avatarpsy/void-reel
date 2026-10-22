@@ -69,6 +69,36 @@ function esc(s: string): string {
   ));
 }
 
+/** Put the caret at the text nearest (x, y) inside one note: the line under
+ *  the pointer, else the closest one above or below it. */
+function placeCaretNear(noteEl: Element, x: number, y: number): void {
+  const lines = [...noteEl.querySelectorAll<HTMLElement>('[data-v-root]')];
+  let best: HTMLElement | null = null;
+  let bestDist = Infinity;
+  for (const line of lines) {
+    const r = line.getBoundingClientRect();
+    if (!r.height) continue;
+    const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    if (d < bestDist) { bestDist = d; best = line; }
+    if (d === 0) break;
+  }
+  if (!best) return;
+  const r = best.getBoundingClientRect();
+  const cx = Math.min(Math.max(x, r.left + 1), r.right - 1);
+  const cy = Math.min(Math.max(y, r.top + 2), r.bottom - 2);
+  let range = (document as any).caretRangeFromPoint?.(cx, cy) as Range | null;
+  if (!range || !best.contains(range.startContainer)) {
+    // Past the end of the line's text: the end of that line.
+    range = document.createRange();
+    range.selectNodeContents(best);
+    range.collapse(x > r.left + r.width / 2 || y > r.bottom);
+  }
+  best.focus({ preventScroll: true });
+  const sel = document.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+}
+
 function boundsOf(board: MountedBoard, noteId: string): { x: number; y: number; w: number; h: number } | null {
   const model: any = board.store.getBlock(noteId)?.model;
   if (!model?.xywh) return null;
@@ -126,6 +156,33 @@ export function installDocumentFocus(
     } catch { /* a missing toolbar service only means the toolbar shows */ }
   };
   let caretRaf = 0;
+  /**
+   * ── ONE CLICK, ONE CARET (founder, 22 Oct 2026) ─────────────────────────
+   * "It's taking 3 clicks to get it right." Measured: a click on the glyphs of
+   * a line placed the caret, but a click in the spacing — between lines, in a
+   * paragraph's margin, beside a heading — landed on the note's background (or
+   * cleared the selection) and placed nothing. A word processor puts the caret
+   * at the nearest text wherever you click on the page; so does this. Single
+   * clicks only, and never over a drag-selection the person just made.
+   */
+  const onPageClick = (e: MouseEvent) => {
+    if (!noteId || e.button !== 0 || e.detail > 1) return;
+    const noteEl = document.querySelector(`affine-edgeless-note[data-block-id="${noteId}"]`);
+    if (!noteEl) return;
+    const box = noteEl.getBoundingClientRect();
+    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) return;
+    const x = e.clientX, y = e.clientY;
+    requestAnimationFrame(() => {
+      if (!noteId) return;
+      const sel = document.getSelection();
+      if (!sel) return;
+      if (sel.rangeCount && !sel.isCollapsed) return; // they selected something
+      const end = sel.rangeCount ? sel.getRangeAt(0).endContainer : null;
+      const endEl = end && (end.nodeType === 1 ? end as Element : end.parentElement);
+      if (endEl?.closest('[data-v-root]') && noteEl.contains(endEl)) return; // already in a line
+      placeCaretNear(noteEl, x, y);
+    });
+  };
   const onCaretMove = () => {
     if (caretRaf || !noteId) return;
     caretRaf = requestAnimationFrame(() => {
@@ -285,6 +342,7 @@ export function installDocumentFocus(
 
     focusOnPage(bounds);
     document.addEventListener('selectionchange', onCaretMove);
+    document.addEventListener('click', onPageClick);
     holdSurfaceToolbarOff();
 
     /**
@@ -387,6 +445,7 @@ export function installDocumentFocus(
     titleSub?.unsubscribe?.();
     titleSub = null;
     document.removeEventListener('selectionchange', onCaretMove);
+    document.removeEventListener('click', onPageClick);
     surfaceGate?.();
   }
 
@@ -511,6 +570,7 @@ export function installDocumentFocus(
       onKey = null;
       titleSub?.unsubscribe?.();
       document.removeEventListener('selectionchange', onCaretMove);
+    document.removeEventListener('click', onPageClick);
       surfaceGate?.();
       // Torn down mid-focus, the hold would outlive the mode that owns it
       // and the board would stay pinned to a document nobody is reading.
