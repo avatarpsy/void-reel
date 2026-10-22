@@ -95,12 +95,13 @@ function placeCaretNear(noteEl: Element, x: number, y: number): void {
    * end (or start) of the visual line nearest the click.
    */
   if (!range || range.startContainer.nodeType !== Node.TEXT_NODE || !best.contains(range.startContainer)) {
-    const texts: Text[] = [];
+    // DOM text nodes (`Text` in this file is BlockSuite's model class).
+    const texts: CharacterData[] = [];
     const walk = document.createTreeWalker(best, NodeFilter.SHOW_TEXT);
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) texts.push(n as Text);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) texts.push(n as CharacterData);
     if (texts.length) {
       // The text nodes on the visual row nearest the click.
-      const rowOf = (t: Text) => {
+      const rowOf = (t: CharacterData) => {
         const rr = document.createRange(); rr.selectNodeContents(t);
         const b = rr.getBoundingClientRect();
         return y < b.top ? b.top - y : y > b.bottom ? y - b.bottom : 0;
