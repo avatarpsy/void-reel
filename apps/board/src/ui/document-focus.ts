@@ -342,7 +342,9 @@ export function installDocumentFocus(
 
     focusOnPage(bounds);
     document.addEventListener('selectionchange', onCaretMove);
-    document.addEventListener('click', onPageClick);
+    // CAPTURE: on the note's background the board stops the click before it
+    // bubbles — exactly the clicks (margins, gaps) this exists for.
+    document.addEventListener('click', onPageClick, true);
     holdSurfaceToolbarOff();
 
     /**
@@ -445,7 +447,7 @@ export function installDocumentFocus(
     titleSub?.unsubscribe?.();
     titleSub = null;
     document.removeEventListener('selectionchange', onCaretMove);
-    document.removeEventListener('click', onPageClick);
+    document.removeEventListener('click', onPageClick, true);
     surfaceGate?.();
   }
 
@@ -570,7 +572,7 @@ export function installDocumentFocus(
       onKey = null;
       titleSub?.unsubscribe?.();
       document.removeEventListener('selectionchange', onCaretMove);
-    document.removeEventListener('click', onPageClick);
+    document.removeEventListener('click', onPageClick, true);
       surfaceGate?.();
       // Torn down mid-focus, the hold would outlive the mode that owns it
       // and the board would stay pinned to a document nobody is reading.
