@@ -351,6 +351,28 @@ describe('editing the canvas', () => {
     expect(r.changed).toBe(0);
     expect(r.problems[0]).toContain('ghost');
   });
+
+  /**
+   * ONE UNKNOWN ID REFUSES THE WHOLE BATCH. Half-applying and answering ok is
+   * how an agent believed it had edited a note that was not there.
+   */
+  it('applies nothing when any id in the batch is missing', () => {
+    const board = makeTestBoard();
+    const r = drawOnCanvas(board.std, [{ kind: 'shape', text: 'x', x: 0, y: 0, w: 100, h: 100 }]);
+    const id = r.ids[0]!;
+
+    const result = editCanvas(board.std, [
+      { id, op: 'move', x: 500, y: 600 },
+      { id: 'ghost-1', op: 'delete' },
+      { id: 'ghost-2', op: 'text', text: 'lost' },
+    ]);
+
+    expect(result.changed).toBe(0);
+    expect(result.missing).toEqual(['ghost-1', 'ghost-2']);
+    expect(result.problems[0]).toMatch(/ghost-1, ghost-2.*No changes were made/);
+    const item = readCanvas(board.std).find(i => i.id === id)!;
+    expect([item.x, item.y]).toEqual([0, 0]);
+  });
 });
 
 /**

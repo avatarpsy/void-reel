@@ -114,6 +114,8 @@ export function installSharedSync(projectId: string, doc: Y.Doc): CloudSync & { 
       } catch(error) { fail(error); return 'failed'; }
     },
     async flush() { if (busy) return busy; busy = sync().catch(fail).finally(() => { busy = null; }); return busy; },
+    // After an agent edit: save now, bounded, and say whether the server has it.
+    async settle(timeoutMs = 8000) { let t: ReturnType<typeof setTimeout> | undefined; await Promise.race([api.flush(), new Promise<void>(r => { t = setTimeout(r, timeoutMs); })]); clearTimeout(t); return pulled && !stopped && !dirty && !pending; },
     stop() { stopped = true; clearTimeout(timer); doc.off('update', updateListener); void persistence?.destroy(); known.destroy(); window.removeEventListener('message', download); window.removeEventListener('beforeunload', beforeUnload); },
   };
   const updateListener = update;

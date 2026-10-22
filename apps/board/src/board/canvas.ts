@@ -1431,6 +1431,8 @@ export type EditOp =
 export interface EditResult {
   changed: number;
   problems: string[];
+  /** Ids in the batch that are not on the canvas. When set, NOTHING was applied. */
+  missing?: string[];
 }
 
 /**
@@ -1449,6 +1451,19 @@ export function editCanvas(std: BlockStdScope, ops: EditOp[]): EditResult {
   let changed = 0;
 
   if (!surface) return { changed: 0, problems: ['The canvas is not ready yet.'] };
+
+  // ALL OR NOTHING ON UNKNOWN IDS. A batch that half-applies and still reads as
+  // a success is how an agent "edited" a note that was never there and moved on:
+  // nobody re-checks a result that said ok. One stale id refuses the whole batch.
+  const missing = [...new Set(ops.map(op => String(op?.id ?? '')))]
+    .filter(id => !surface.getElementById(id) && !std.store.getBlock(id));
+  if (missing.length) {
+    return {
+      changed: 0,
+      missing,
+      problems: [`Nothing on the canvas with id ${missing.join(', ')}. No changes were made.`],
+    };
+  }
 
   std.store.captureSync();
   std.store.transact(() => {

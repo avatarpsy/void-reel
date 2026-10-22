@@ -34,7 +34,7 @@ import { installScreenplayFocus, type ScreenplayFocus } from '../ui/screenplay-f
 import { installDocumentView, type DocumentView } from '../ui/document-view';
 import { installDocumentFocus, type DocumentFocus } from '../ui/document-focus';
 import { drawOnCanvas, readCanvas } from '../board/canvas';
-import { READ_BUDGET_CHARS, READ_ONLY_RPC, fitDigest, installBoardRpc } from './rpc';
+import { READ_BUDGET_CHARS, READ_ONLY_RPC, UNSAVED_WARNING, fitDigest, installBoardRpc, withSaveState } from './rpc';
 
 const SEEDANCE: ModelCaps = {
   id: 'bytedance/seedance-2',
@@ -2062,5 +2062,74 @@ describe('document search, over the wire', () => {
     expect(reply.hits).toEqual([]);
     expect(reply.markdown).toBeUndefined();
     expect(reply.note).toMatch(/Nothing matching/i);
+  });
+});
+
+/**
+ * AN AGENT EDIT IS ONLY DONE WHEN IT IS SAVED. Every mutating answer waits for
+ * the cloud save and says `saved`; a false carries a warning. Reads are untouched.
+ */
+describe('save state on agent edits', () => {
+  function reinstall(settle: (ms: number) => Promise<boolean>) {
+    dispose?.();
+    dispose = installBoardRpc({
+      workspace: board.workspace,
+      store: board.store,
+      std: board.std,
+      doc: board.doc,
+      host: board.std.host as unknown as HTMLElement,
+      surfaceId: board.surfaceId,
+      pageId: board.pageId,
+      destroy: () => {},
+    }, { settleCloud: settle });
+  }
+
+  it('adds saved: true after a mutation the cloud accepted', async () => {
+    const settle = vi.fn(async () => true);
+    reinstall(settle);
+    const reply = await call('voidspace:board-draw', { elements: [{ kind: 'note', text: 'hello', x: 0, y: 0 }] });
+    expect(reply.ok).toBe(true);
+    expect(reply.saved).toBe(true);
+    expect(reply.warning).toBeUndefined();
+    // Bounded under the page bridge's 8 s total, whatever the handler took.
+    const budget = (settle.mock.calls[0] as unknown as [number])[0];
+    expect(budget).toBeGreaterThanOrEqual(1_500);
+    expect(budget).toBeLessThanOrEqual(6_000);
+  });
+
+  it('adds saved: false and a warning when the save did not land', async () => {
+    reinstall(async () => false);
+    const reply = await call('voidspace:board-draw', { elements: [{ kind: 'note', text: 'hello', x: 0, y: 0 }] });
+    expect(reply.ok).toBe(true);
+    expect(reply.saved).toBe(false);
+    expect(reply.warning).toBe(UNSAVED_WARNING);
+  });
+
+  it('leaves reads alone and does not wait on a save for them', async () => {
+    const settle = vi.fn(async () => true);
+    reinstall(settle);
+    const reply = await call('voidspace:board-read');
+    expect(reply.saved).toBeUndefined();
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('refuses a canvas edit with an unknown id, applying nothing', async () => {
+    reinstall(async () => true);
+    const drawn = await call('voidspace:board-draw', { elements: [{ kind: 'note', text: 'keep', x: 0, y: 0 }] });
+    const id = drawn.ids[0];
+    const reply = await call('voidspace:board-edit-canvas', {
+      ops: [{ id, op: 'text', text: 'changed' }, { id: 'nope', op: 'delete' }],
+    });
+    expect(reply.ok).toBe(false);
+    expect(reply.reason).toBe('unknown_ids');
+    expect(reply.missing).toEqual(['nope']);
+    expect(readCanvas(board.std).find(i => i.id === id)?.text).toBe('keep');
+  });
+
+  it('withSaveState passes refusals through untouched', async () => {
+    const refusal = { ok: false, reason: 'x', message: 'y' };
+    expect(await withSaveState(refusal, async () => true)).toBe(refusal);
+    expect(await withSaveState({ ok: true }, async () => { throw new Error('boom'); }))
+      .toMatchObject({ saved: false, warning: UNSAVED_WARNING });
   });
 });

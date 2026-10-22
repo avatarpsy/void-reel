@@ -986,6 +986,30 @@ editor-host {
 .vs-toast--error { border-color: rgba(255, 116, 116, 0.42); }
 .vs-toast--info { color: var(--vs-text-dim); }
 
+/* Save state (src/ui/save-status.ts). Only on screen when the board is NOT
+   saved, plus a short "Saved" after; never in the way of the canvas. */
+.vs-save-status {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 41;
+  max-width: min(520px, calc(100% - 32px));
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--vs-border);
+  background: var(--vs-surface-strong);
+  backdrop-filter: blur(14px);
+  color: var(--vs-text);
+  font: 400 12.5px/1.45 var(--affine-font-family);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+}
+.vs-save-status[hidden] { display: none; }
+.vs-save-status[data-kind='warn'] { border-color: rgba(255, 186, 116, 0.5); }
+.vs-save-status[data-kind='ok'] { color: var(--vs-text-dim); }
+:root[data-theme='light'] .vs-save-status { box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14); }
+
 /* ══ Role chip ═════════════════════════════════════════════════════════════
    "What is this picture FOR?" — explicit, because nothing about a still's
    position says whether it is a first frame or a mood reference, and guessing

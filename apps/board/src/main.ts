@@ -58,6 +58,7 @@ import { installHistoryKeys } from './ui/history-keys';
 import { installPen } from './ui/pen';
 import { installSpine } from './ui/spine';
 import { installToasts, toast } from './ui/toast';
+import { installSaveStatus } from './ui/save-status';
 import { installViewportAnchor, installPaneShift } from './ui/viewport';
 import { installSheetFocus, type SheetFocus } from './sheet/focus';
 import { setSheetPacer, SheetError } from './sheet/ops';
@@ -176,6 +177,13 @@ async function boot(): Promise<void> {
    * So: an empty local doc waits, and a pull that FAILED refuses to open rather
    * than inventing an empty canvas. A doc we already have opens instantly and
    * merges in the background, which is the common case.
+   *
+   * A FAILED PULL WITH LOCAL CONTENT OPENS, AND KEEPS TRYING. `cloud-sync`
+   * retries the read in the background (1 s … 30 s), keeps every edit in
+   * IndexedDB meanwhile, shows "Not saved yet" (ui/save-status.ts), and once the
+   * read succeeds merges the cloud INTO the local doc and saves the union. Local
+   * work the cloud lacks is never discarded: a successful pull also saves it
+   * straight away instead of waiting for the next edit.
    *
    * SIGNED OUT IS NOT A FAILURE. There is no cloud board for an anonymous user,
    * so there is nothing to lose and nothing to wait for — the canvas opens and
@@ -325,6 +333,8 @@ async function boot(): Promise<void> {
   installBoardRpc(board, {
     sheets: () => sheets,
     flushCloud: () => cloud.flush(),
+    // Every agent edit waits (bounded) for its save and reports `saved`.
+    settleCloud: (ms: number) => cloud.settle ? cloud.settle(ms) : cloud.flush().then(() => true, () => false),
     screenplay: () => screenplay,
     document: () => documentView,
     documentFocus: () => documentFocus,
@@ -385,6 +395,9 @@ async function boot(): Promise<void> {
   // before the rest of the chrome so it prepends beneath it.
   installSpine(board, chromeHost);
   installToasts(chromeHost);
+  // "Not saved yet — retrying…" whenever the board is not saving. A shared
+  // board reports through the host page's own notice instead.
+  if (!sharedId) installSaveStatus(chromeHost, cloud);
   installBoardUi(board, chromeHost);
   installMediaStorage(board, root, chromeHost);
   installAssetPanel(board, chromeHost);

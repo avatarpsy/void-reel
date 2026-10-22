@@ -702,6 +702,11 @@ export interface BoardRpcOptions {
    *  be older than the project built from it. */
   flushCloud?: () => Promise<void>;
   /**
+   * Save anything pending, bounded by `timeoutMs`, and say whether the cloud now
+   * holds it. Awaited after EVERY mutating call — see `withSaveState`.
+   */
+  settleCloud?: (timeoutMs: number) => Promise<boolean>;
+  /**
    * The screenplay focus overlay, fetched lazily.
    *
    * A getter rather than the object, because the RPC is installed before the
@@ -738,6 +743,50 @@ export interface BoardRpcOptions {
   documentFocus?: () => DocumentFocus | null;
   /** The sheet focus overlay. Lazy, like the others. */
   sheets?: () => import('../sheet/focus').SheetFocus | null;
+}
+
+/**
+ * How long a mutating call may wait for its cloud save before answering.
+ *
+ * NOT 8 s, although that was the brief: the page's bridge (`useBoardBridge`
+ * `rpc`) gives most calls 8 s IN TOTAL and then answers "board did not
+ * respond" — an edit that happened, reported as a failure, and retried into a
+ * duplicate. So the wait is what is left of a 6.5 s budget after the handler
+ * ran, between 1.5 s and 6 s. A save normally takes well under a second; one
+ * that does not land in time is reported as `saved: false`, and keeps going.
+ */
+export const SAVE_SETTLE_MS = 6_000;
+const SAVE_SETTLE_MIN_MS = 1_500;
+const CALL_BUDGET_MS = 6_500;
+
+export function settleBudget(elapsedMs: number): number {
+  return Math.max(SAVE_SETTLE_MIN_MS, Math.min(SAVE_SETTLE_MS, CALL_BUDGET_MS - elapsedMs));
+}
+
+export const UNSAVED_WARNING =
+  'This change is on the board in this browser tab but is NOT saved to the cloud yet, '
+  + 'so it can be lost if the tab closes. Wait a few seconds, then call board_read to verify it is there; '
+  + 'if this warning repeats, tell the user their board is not saving.';
+
+/**
+ * ── AN AGENT EDIT IS ONLY DONE WHEN IT IS SAVED ─────────────────────────────
+ *
+ * The agent used to be told "ok" the moment the edit was in this tab's memory.
+ * The save came 2–30 s later, or never (offline tab, closed tab), and a note it
+ * had written vanished on reload with a success in the transcript. Every
+ * mutating answer now waits (bounded) for the save and says `saved: true|false`;
+ * a false carries a warning the agent can act on. Refusals (`ok: false`) are
+ * passed through untouched — nothing changed, so there is nothing to save.
+ */
+export async function withSaveState(
+  result: object,
+  settle: ((timeoutMs: number) => Promise<boolean>) | undefined,
+  timeoutMs = SAVE_SETTLE_MS,
+): Promise<object> {
+  if ((result as { ok?: unknown })?.ok === false || !settle) return result;
+  let saved = false;
+  try { saved = await settle(timeoutMs); } catch { saved = false; }
+  return saved ? { ...result, saved: true } : { ...result, saved: false, warning: UNSAVED_WARNING };
 }
 
 export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {}): () => void {
@@ -3086,6 +3135,15 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       }
 
       const result = editCanvas(board.std, ops);
+      if (result.missing?.length) {
+        return {
+          ...fail('unknown_ids',
+            `Nothing on the canvas with id ${result.missing.join(', ')}. No changes were made — `
+            + 'call board_canvas_read for current ids and send the batch again.'),
+          rev,
+          missing: result.missing,
+        };
+      }
       rev++;
       return {
         ok: true as const,
@@ -3839,7 +3897,14 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       // Awaited: canvas placement fetches over the network, so a handler may be
       // async. Replying before it finishes would tell the agent "done" while the
       // canvas was still empty.
-      reply({ type: `${type}-result`, ...((await handler(data!)) as object) });
+      const started = Date.now();
+      const result = (await handler(data!)) as object;
+      reply({
+        type: `${type}-result`,
+        ...(READ_ONLY_RPC.has(type)
+          ? result
+          : await withSaveState(result, opts.settleCloud, settleBudget(Date.now() - started))),
+      });
     } catch (err) {
       // Structured, not thrown: the agent can read a reason and retry, whereas a
       // silent drop would hang its tool call until the bridge timed out.
