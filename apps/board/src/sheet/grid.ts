@@ -806,7 +806,8 @@ export class SheetGrid {
     });
     const onDocDown = (e: PointerEvent) => {
       if (!this.pop) return;
-      if ((e.target as HTMLElement).closest?.('.vsg-pop, .vsg-modal')) return;
+      // The picture viewer is part of the popup: a click on it (its arrows) must not close it.
+      if ((e.target as HTMLElement).closest?.('.vsg-pop, .vsg-modal, .vsg-viewer')) return;
       if (this.pop.kind === 'date' && (e.target as HTMLElement).closest?.('[data-editor]')) return;
       if (this.pop.kind === 'date') this.commitEdit();
       this.pop = null;
@@ -1047,11 +1048,14 @@ export class SheetGrid {
 
   // ── pictures ───────────────────────────────────────────────────────────────
 
-  /** Every picture in this column, in row order: what the viewer steps through. */
-  private viewerList(c: number): Array<[number, number]> {
-    const col = this.cols[c];
+  /**
+   * Every picture of ONE shot, in column order (first frame, last frame,
+   * references): what the viewer steps through. Never into another shot.
+   */
+  private viewerList(r: number): Array<[number, number]> {
+    const row = this.rows[r];
     const out: Array<[number, number]> = [];
-    this.rows.forEach((row, r) => { this.pictures(row, col).forEach((_, i) => out.push([r, i])); });
+    this.cols.forEach((col, c) => { this.pictures(row, col).forEach((_, i) => out.push([c, i])); });
     return out;
   }
 
@@ -1072,13 +1076,13 @@ export class SheetGrid {
   private stepViewer(dir: 1 | -1): void {
     const p = this.pop;
     if (p?.kind !== 'viewer') return;
-    const list = this.viewerList(p.c);
-    const at = list.findIndex(([r, i]) => r === p.r && i === p.i);
+    const list = this.viewerList(p.r);
+    const at = list.findIndex(([c, i]) => c === p.c && i === p.i);
     const next = list[at + dir];
     if (!next) return;
-    this.pop = { kind: 'viewer', r: next[0], c: p.c, i: next[1] };
-    this.sel = { r: next[0], c: p.c, ar: next[0], ac: p.c };
-    this.reveal(next[0], p.c);
+    this.pop = { kind: 'viewer', r: p.r, c: next[0], i: next[1] };
+    this.sel = { r: p.r, c: next[0], ar: p.r, ac: next[0] };
+    this.reveal(p.r, next[0]);
     this.schedule();
   }
 
@@ -1088,8 +1092,8 @@ export class SheetGrid {
     if (!row || !col || !pic) return html``;
     const props = (this.std.store.getBlock(row.shotId!)?.model.props ?? {}) as Record<string, unknown>;
     const text = (k: string) => (typeof props[k] === 'string' ? (props[k] as string).trim() : '');
-    const list = this.viewerList(c);
-    const at = list.findIndex(([rr, ii]) => rr === r && ii === i);
+    const list = this.viewerList(r);
+    const at = list.findIndex(([cc, ii]) => cc === c && ii === i);
     const shotNo = this.rows.slice(0, r + 1).filter(x => x.shotId && !x.removed).length;
     const scene = text('sceneKey') ? this.sceneLabel(text('sceneKey')) : '';
     const others = PICTURE_COLUMNS
@@ -1116,7 +1120,7 @@ export class SheetGrid {
           ${text('voiceover') ? html`<h4>Voiceover</h4><p>${text('voiceover')}</p>` : nothing}
           ${others.length ? html`<div class="vsg-viewer__also">${others.map(o => html`<button type="button" class="vsg-tool"
               @click=${() => { this.pop = { kind: 'viewer', r, c: o.c, i: 0 }; this.sel = { r, c: o.c, ar: r, ac: o.c }; this.schedule(); }}>${o.pc.name}</button>`)}</div>` : nothing}
-          <p class="vsg-viewer__hint">← → to move through the shots · Esc to close</p>
+          <p class="vsg-viewer__hint">${list.length > 1 ? `Picture ${at + 1} of ${list.length} in this shot · ← → to move · ` : ''}Esc to close</p>
         </aside>
       </div>
     </div>`;
