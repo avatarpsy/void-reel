@@ -87,11 +87,36 @@ function placeCaretNear(noteEl: Element, x: number, y: number): void {
   const cx = Math.min(Math.max(x, r.left + 1), r.right - 1);
   const cy = Math.min(Math.max(y, r.top + 2), r.bottom - 2);
   let range = (document as any).caretRangeFromPoint?.(cx, cy) as Range | null;
-  if (!range || !best.contains(range.startContainer)) {
-    // Past the end of the line's text: the end of that line.
-    range = document.createRange();
-    range.selectNodeContents(best);
-    range.collapse(x > r.left + r.width / 2 || y > r.bottom);
+  /**
+   * The caret has to sit IN TEXT. A point past the end of a short line (a
+   * click in the right margin) resolves to the line's container element, and
+   * the inline editor drops a range it cannot map to a character — the caret
+   * appeared for a frame and vanished. So: the text under the point, else the
+   * end (or start) of the visual line nearest the click.
+   */
+  if (!range || range.startContainer.nodeType !== Node.TEXT_NODE || !best.contains(range.startContainer)) {
+    const texts: Text[] = [];
+    const walk = document.createTreeWalker(best, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) texts.push(n as Text);
+    if (texts.length) {
+      // The text nodes on the visual row nearest the click.
+      const rowOf = (t: Text) => {
+        const rr = document.createRange(); rr.selectNodeContents(t);
+        const b = rr.getBoundingClientRect();
+        return y < b.top ? b.top - y : y > b.bottom ? y - b.bottom : 0;
+      };
+      const nearest = Math.min(...texts.map(rowOf));
+      const row = texts.filter(t => rowOf(t) === nearest);
+      const toEnd = x > r.left + 8;
+      const t = toEnd ? row[row.length - 1]! : row[0]!;
+      range = document.createRange();
+      range.setStart(t, toEnd ? t.length : 0);
+      range.collapse(true);
+    } else {
+      range = document.createRange();
+      range.selectNodeContents(best);
+      range.collapse(true);
+    }
   }
   best.focus({ preventScroll: true });
   const sel = document.getSelection();
@@ -189,11 +214,38 @@ export function installDocumentFocus(
       const end = sel.rangeCount ? sel.getRangeAt(0).endContainer : null;
       const endEl = end && (end.nodeType === 1 ? end as Element : end.parentElement);
       const line = endEl?.closest('[data-v-root]');
-      if (line && noteEl.contains(line)) {
+      // Only a caret IN TEXT counts: a range on the line's container element
+      // is the one the inline editor drops a moment later.
+      if (line && end?.nodeType === Node.TEXT_NODE && noteEl.contains(line)) {
         const r = line.getBoundingClientRect();
         if (y >= r.top - 4 && y <= r.bottom + 4) return; // on the clicked line already
       }
       placeCaretNear(noteEl, x, y);
+      /**
+       * And HOLD it for a moment. On a margin click the board settles the
+       * click on its own schedule (~90ms later: selection to the note's
+       * background, then cleared), which undid the caret just placed —
+       * measured 69ms caret → 94ms background → 154ms none. Put it back if
+       * that happens before the person does anything else, at most twice.
+       */
+      const placedAt = performance.now();
+      let tries = 0;
+      const guard = () => {
+        if (!noteId || performance.now() - placedAt > 400 || tries >= 2) return stop();
+        const s = document.getSelection();
+        const e = s?.rangeCount ? s.getRangeAt(0).endContainer : null;
+        const inLine = (e && (e.nodeType === 1 ? e as Element : e.parentElement))?.closest('[data-v-root]');
+        if (!inLine && (!s?.rangeCount || s.isCollapsed)) { tries += 1; placeCaretNear(noteEl, x, y); }
+      };
+      const stop = () => {
+        document.removeEventListener('selectionchange', guard);
+        document.removeEventListener('pointerdown', stop, true);
+        document.removeEventListener('keydown', stop, true);
+      };
+      document.addEventListener('selectionchange', guard);
+      document.addEventListener('pointerdown', stop, true);
+      document.addEventListener('keydown', stop, true);
+      setTimeout(stop, 450);
     }, 60);
   };
   const onCaretMove = () => {
