@@ -157,6 +157,14 @@ export function frameCanvasOn(
     name?: string;
     /** The note's own box, for when it is not rendered. */
     bounds?: () => FramedBounds | null;
+    /**
+     * Zooming out further when the page is already as small as it may be.
+     * The founder, 22 Oct 2026: "when I zoom out I must be able to see other
+     * docs". The floor keeps the page the thing on screen; going on past it
+     * is a person asking for the board, so the mode hands it back (the same
+     * gesture that leaves a full-screen photo on a phone).
+     */
+    onZoomOutPastFloor?: () => void;
   } = {},
 ): () => void {
   const bounds = opts.bounds;
@@ -178,6 +186,8 @@ export function frameCanvasOn(
    * hands control over, and from then on this only clamps.
    */
   let reading = false;
+  /** Is the page as small as it may be? Set by every correction. */
+  let atFloor = false;
 
   const hold = (toTop = !reading): void => {
     if (!armed || correcting) return;
@@ -222,6 +232,7 @@ export function frameCanvasOn(
        * Zoom first: it changes the rectangle the position is judged against, so
        * correcting both in one pass would place the page by a stale measurement.
        */
+      atFloor = rect.width <= win.width * MIN_PAGE_FRACTION * 1.02;
       if (typeof viewport.setZoom === 'function') {
         const wanted = rect.width < win.width * MIN_PAGE_FRACTION
           ? (zoom * win.width * MIN_PAGE_FRACTION) / rect.width
@@ -297,8 +308,23 @@ export function frameCanvasOn(
   const watcher = window.setInterval(rewatch, 500);
 
   const takeControl = () => { reading = true; };
+  /**
+   * Past the floor: a few zoom-out steps in a row while it is held there, so a
+   * single overshooting pinch that merely reached the floor does not leave.
+   */
+  let pastFloor = 0;
+  let pastFloorAt = 0;
+  const onWheel = (e: WheelEvent) => {
+    takeControl();
+    if (!opts.onZoomOutPastFloor || !(e.ctrlKey || e.metaKey) || e.deltaY <= 0) { pastFloor = 0; return; }
+    if (!atFloor) { pastFloor = 0; return; }
+    const now = performance.now();
+    pastFloor = now - pastFloorAt < 700 ? pastFloor + 1 : 1;
+    pastFloorAt = now;
+    if (pastFloor >= 3) { pastFloor = 0; opts.onZoomOutPastFloor(); }
+  };
   const host = document.querySelector('editor-host');
-  host?.addEventListener('wheel', takeControl, { passive: true, capture: true });
+  host?.addEventListener('wheel', onWheel, { passive: true, capture: true });
   host?.addEventListener('pointerdown', takeControl, true);
 
   const armTimer = window.setTimeout(() => { armed = true; rewatch(); hold(); }, opts.armAfterMs ?? 450);
@@ -308,7 +334,7 @@ export function frameCanvasOn(
     window.clearTimeout(armTimer);
     window.clearInterval(watcher);
     resize.disconnect();
-    host?.removeEventListener('wheel', takeControl, true);
+    host?.removeEventListener('wheel', onWheel, true);
     host?.removeEventListener('pointerdown', takeControl, true);
     window.removeEventListener('resize', onResize);
     if (raf) cancelAnimationFrame(raf);

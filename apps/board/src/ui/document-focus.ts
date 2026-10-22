@@ -372,6 +372,8 @@ export function installDocumentFocus(
 
   /** Releases the viewport hold — see `focus-lock.ts`. */
   let unframe: (() => void) | null = null;
+  /** Back to the board view the page was opened from (`focusOnPage`). */
+  let backToBoard: (() => void) | null = null;
 
   function open(id: string, opts: { focusName?: boolean } = {}): void {
     const bounds = boundsOf(board, id);
@@ -414,7 +416,10 @@ export function installDocumentFocus(
       board.std.get(GfxControllerIdentifier).selection.clear();
     } catch { /* selection is a nicety here; never block opening over it */ }
 
-    focusOnPage(bounds);
+    // Going from one document straight to another keeps the FIRST way back:
+    // the board, not the page that was open a moment ago.
+    const back = focusOnPage(bounds) ?? null;
+    if (!backToBoard) backToBoard = back;
     document.addEventListener('selectionchange', onCaretMove);
     document.addEventListener('keydown', onZoomKey, true);
     // CAPTURE: on the note's background the board stops the click before it
@@ -447,6 +452,7 @@ export function installDocumentFocus(
          * is enough to bring the page back on screen.
          */
         bounds: () => boundsOf(board, id),
+        onZoomOutPastFloor: () => close(),
       },
     );
 
@@ -518,6 +524,8 @@ export function installDocumentFocus(
     // The board is a board again.
     unframe?.();
     unframe = null;
+    backToBoard?.();
+    backToBoard = null;
     document.body.removeAttribute('data-doc-focus');
     titleSub?.unsubscribe?.();
     titleSub = null;

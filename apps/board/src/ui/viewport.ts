@@ -318,14 +318,28 @@ export function focusOnBounds(
 export function focusOnPage(
   bounds: { x: number; y: number; w: number; h: number },
   opts: { smooth?: boolean } = {},
-): void {
+): () => void {
   const viewport = edgelessRoot()?.gfx?.viewport;
-  if (!viewport) return;
+  if (!viewport) return () => {};
+  /**
+   * ── AND BACK TO THE BOARD AS IT WAS (founder, 22 Oct 2026) ───────────────
+   * Leaving a page left the board wherever the page had been scrolled. A
+   * screenplay read to its end is 16,000 units tall in focus and 860 as a card,
+   * so the board came back 12,000 units below everything on it — an empty
+   * canvas, "stuck". Leaving now returns to the view the page was opened from.
+   */
+  const was = { zoom: viewport.zoom, x: viewport.centerX, y: viewport.centerY };
+  const back = () => {
+    const vp = edgelessRoot()?.gfx?.viewport;
+    if (!vp || !was.zoom) return;
+    if (typeof vp.setViewport === 'function') vp.setViewport(was.zoom, [was.x, was.y], false);
+    else vp.setCenter(was.x, was.y);
+  };
   const width = viewport.width || 0;
   const height = viewport.height || 0;
   if (!width || !height || !bounds.w || typeof viewport.setViewport !== 'function') {
     focusOnBounds(bounds, opts);
-    return;
+    return back;
   }
   const SIDE = 48, TOP = 72; // the same insets as focus-lock's PAD
   const zoom = Math.max(0.3, Math.min(1, (width - 2 * SIDE) / bounds.w));
@@ -333,6 +347,7 @@ export function focusOnPage(
   const centerX = bounds.x + bounds.w / 2;
   const centerY = bounds.y + (height / 2 - TOP) / zoom;
   viewport.setViewport(zoom, [centerX, centerY], opts.smooth ?? true);
+  return back;
 }
 
 /**

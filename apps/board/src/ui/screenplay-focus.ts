@@ -68,6 +68,8 @@ export function installScreenplayFocus(
   container.append(el);
 
   let unframe: (() => void) | null = null;
+  /** Back to the board view the page was opened from (`focusOnPage`). */
+  let backToBoard: (() => void) | null = null;
   let onKey: ((e: KeyboardEvent) => void) | null = null;
   let docSub: { unsubscribe?: () => void } | null = null;
   let docQueued = false;
@@ -326,9 +328,11 @@ export function installScreenplayFocus(
     // zoom control, selection outline) stand down while a page is open.
     document.body.setAttribute('data-doc-focus', '');
     card?.beginFocus();
-    focusOnPage(bounds);
+    backToBoard = focusOnPage(bounds) ?? null;
     unframe?.();
-    unframe = frameCanvasOn(() => cardEl(), { name: 'screenplay', bounds: cardBounds });
+    unframe = frameCanvasOn(() => cardEl(), {
+      name: 'screenplay', bounds: cardBounds, onZoomOutPastFloor: () => close(),
+    });
     paintHint();
 
     /** Coverage and page count follow the board while open (a frame at most). */
@@ -367,6 +371,8 @@ export function installScreenplayFocus(
     el.hidden = true;
     unframe?.();
     unframe = null;
+    backToBoard?.();
+    backToBoard = null;
     document.body.removeAttribute('data-doc-focus');
     docSub?.unsubscribe?.();
     docSub = null;
