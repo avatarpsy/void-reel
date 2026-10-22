@@ -697,6 +697,35 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
   // through `queueTotal` it would stay invisible on a board that OPENS with
   // shots and is then left alone, which is every board somebody comes back to:
   // the way out of the surface would appear only after an unrelated edit.
+  /**
+   * ── DOUBLE-CLICK OPENS IT, LIKE A SHEET (founder, 22 Oct 2026) ───────────
+   * A sheet opened full size on a double-click; a document or the screenplay
+   * needed select → "Open in focus". One gesture now opens every page-like
+   * widget: a document (Word, PDF, markdown — a note with words in it) or the
+   * screenplay. Capture phase, so it wins over in-place editing; never while a
+   * focus mode is already open, where a double-click selects a word as usual.
+   * An empty sticky note keeps its double-click-to-type.
+   */
+  const onWidgetDblClick = (e: MouseEvent) => {
+    if (e.button !== 0 || document.documentElement.dataset.focusMode) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest('input, textarea, button, [data-act]')) return;
+    const script = t?.closest<HTMLElement>('voidspace-screenplay');
+    if (script) {
+      e.preventDefault(); e.stopPropagation();
+      container.dispatchEvent(new CustomEvent('voidspace-open-screenplay', { bubbles: true }));
+      return;
+    }
+    const note = t?.closest<HTMLElement>('affine-edgeless-note[data-block-id]');
+    const id = note?.dataset.blockId ?? '';
+    if (!id || !documentIds().has(id)) return;
+    e.preventDefault(); e.stopPropagation();
+    // Drop the word the first click may have selected inside the note.
+    document.getSelection()?.removeAllRanges();
+    requestOpenDocument(id);
+  };
+  document.addEventListener('dblclick', onWidgetDblClick, true);
+
   syncSend();
   // The catalogue arrives after paint, and no model means no price — so the
   // first total would read "no gen cost" for a board full of clips until
@@ -706,6 +735,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
   return () => {
     sub.unsubscribe?.();
     selectionSub.unsubscribe?.();
+    document.removeEventListener('dblclick', onWidgetDblClick, true);
     stopModels();
     stopFullscreenWatch();
     window.removeEventListener('message', onParentMessage);
