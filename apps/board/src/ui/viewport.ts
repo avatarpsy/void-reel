@@ -26,7 +26,9 @@ interface BoardViewport {
   centerY: number;
   zoom: number;
   width: number;
+  height?: number;
   setCenter(centerX: number, centerY: number, forceUpdate?: boolean): void;
+  setViewport?(zoom: number, center: [number, number], smooth?: boolean): void;
   onResize(): void;
   /**
    * `setRect(left, top, width, height)` — the public way to make the viewport's
@@ -303,3 +305,66 @@ export function focusOnBounds(
   // document the user can see beats a build that does not compile.
   viewport.setCenter(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2);
 }
+
+/**
+ * ── OPEN A PAGE THE WAY WORD DOES (founder, 22 Oct 2026) ───────────────────
+ * "When users open any doc in focus, it's not zooming enough … like how a
+ * Microsoft doc would appear." `focusOnBounds` fitted the WHOLE document, so a
+ * three-page brief opened at ~40% with 6px text. A word processor opens at the
+ * top of the page, at 100% (the page's own width), and only shrinks to fit the
+ * width when the window is narrower than the page. Scrolling does the rest —
+ * `focus-lock.ts` already makes the canvas scroll like a page.
+ */
+export function focusOnPage(
+  bounds: { x: number; y: number; w: number; h: number },
+  opts: { smooth?: boolean } = {},
+): void {
+  const viewport = edgelessRoot()?.gfx?.viewport;
+  if (!viewport) return;
+  const width = viewport.width || 0;
+  const height = viewport.height || 0;
+  if (!width || !height || !bounds.w || typeof viewport.setViewport !== 'function') {
+    focusOnBounds(bounds, opts);
+    return;
+  }
+  const SIDE = 48, TOP = 72; // the same insets as focus-lock's PAD
+  const zoom = Math.max(0.3, Math.min(1, (width - 2 * SIDE) / bounds.w));
+  // Page top just under the focus bar; centred across.
+  const centerX = bounds.x + bounds.w / 2;
+  const centerY = bounds.y + (height / 2 - TOP) / zoom;
+  viewport.setViewport(zoom, [centerX, centerY], opts.smooth ?? true);
+}
+
+/**
+ * ── THE CARET STAYS ON SCREEN (founder, 22 Oct 2026) ────────────────────────
+ * The document is a note on a canvas, so moving the caret with the keyboard
+ * never scrolled anything: past the bottom of the window you typed blind and
+ * reached for the mouse. Word keeps the caret in view with a little room; so
+ * does this. Called on every selection change while a document is in focus.
+ */
+export function keepCaretInView(doc: Document, margin = 64): void {
+  const viewport = edgelessRoot()?.gfx?.viewport;
+  const sel = doc.getSelection?.();
+  if (!viewport || !viewport.zoom || !sel || !sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+  let rect: DOMRect | null = null;
+  const rects = range.getClientRects();
+  if (rects.length) rect = rects[rects.length - 1] ?? null;
+  if (!rect || (!rect.width && !rect.height)) {
+    // A caret on an empty line has no rect of its own: use its line's box.
+    const node = range.endContainer;
+    const el = (node.nodeType === 1 ? node : node.parentElement) as Element | null;
+    rect = el?.getBoundingClientRect() ?? null;
+  }
+  if (!rect || (!rect.width && !rect.height)) return;
+  const host = (edgelessRoot() as HTMLElement | null)?.getBoundingClientRect();
+  if (!host) return;
+  const top = host.top + 72; // under the focus bar
+  const bottom = host.bottom;
+  let dy = 0;
+  if (rect.bottom > bottom - margin) dy = rect.bottom - (bottom - margin);
+  else if (rect.top < top + margin / 2) dy = rect.top - (top + margin / 2);
+  if (Math.abs(dy) < 1) return;
+  viewport.setCenter(viewport.centerX, viewport.centerY + dy / viewport.zoom, true);
+}
+

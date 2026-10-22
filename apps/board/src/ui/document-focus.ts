@@ -34,7 +34,7 @@ import { Text } from '@blocksuite/store';
 
 import { toast } from './toast';
 import { frameCanvasOn } from './focus-lock';
-import { focusOnBounds } from './viewport';
+import { focusOnPage, keepCaretInView } from './viewport';
 import { noteToMarkdown, documentTitle } from '../document/note-io';
 import { OPEN_DOCUMENT_EVENT } from '../document/toolbar';
 import { saveDocument, uploadDocument } from '../board/document-export';
@@ -97,6 +97,23 @@ export function installDocumentFocus(
   let noteId: string | null = null;
   let onKey: ((e: KeyboardEvent) => void) | null = null;
   let titleSub: { unsubscribe?: () => void } | null = null;
+  /**
+   * The caret follows like Word's: moving it past the window's edge with the
+   * keyboard (or typing on the last visible line) scrolls the page with it.
+   * One check per frame, and only for a caret inside the open document.
+   */
+  let caretRaf = 0;
+  const onCaretMove = () => {
+    if (caretRaf || !noteId) return;
+    caretRaf = requestAnimationFrame(() => {
+      caretRaf = 0;
+      const sel = document.getSelection();
+      const node = sel?.rangeCount ? sel.getRangeAt(0).endContainer : null;
+      const el = node && (node.nodeType === 1 ? node as Element : node.parentElement);
+      if (!el?.closest(`affine-edgeless-note[data-block-id="${noteId}"]`)) return;
+      keepCaretInView(document);
+    });
+  };
   let exporting = false;
 
   const title = (): string => (noteId ? documentTitle(board, noteId) : '');
@@ -243,7 +260,8 @@ export function installDocumentFocus(
       board.std.get(GfxControllerIdentifier).selection.clear();
     } catch { /* selection is a nicety here; never block opening over it */ }
 
-    focusOnBounds(bounds);
+    focusOnPage(bounds);
+    document.addEventListener('selectionchange', onCaretMove);
 
     /**
      * ── AND IT STAYS THERE ───────────────────────────────────────────────
@@ -344,6 +362,7 @@ export function installDocumentFocus(
     document.body.removeAttribute('data-doc-focus');
     titleSub?.unsubscribe?.();
     titleSub = null;
+    document.removeEventListener('selectionchange', onCaretMove);
   }
 
   async function exportAs(
@@ -456,6 +475,7 @@ export function installDocumentFocus(
       if (onKey) document.removeEventListener('keyup', onKey);
       onKey = null;
       titleSub?.unsubscribe?.();
+      document.removeEventListener('selectionchange', onCaretMove);
       // Torn down mid-focus, the hold would outlive the mode that owns it
       // and the board would stay pinned to a document nobody is reading.
       unframe?.();

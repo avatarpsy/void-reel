@@ -13,8 +13,11 @@ vi.mock('@openreel/asset-browser', () => ({ defaultApiBase: () => 'https://api.t
 vi.mock('../board/parent-auth', () => ({ getParentToken: async () => 'tok' }));
 vi.mock('../document/images', () => ({ loadImages: async () => new Map() }));
 
-const focusOnBounds = vi.fn();
-vi.mock('./viewport', () => ({ focusOnBounds: (...a: any[]) => focusOnBounds(...a) }));
+const focusOnPage = vi.fn();
+vi.mock('./viewport', () => ({
+  focusOnPage: (...a: any[]) => focusOnPage(...a),
+  keepCaretInView: () => {},
+}));
 
 const toasts: Array<[string, string]> = [];
 vi.mock('./toast', () => ({ toast: (m: string, k: string) => { toasts.push([m, k]); } }));
@@ -28,7 +31,7 @@ const MD = '# Field Notes\n\nA paragraph.\n\n- one\n- two\n';
 
 let container: HTMLElement;
 beforeEach(() => {
-  focusOnBounds.mockReset();
+  focusOnPage.mockReset();
   toasts.length = 0;
   container = document.createElement('div');
   document.body.append(container);
@@ -51,7 +54,7 @@ describe('opening', () => {
 
     expect(focus.isOpen()).toBe(true);
     expect(focus.current()).toBe(noteId);
-    expect(focusOnBounds).toHaveBeenCalledWith({ x: 10, y: 20, w: 800, h: 1120 });
+    expect(focusOnPage).toHaveBeenCalledWith({ x: 10, y: 20, w: 800, h: 1120 });
     /**
      * On the ROOT, which is the one host all three focus modes now share.
      * It used to be written here on the chrome host and on `documentElement`
