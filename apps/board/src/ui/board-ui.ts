@@ -23,6 +23,7 @@ import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 import { chosenTake } from '../shot/model';
 import { estimateShotCredits, onModelCatalogue, plannedSeconds } from '../shot/models';
 import { createShots, readShots } from '../shot/shots';
+import { readyTakes } from '../shot/model';
 import { installBoardFullscreen, installChromeAutohide } from './chrome-autohide';
 import { fitBoard } from './viewport';
 import { requestOpenDocument } from '../document/toolbar';
@@ -316,17 +317,30 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
   const sendLabel = sendBtn.querySelector<HTMLElement>('[data-send-label]')!;
   let sentProject = '';
 
+  /**
+   * ── ONLY WHEN THERE IS A CUT TO MAKE (founder, 22 Oct 2026) ───────────────
+   * It used to appear with the first shot, labelled "Make video": pressed on a
+   * script with no clips it built an EMPTY timeline, and the name promised a
+   * generated film it never makes (nothing is generated or charged here — the
+   * guided video makes clips only after the shot board is approved). Now it
+   * shows once a shot has a finished clip, says what it does — puts the clips
+   * on a timeline in the video editor — and after that just opens that video.
+   * Asking the agent does the same hand-over; this is the one-click way for a
+   * person working by hand.
+   */
+  const shotsWithClips = () => readShots(board.std).filter(s => readyTakes(s.takes).length > 0).length;
+
   function syncSend() {
-    const n = shotCount();
-    sendBtn.hidden = n === 0;
+    sendBtn.hidden = !sentProject && shotsWithClips() === 0;
     if (sendBtn.hasAttribute('data-busy')) return;
-    // Before a video exists: make it. After: open it — edits already flow there.
-    sendLabel.textContent = sentProject ? 'Open video' : 'Make video';
+    // Before a video exists: put the clips in the editor. After: open it —
+    // board edits already flow there.
+    sendLabel.textContent = sentProject ? 'Open video' : 'Edit in video editor';
     sendBtn.title = sentProject
-      ? 'Open the video this board made. Changes on the board already reach it by themselves, '
+      ? 'Open the video this board made. Changes on the board reach it by themselves, '
         + 'in place — nothing you have cut is moved.'
-      : 'Build a video project from this storyboard and open it in the editor. '
-        + 'The board stays yours to keep editing.';
+      : 'Put the finished clips on a timeline in the video editor, in shot order, and open it. '
+        + 'Nothing is generated or charged. The board stays yours to keep editing.';
   }
 
   /**
