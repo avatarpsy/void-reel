@@ -23,8 +23,8 @@ import * as Y from 'yjs';
 import {
   type CellValue, type ColumnType, type DisplayRow, type RowLink, type SheetColumn,
   type SheetRow, type SheetTab, type ShotField, type StatusChoice, type TabBinding,
-  MULTI_SEPARATOR, SHEET_FLAVOUR, SHEET_LIMITS, cellKey, displayRows, readCell, readColumns,
-  readRows, readTabs,
+  MULTI_SEPARATOR, PICTURE_FIELDS, ROW_HEIGHT, SHEET_FLAVOUR, SHEET_LIMITS, cellKey, displayRows,
+  isPictureField, picturesValue, readCell, readColumns, readRows, readTabs, shotPictures,
 } from './sheet-data';
 import { SHEET_H, SHEET_W } from '../board/metrics';
 import { reserveFlow } from '../board/space';
@@ -322,6 +322,8 @@ export function readTab(std: BlockStdScope, blockId: string, tabId: string): Tab
 const SHOT_PROP: Record<ShotField, string> = {
   'shot.title': 'title', 'shot.action': 'action', 'shot.voiceover': 'voiceover',
   'shot.durationSec': 'durationSec', 'shot.model': 'model', 'shot.sceneKey': 'sceneKey',
+  // Read from the media list; never written from a sheet (see `setCells`).
+  'shot.firstFrame': 'media', 'shot.lastFrame': 'media', 'shot.references': 'media',
 };
 
 /** The value one cell shows — a bound column reads the shot itself. */
@@ -329,6 +331,7 @@ export function valueOf(std: BlockStdScope, yBlock: Y.Map<unknown>, tab: SheetTa
   if (col.bind && tab.binding?.kind === 'shots' && row.shotId) {
     if (row.removed) return null;
     const p = std.store.getBlock(row.shotId)?.model.props as Record<string, unknown> | undefined;
+    if (isPictureField(col.bind)) return picturesValue(shotPictures(p?.media, col.bind));
     const v = p?.[SHOT_PROP[col.bind]];
     if (col.bind === 'shot.durationSec') return typeof v === 'number' && v > 0 ? v : null;
     return typeof v === 'string' ? v : v == null ? null : String(v);
@@ -352,6 +355,7 @@ export interface TabSpec {
   name: string;
   binding?: TabBinding;
   frozen?: number;
+  rowHeight?: number;
   columns: ColumnSpec[];
   /** Rows as arrays aligned to `columns`, or objects keyed by column name. */
   rows?: Array<CellValue[] | Record<string, unknown>>;
@@ -406,6 +410,7 @@ function writeTab(y: Y.Map<unknown>, order: string, spec: TabSpec): { tabId: str
     name: (spec.name || 'Sheet').slice(0, 80), order,
     ...(spec.binding ? { binding: spec.binding } : {}),
     ...(spec.frozen !== undefined ? { frozen: spec.frozen } : {}),
+    ...(spec.rowHeight && spec.rowHeight > ROW_HEIGHT.min ? { rowHeight: Math.min(ROW_HEIGHT.max, spec.rowHeight) } : {}),
   }));
   const cols = sub(y, 'columns');
   const colKeys = generateNKeysBetween(null, null, spec.columns.length);
@@ -533,12 +538,16 @@ export function addTab(store: Store, blockId: string, spec: TabSpec): string {
   });
 }
 
-export function updateTab(store: Store, blockId: string, tabId: string, patch: { name?: string; frozen?: number; binding?: TabBinding | null }): void {
+export function updateTab(store: Store, blockId: string, tabId: string, patch: { name?: string; frozen?: number; binding?: TabBinding | null; rowHeight?: number }): void {
   transactSheet(store, () => {
     const rec = record(sub(needSheet(store, blockId), 'tabs'), tabId);
     if (!rec) throw new SheetError('not_found', 'That tab is not in this sheet.');
     if (typeof patch.name === 'string' && patch.name.trim()) rec.set('name', patch.name.trim().slice(0, 80));
     if (typeof patch.frozen === 'number') rec.set('frozen', Math.max(0, Math.min(5, Math.round(patch.frozen))));
+    if (typeof patch.rowHeight === 'number') {
+      const h = Math.round(Math.max(ROW_HEIGHT.min, Math.min(ROW_HEIGHT.max, patch.rowHeight)));
+      if (h <= ROW_HEIGHT.min) rec.delete('rowHeight'); else rec.set('rowHeight', h);
+    }
     if (patch.binding === null) rec.delete('binding');
     else if (patch.binding) rec.set('binding', patch.binding);
   });
@@ -588,6 +597,42 @@ export function addColumn(store: Store, blockId: string, tabId: string, spec: Co
     const id = newId('c');
     sub(y, 'columns').set(id, toYMap(columnRecord(tabId, generateKeyBetween(lo, hi), spec)));
     return id;
+  });
+}
+
+/** The picture columns' names, widths and places, as a shot list shows them. */
+export const PICTURE_COLUMNS: ReadonlyArray<ColumnSpec & { bind: (typeof PICTURE_FIELDS)[number] }> = [
+  { name: 'First frame', type: 'media', bind: 'shot.firstFrame', width: 150 },
+  { name: 'Last frame', type: 'media', bind: 'shot.lastFrame', width: 150 },
+  { name: 'References', type: 'media', bind: 'shot.references', width: 220 },
+];
+
+/** The row height a tab gets when its pictures are first shown. */
+export const PICTURE_ROW_HEIGHT = 96;
+
+/**
+ * Show a shot list's pictures: add whichever picture columns it lacks, after
+ * the Shot column, and make one-line rows tall enough to see them. Only adds;
+ * returns how many columns were added.
+ */
+export function addPictureColumns(store: Store, blockId: string, tabId: string): number {
+  return transactSheet(store, () => {
+    const y = needSheet(store, blockId);
+    const tab = readTabs(y).find(t => t.id === tabId);
+    if (!tab) throw new SheetError('not_found', 'That tab is not in this sheet.');
+    if (tab.binding?.kind !== 'shots') throw new SheetError('not_shots', 'Pictures come from shot cards, so they go on a shot list tab.');
+    const cols = readColumns(y, tabId);
+    const missing = PICTURE_COLUMNS.filter(p => !cols.some(c => c.bind === p.bind));
+    if (!missing.length) return 0;
+    if (cols.length + missing.length > SHEET_LIMITS.columns) throw new SheetError('too_many_columns', `A tab can have up to ${SHEET_LIMITS.columns} columns.`);
+    const at = Math.max(cols.findIndex(c => c.bind === 'shot.title'), cols.length ? 0 : -1);
+    const lo = at >= 0 ? cols[at]!.order : null;
+    const hi = cols[at + 1]?.order ?? null;
+    const keys = generateNKeysBetween(lo, hi, missing.length);
+    const map = sub(y, 'columns');
+    missing.forEach((spec, i) => map.set(newId('c'), toYMap(columnRecord(tabId, keys[i]!, spec))));
+    if (!tab.rowHeight) record(sub(y, 'tabs'), tabId)?.set('rowHeight', PICTURE_ROW_HEIGHT);
+    return missing.length;
   });
 }
 
@@ -940,6 +985,8 @@ function applyWrites(
     if (!col) continue;
     const tab = tabs.get(col.tabId);
     if (!tab) continue;
+    // Pictures are changed on the card, where roles and the model's rules live.
+    if (isPictureField(col.bind)) continue;
     const value = coerce(w.value, col.type);
     checkChars(value);
 

@@ -11,7 +11,7 @@
  * ── THE LAYOUT IN THE Y.DOC (see SHEETS_PLAN.md in Voidspace-Website/main) ──
  *   doc.getMap('blocks').get(blockId)            Y.Map, sys:flavour = 'voidspace:sheet'
  *     prop:title    string
- *     prop:tabs     Y.Map  tabId  -> Y.Map { name, order, binding?, frozen? }
+ *     prop:tabs     Y.Map  tabId  -> Y.Map { name, order, binding?, frozen?, rowHeight? }
  *     prop:columns  Y.Map  colId  -> Y.Map { tabId, name, type, order, width,
  *                                           options?, multi?, bind?, hidden? }
  *     prop:rows     Y.Map  rowId  -> Y.Map { tabId, order, link? }
@@ -45,11 +45,70 @@ export const COLUMN_TYPES: readonly ColumnType[] = [
 /** Shot fields a column on a shot list tab can stand for. */
 export type ShotField =
   | 'shot.title' | 'shot.action' | 'shot.voiceover'
-  | 'shot.durationSec' | 'shot.model' | 'shot.sceneKey';
+  | 'shot.durationSec' | 'shot.model' | 'shot.sceneKey'
+  | PictureField;
+
+/**
+ * THE SHOT'S PICTURES, AS COLUMNS (founder, 22 Oct 2026): "view first frame
+ * images in the sheet … to get a full picture before rendering." Read straight
+ * from the card's own media list by role, like every other bound column, so
+ * there is no copy to keep in step. Read-only here: a picture is added, swapped
+ * or removed on the card, where its role and the model's rules are checked.
+ * The cell's value is the full-quality URLs, one per line (export, search and
+ * the agent all read that).
+ */
+export type PictureField = 'shot.firstFrame' | 'shot.lastFrame' | 'shot.references';
+
+export const PICTURE_FIELDS: readonly PictureField[] = ['shot.firstFrame', 'shot.lastFrame', 'shot.references'];
 
 export const SHOT_FIELDS: readonly ShotField[] = [
   'shot.title', 'shot.action', 'shot.voiceover', 'shot.durationSec', 'shot.model', 'shot.sceneKey',
+  ...PICTURE_FIELDS,
 ];
+
+export function isPictureField(bind: unknown): bind is PictureField {
+  return (PICTURE_FIELDS as readonly unknown[]).includes(bind);
+}
+
+/** One picture a picture column shows. */
+export interface ShotPicture {
+  /** What a small tile draws: the card's thumbnail (or a clip's still). */
+  src: string;
+  /** Full quality, for the big view and the cell's value. */
+  url: string;
+  name: string;
+  kind: 'image' | 'video';
+  note?: string;
+}
+
+const PICTURE_ROLE: Record<PictureField, string> = {
+  'shot.firstFrame': 'firstFrame', 'shot.lastFrame': 'lastFrame', 'shot.references': 'reference',
+};
+
+/** The pictures a shot's `media` list holds for one picture column, in card order. */
+export function shotPictures(media: unknown, bind: PictureField): ShotPicture[] {
+  const list = Array.isArray(media) ? media : [];
+  const out: ShotPicture[] = [];
+  for (const m of list as Array<Record<string, unknown>>) {
+    if (!m || m.role !== PICTURE_ROLE[bind] || (m.kind !== 'image' && m.kind !== 'video')) continue;
+    const url = str(m.url) || str(m.src);
+    const src = (m.kind === 'video' ? str(m.poster) : '') || str(m.src) || url;
+    if (!url && !src) continue;
+    out.push({
+      src, url: url || src, name: str(m.name), kind: m.kind,
+      ...(str(m.note) ? { note: str(m.note) } : {}),
+    });
+  }
+  return out;
+}
+
+/** A picture column's cell value: its URLs, one per line. */
+export function picturesValue(pictures: readonly ShotPicture[]): CellValue {
+  return pictures.length ? pictures.map(p => p.url).join('\n') : null;
+}
+
+/** Row height limits, in pixels. 34 is one line; taller rows wrap text and show bigger pictures. */
+export const ROW_HEIGHT = { min: 34, max: 480 } as const;
 
 export type CellValue = string | number | boolean | null;
 
@@ -65,6 +124,8 @@ export interface SheetTab {
   binding?: TabBinding;
   /** How many columns stay put when the grid scrolls sideways. Default 1. */
   frozen?: number;
+  /** Every row's height on this tab, in pixels. Absent = one line (34). */
+  rowHeight?: number;
 }
 
 export interface SheetColumn {
@@ -135,12 +196,14 @@ export function readTabs(yBlock: Y.Map<unknown>): SheetTab[] {
   return entries(yBlock.get('prop:tabs')).map(([id, t]) => {
     const binding = field(t, 'binding') as TabBinding | undefined;
     const frozen = field(t, 'frozen');
+    const rowHeight = field(t, 'rowHeight');
     return {
       id,
       name: str(field(t, 'name'), 'Sheet'),
       order: str(field(t, 'order'), 'a0'),
       ...(binding && typeof binding === 'object' && (binding as TabBinding).kind ? { binding } : {}),
       ...(typeof frozen === 'number' ? { frozen } : {}),
+      ...(typeof rowHeight === 'number' && rowHeight > ROW_HEIGHT.min ? { rowHeight: Math.min(ROW_HEIGHT.max, rowHeight) } : {}),
     };
   }).sort(byOrder);
 }
@@ -196,6 +259,10 @@ export interface ShotRecord {
   durationSec: number;
   model: string;
   sceneKey: string;
+  /** Picture columns' values: full-quality URLs, one per line ('' = none). */
+  firstFrame: string;
+  lastFrame: string;
+  references: string;
   x: number;
   y: number;
 }
@@ -222,10 +289,16 @@ export function readShotsFromDoc(doc: Y.Doc): ShotRecord[] {
       durationSec: num(b.get('prop:durationSec'), 0),
       model: str(b.get('prop:model')),
       sceneKey: str(b.get('prop:sceneKey')),
+      ...picturesOf(plain(b.get('prop:media'))),
       x, y,
     });
   });
   return out.sort((a, b) => (Math.abs(a.y - b.y) > ROW_TOLERANCE ? a.y - b.y : 0) || a.x - b.x);
+}
+
+function picturesOf(media: unknown): Pick<ShotRecord, 'firstFrame' | 'lastFrame' | 'references'> {
+  const v = (f: PictureField) => String(picturesValue(shotPictures(media, f)) ?? '');
+  return { firstFrame: v('shot.firstFrame'), lastFrame: v('shot.lastFrame'), references: v('shot.references') };
 }
 
 /** A shot's value for a bound column. */
@@ -237,6 +310,9 @@ export function shotFieldValue(shot: Omit<ShotRecord, 'x' | 'y'>, bind: ShotFiel
     case 'shot.durationSec': return shot.durationSec || null;
     case 'shot.model': return shot.model;
     case 'shot.sceneKey': return shot.sceneKey;
+    case 'shot.firstFrame': return shot.firstFrame || null;
+    case 'shot.lastFrame': return shot.lastFrame || null;
+    case 'shot.references': return shot.references || null;
   }
 }
 

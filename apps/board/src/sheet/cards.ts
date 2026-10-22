@@ -12,7 +12,7 @@ import { html, nothing, render, type TemplateResult } from 'lit';
 import { live } from 'lit/directives/live.js';
 import * as Y from 'yjs';
 
-import { type CellValue, type DisplayRow, type SheetColumn, MULTI_SEPARATOR, cellText, formatDuration, readTabs } from './sheet-data';
+import { type CellValue, type DisplayRow, type SheetColumn, MULTI_SEPARATOR, cellText, formatDuration, isPictureField, readTabs } from './sheet-data';
 import { SheetError, addRows, duplicateRows, readTab, setCells, sheetYBlock, splitByPlatform, valueOf, type TabSnapshot } from './ops';
 import { prettyDate, prettyDateShort } from './format';
 import { type PostIssue, columnFor, postIssues, splitPlatforms } from './post-rules';
@@ -187,7 +187,7 @@ export class SheetCards {
     const title = titleCol ? cellText(this.value(r, titleCol), titleCol.type) : '';
     // Five fields at most. Status is never dropped; on a calendar, Date, Time and
     // Platforms come first, then Status, then whatever else is filled.
-    const filled = cols.filter(c => c !== titleCol).map(c => ({ c, v: this.value(r, c) })).filter(f => f.v !== null && f.v !== '');
+    const filled = cols.filter(c => c !== titleCol && !isPictureField(c.bind)).map(c => ({ c, v: this.value(r, c) })).filter(f => f.v !== null && f.v !== '');
     const rank = (c: SheetColumn) => {
       const n = c.name.trim().toLowerCase();
       if (this.post.platforms) { const i = ['date', 'time', 'platforms', 'platform', 'status'].indexOf(n); if (i >= 0) return i; }
@@ -261,6 +261,13 @@ export class SheetCards {
     const v = this.value(row, c);
     const label = html`<span>${c.name}</span>`;
     const commit = (val: unknown) => this.write(row, c, val);
+    // The shot card's own pictures: shown, opened full size, changed on the card.
+    if (isPictureField(c.bind)) {
+      const pics = String(v ?? '').split('\n').filter(Boolean);
+      return html`<div class="vsc-field">${label}${pics.length
+        ? html`<div class="vsg-pics" style="--vsg-row-h:96px;height:96px">${pics.map(u => html`<a href=${u} target="_blank" rel="noopener"><img class="vsg-thumb vsg-pic" src=${u} alt="" loading="lazy" /></a>`)}</div>`
+        : html`<div style="color:var(--vs-text-mute)">None yet. Add one on the shot card.</div>`}</div>`;
+    }
     switch (c.type) {
       case 'checkbox':
         return html`<label class="vsc-field" style="flex-direction:row;align-items:center;gap:10px">

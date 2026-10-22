@@ -27,13 +27,14 @@ import { live } from 'lit/directives/live.js';
 import * as Y from 'yjs';
 
 import {
-  type CellValue, type ColumnType, type DisplayRow, type SheetColumn, type StatusChoice,
-  COLUMN_TYPES, MULTI_SEPARATOR, SHEET_LIMITS, cellText, formatDuration, readTabs,
+  type CellValue, type ColumnType, type DisplayRow, type SheetColumn, type ShotPicture,
+  type StatusChoice, COLUMN_TYPES, MULTI_SEPARATOR, ROW_HEIGHT, SHEET_LIMITS, cellText, formatDuration,
+  isPictureField, picturesValue, readTabs, shotPictures,
 } from './sheet-data';
 import {
   type CellWrite, type TabSnapshot, SheetError, addColumn, addRows, addRowsPaced, coerce, deleteColumn,
   deleteRows, duplicateRows, moveColumn, moveRows, parseDate, readTab, setCells, setCellsPaced, setRowLink,
-  sheetYBlock, splitByPlatform, updateColumn, updateTab, STATUS_COLORS,
+  sheetYBlock, splitByPlatform, updateColumn, updateTab, STATUS_COLORS, addPictureColumns, PICTURE_COLUMNS,
 } from './ops';
 import { type PostIssue, columnFor, postIssues, splitPlatforms } from './post-rules';
 import { parseDelimited, toDelimited } from './csv';
@@ -88,7 +89,9 @@ type Popover =
   | { kind: 'delete-linked'; keys: string[] }
   | { kind: 'rename'; col: string; value: string; x: number; y: number }
   | { kind: 'series'; choices: SeriesChoice[] | null; busy?: boolean; error?: string }
-  | { kind: 'repost'; rowKey: string };
+  | { kind: 'repost'; rowKey: string }
+  /** A shot's picture, full size, with the shot's words beside it. */
+  | { kind: 'viewer'; r: number; c: number; i: number };
 
 /** A read-only column drawn from Activity (never stored in the sheet). */
 interface ActCol { id: 'post' | 'episode' | 'board'; name: string; width: number }
@@ -147,6 +150,10 @@ export class SheetGrid {
   private pop: Popover | null = null;
   private search = { q: '', hits: [] as Array<[number, number]>, i: 0 };
   private widthsPreview = new Map<string, number>();
+  /** The row height while its border is being dragged. */
+  private rowHPreview: number | null = null;
+  /** The height the row virtualizer last measured with. */
+  private measuredRowH = ROW_H;
   private drag: null | { kind: 'select' | 'fill' | 'col-move' | 'row-move' | 'resize'; [k: string]: unknown } = null;
   private dropAt: { kind: 'col' | 'row'; index: number } | null = null;
   private kind: TabKind = null;
@@ -199,7 +206,7 @@ export class SheetGrid {
     this.rowV = new Virtualizer<HTMLElement, HTMLElement>({
       count: 0,
       getScrollElement: () => this.scroller,
-      estimateSize: () => ROW_H,
+      estimateSize: () => this.rowH(),
       overscan: 10,
       scrollMargin: HEADER_H,
       observeElementRect, observeElementOffset, scrollToFn: elementScroll,
@@ -288,6 +295,18 @@ export class SheetGrid {
     return Math.max(0, Math.min(f, Math.max(0, this.cols.length - 1)));
   }
 
+  /** Every row's height on this tab (one line unless the person made them taller). */
+  private rowH(): number {
+    return this.rowHPreview ?? this.snap?.tab.rowHeight ?? ROW_H;
+  }
+
+  /** A shot's pictures for a picture column; [] for anything else. */
+  private pictures(row: DisplayRow | undefined, col: SheetColumn | undefined): ShotPicture[] {
+    if (!row?.shotId || row.removed || !col || !isPictureField(col.bind) || this.snap?.tab.binding?.kind !== 'shots') return [];
+    const p = this.std.store.getBlock(row.shotId)?.model.props as Record<string, unknown> | undefined;
+    return shotPictures(p?.media, col.bind);
+  }
+
   private widthOf(col: SheetColumn | undefined): number {
     if (!col) return 160;
     return this.widthsPreview.get(col.id) ?? col.width;
@@ -298,6 +317,7 @@ export class SheetGrid {
     if (col.bind && this.snap.tab.binding?.kind === 'shots' && row.shotId) {
       if (row.removed) return null;
       const p = this.std.store.getBlock(row.shotId)?.model.props as Record<string, unknown> | undefined;
+      if (isPictureField(col.bind)) return picturesValue(shotPictures(p?.media, col.bind));
       const key = col.bind.slice(5);
       const v = p?.[key];
       if (col.bind === 'shot.durationSec') return typeof v === 'number' && v > 0 ? v : null;
@@ -645,6 +665,7 @@ export class SheetGrid {
 
   /** Start editing the active cell. `initial` replaces the content (typing); undefined keeps it (F2/Enter). */
   startEdit(initial?: string): void {
+    if (isPictureField(this.cols[this.sel.c]?.bind)) { this.openViewer(this.sel.r, this.sel.c, 0); return; }
     if (!this.guard()) return;
     const { r, c } = this.sel;
     const row = this.rows[r]; const col = this.cols[c];
@@ -653,6 +674,7 @@ export class SheetGrid {
       toast('This shot was removed from the board.', 'info');
       return;
     }
+    if (isPictureField(col.bind)) { this.openViewer(r, c, 0); return; }
     const cell = this.cellEl(r, c);
     const rect = cell?.getBoundingClientRect();
     const hostRect = this.host.getBoundingClientRect();
@@ -792,7 +814,7 @@ export class SheetGrid {
     };
     document.addEventListener('pointerdown', onDocDown, true);
     this.cleanup.push(() => document.removeEventListener('pointerdown', onDocDown, true));
-    on(this.scroller, 'scroll', () => { if (this.pop && this.pop.kind !== 'choices' && this.pop.kind !== 'delete-linked') { if (this.pop.kind === 'date') this.commitEdit(); this.pop = null; } this.schedule(); }, { passive: true });
+    on(this.scroller, 'scroll', () => { if (this.pop && this.pop.kind !== 'choices' && this.pop.kind !== 'delete-linked' && this.pop.kind !== 'viewer') { if (this.pop.kind === 'date') this.commitEdit(); this.pop = null; } this.schedule(); }, { passive: true });
     // The canvas must not take the wheel from a sheet.
     on(this.host, 'wheel', e => { if (!e.ctrlKey) e.stopPropagation(); }, { passive: true });
   }
@@ -802,6 +824,11 @@ export class SheetGrid {
     const k = e.key;
     const stop = () => { e.preventDefault(); e.stopPropagation(); };
     if (this.pop && k === 'Escape') { stop(); this.pop = null; this.schedule(); return; }
+    if (this.pop?.kind === 'viewer') {
+      if (k === 'ArrowLeft' || k === 'ArrowUp') { stop(); this.stepViewer(-1); return; }
+      if (k === 'ArrowRight' || k === 'ArrowDown' || k === ' ') { stop(); this.stepViewer(1); return; }
+      if (!mod) { stop(); return; }
+    }
     if (mod && !e.altKey && (k === 'z' || k === 'Z')) { stop(); if (e.shiftKey) this.std.store.redo(); else this.std.store.undo(); return; }
     if (mod && !e.altKey && k === 'y') { stop(); this.std.store.redo(); return; }
     if (mod && !e.shiftKey && (k === 'c' || k === 'x' || k === 'v' || k === 'C' || k === 'X' || k === 'V')) {
@@ -825,8 +852,8 @@ export class SheetGrid {
       case 'Tab': stop(); return this.move(0, e.shiftKey ? -1 : 1);
       case 'Home': stop(); return mod ? this.jumpEdge(-1, -1, e.shiftKey) : this.jumpEdge(0, -1, e.shiftKey);
       case 'End': stop(); return mod ? this.jumpEdge(1, 1, e.shiftKey) : this.jumpEdge(0, 1, e.shiftKey);
-      case 'PageDown': stop(); return this.move(Math.max(1, Math.floor(this.scroller.clientHeight / ROW_H) - 1), 0, e.shiftKey);
-      case 'PageUp': stop(); return this.move(-Math.max(1, Math.floor(this.scroller.clientHeight / ROW_H) - 1), 0, e.shiftKey);
+      case 'PageDown': stop(); return this.move(Math.max(1, Math.floor(this.scroller.clientHeight / this.rowH()) - 1), 0, e.shiftKey);
+      case 'PageUp': stop(); return this.move(-Math.max(1, Math.floor(this.scroller.clientHeight / this.rowH()) - 1), 0, e.shiftKey);
       case 'Enter': case 'F2':
         stop();
         if (k === 'Enter' && e.shiftKey) return this.move(-1, 0);
@@ -914,8 +941,21 @@ export class SheetGrid {
     const fill = t.closest<HTMLElement>('[data-fill]');
     if (fill) { e.preventDefault(); this.beginFill(e); return; }
 
+    if (t.closest('[data-rowresize]')) { e.preventDefault(); this.beginRowResize(e); return; }
+
     const gutter = t.closest<HTMLElement>('[data-gutter]');
     if (gutter) { e.preventDefault(); this.beginRowPress(e, +gutter.dataset.gutter!); return; }
+
+    const pic = t.closest<HTMLElement>('[data-pic]');
+    const picCell = pic?.closest<HTMLElement>('[data-r][data-c]');
+    if (pic && picCell && !e.shiftKey) {
+      e.preventDefault();
+      this.commitEdit();
+      const r = +picCell.dataset.r!; const c = +picCell.dataset.c!;
+      this.sel = { r, c, ar: r, ac: c };
+      this.openViewer(r, c, +pic.dataset.pic!);
+      return;
+    }
 
     const cell = t.closest<HTMLElement>('[data-r][data-c]');
     if (!cell) return;
@@ -972,6 +1012,114 @@ export class SheetGrid {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     void e;
+  }
+
+  /**
+   * ROW HEIGHT (founder, 22 Oct 2026): "resize the height of rows, for
+   * multi-line reading". Drag any row's bottom border; every row on the tab
+   * takes that height, as in Airtable and Notion — one sheet reads evenly and
+   * the grid stays as fast as one line (a fixed height is what lets 5,000 rows
+   * scroll without measuring each). Double-click the border for one line again.
+   */
+  private beginRowResize(e: PointerEvent): void {
+    if (!this.guard()) return;
+    const startY = e.clientY; const start = this.rowH();
+    const move = (ev: PointerEvent) => {
+      this.rowHPreview = Math.round(Math.max(ROW_HEIGHT.min, Math.min(ROW_HEIGHT.max, start + ev.clientY - startY)));
+      this.schedule();
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+      const h = this.rowHPreview;
+      this.rowHPreview = null;
+      if (h !== null && h !== start) this.run(() => updateTab(this.std.store, this.blockId, this.tabId, { rowHeight: h }));
+      this.schedule();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  }
+
+  private setRowHeight(h: number): void {
+    if (!this.guard()) return;
+    this.run(() => updateTab(this.std.store, this.blockId, this.tabId, { rowHeight: h }));
+    this.schedule();
+  }
+
+  // ── pictures ───────────────────────────────────────────────────────────────
+
+  /** Every picture in this column, in row order: what the viewer steps through. */
+  private viewerList(c: number): Array<[number, number]> {
+    const col = this.cols[c];
+    const out: Array<[number, number]> = [];
+    this.rows.forEach((row, r) => { this.pictures(row, col).forEach((_, i) => out.push([r, i])); });
+    return out;
+  }
+
+  private openViewer(r: number, c: number, i: number): void {
+    const pics = this.pictures(this.rows[r], this.cols[c]);
+    if (!pics.length) {
+      const col = this.cols[c];
+      toast(this.rows[r]?.shotId
+        ? `No ${col?.name.toLowerCase() ?? 'picture'} on this shot yet. Add one on its card, or ask the agent.`
+        : 'This row has no card yet, so it has no pictures.', 'info');
+      return;
+    }
+    this.pop = { kind: 'viewer', r, c, i: Math.min(i, pics.length - 1) };
+    this.focusSink();
+    this.schedule();
+  }
+
+  private stepViewer(dir: 1 | -1): void {
+    const p = this.pop;
+    if (p?.kind !== 'viewer') return;
+    const list = this.viewerList(p.c);
+    const at = list.findIndex(([r, i]) => r === p.r && i === p.i);
+    const next = list[at + dir];
+    if (!next) return;
+    this.pop = { kind: 'viewer', r: next[0], c: p.c, i: next[1] };
+    this.sel = { r: next[0], c: p.c, ar: next[0], ac: p.c };
+    this.reveal(next[0], p.c);
+    this.schedule();
+  }
+
+  private viewer(r: number, c: number, i: number): TemplateResult {
+    const row = this.rows[r]; const col = this.cols[c];
+    const pic = this.pictures(row, col)[i];
+    if (!row || !col || !pic) return html``;
+    const props = (this.std.store.getBlock(row.shotId!)?.model.props ?? {}) as Record<string, unknown>;
+    const text = (k: string) => (typeof props[k] === 'string' ? (props[k] as string).trim() : '');
+    const list = this.viewerList(c);
+    const at = list.findIndex(([rr, ii]) => rr === r && ii === i);
+    const shotNo = this.rows.slice(0, r + 1).filter(x => x.shotId && !x.removed).length;
+    const scene = text('sceneKey') ? this.sceneLabel(text('sceneKey')) : '';
+    const others = PICTURE_COLUMNS
+      .map(pc => ({ pc, c: this.cols.findIndex(x => x.bind === pc.bind) }))
+      .filter(o => o.c >= 0 && o.c !== c && this.pictures(row, this.cols[o.c]).length);
+    return html`<div class="vsg-modal-back vsg-viewer-back" @click=${(e: MouseEvent) => { if (e.target === e.currentTarget) this.close(); }}>
+      <div class="vsg-viewer" role="dialog" aria-label="${col.name}, shot ${shotNo}">
+        <figure class="vsg-viewer__pic">
+          ${pic.kind === 'video'
+            ? html`<video src=${pic.url} poster=${pic.src} controls playsinline preload="metadata"></video>`
+            : html`<img src=${pic.url} alt=${pic.name || col.name} @error=${(e: Event) => { const img = e.target as HTMLImageElement; if (img.src !== pic.src) img.src = pic.src; }} />`}
+          <button type="button" class="vsg-viewer__nav is-prev" ?disabled=${at <= 0} aria-label="Previous" @click=${() => this.stepViewer(-1)}>‹</button>
+          <button type="button" class="vsg-viewer__nav is-next" ?disabled=${at < 0 || at >= list.length - 1} aria-label="Next" @click=${() => this.stepViewer(1)}>›</button>
+        </figure>
+        <aside class="vsg-viewer__side">
+          <div class="vsg-viewer__top">
+            <span class="vsg-viewer__kicker">${col.name}${this.pictures(row, col).length > 1 ? ` ${i + 1} of ${this.pictures(row, col).length}` : ''} · Shot ${shotNo}</span>
+            <button type="button" class="vsg-x" aria-label="Close" title="Close (Esc)" @click=${() => this.close()}>×</button>
+          </div>
+          <h3>${text('title') || `Shot ${shotNo}`}</h3>
+          ${scene ? html`<p class="vsg-viewer__scene">${scene}</p>` : nothing}
+          ${pic.note ? html`<p class="vsg-viewer__note">${pic.note}</p>` : nothing}
+          ${text('action') ? html`<h4>Action</h4><p>${text('action')}</p>` : nothing}
+          ${text('voiceover') ? html`<h4>Voiceover</h4><p>${text('voiceover')}</p>` : nothing}
+          ${others.length ? html`<div class="vsg-viewer__also">${others.map(o => html`<button type="button" class="vsg-tool"
+              @click=${() => { this.pop = { kind: 'viewer', r, c: o.c, i: 0 }; this.sel = { r, c: o.c, ar: r, ac: o.c }; this.schedule(); }}>${o.pc.name}</button>`)}</div>` : nothing}
+          <p class="vsg-viewer__hint">← → to move through the shots · Esc to close</p>
+        </aside>
+      </div>
+    </div>`;
   }
 
   private beginResize(e: PointerEvent, colId: string): void {
@@ -1103,6 +1251,7 @@ export class SheetGrid {
     if (this.dirty) this.refresh();
     this.issueMemo.clear();
     this.rowV.setOptions({ ...this.rowV.options, count: this.rows.length });
+    if (this.rowH() !== this.measuredRowH) { this.measuredRowH = this.rowH(); this.rowV.measure(); }
     this.colV.setOptions({ ...this.colV.options, count: this.cols.length + this.actCols.length });
     this.rowV._willUpdate();
     this.colV._willUpdate();
@@ -1164,6 +1313,10 @@ export class SheetGrid {
       <span class="vsg-count">${shown === total ? `${total.toLocaleString('en')} row${total === 1 ? '' : 's'}` : `${shown.toLocaleString('en')} of ${total.toLocaleString('en')} rows`}</span>
       ${planned && this.opts.onMakeCards && !this.readonly ? html`<button type="button" class="vsg-tool" title="Turn rows with no card into shot cards on the board"
           @click=${() => this.opts.onMakeCards?.(this.snap!.rows.filter(r => !r.shotId && r.rowId).map(r => r.key))}>Make ${planned} card${planned === 1 ? '' : 's'}</button>` : nothing}
+      ${!this.readonly && this.snap?.tab.binding?.kind === 'shots' && PICTURE_COLUMNS.some(pc => !this.snap!.columns.some(c => c.bind === pc.bind))
+        ? html`<button type="button" class="vsg-tool" title="Add First frame, Last frame and References columns, read from the shot cards"
+            @click=${() => { const n = this.run(() => addPictureColumns(this.std.store, this.blockId, this.tabId)); if (n) this.dirty = true; this.schedule(); }}>Show pictures</button>`
+        : nothing}
       ${!this.readonly && this.kind === 'calendar' ? this.calendarTools() : nothing}
       ${!this.readonly && this.kind === 'episodes' ? this.episodeTools() : nothing}
       ${this.readonly ? html`<span class="vsg-badge">View only</span>` : html`<button type="button" class="vsg-tool vsg-tool--primary" @click=${() => this.addRow()}>+ Row</button>`}`;
@@ -1188,7 +1341,8 @@ export class SheetGrid {
     const vRows = this.rowV.getVirtualItems();
     const vCols = this.colV.getVirtualItems();
     const totalW = GUTTER_W + cols.reduce((n, c) => n + this.widthOf(c), 0) + this.actCols.reduce((n, a) => n + a.width, 0) + 56;
-    const bodyH = rows.length * ROW_H;
+    const rowH = this.rowH();
+    const bodyH = rows.length * rowH;
     const f = this.frozenCount();
     const frozenLeft: number[] = [];
     let acc = GUTTER_W;
@@ -1251,8 +1405,8 @@ export class SheetGrid {
     const filteredOut = empty && (this.snap?.rows.length ?? 0) > 0;
 
     return html`
-      <div class="vsg-canvas" role="grid" aria-rowcount=${rows.length + 1} aria-colcount=${cols.length}
-           style="width:${totalW}px;height:${HEADER_H + Math.max(bodyH, empty ? 220 : 0) + FOOTER_H}px">
+      <div class="vsg-canvas ${rowH > ROW_H ? 'is-tall' : ''}" role="grid" aria-rowcount=${rows.length + 1} aria-colcount=${cols.length}
+           style="width:${totalW}px;height:${HEADER_H + Math.max(bodyH, empty ? 220 : 0) + FOOTER_H}px;--vsg-row-h:${rowH}px;--vsg-lines:${Math.max(1, Math.floor((rowH - 12) / 19))}">
         <div class="vsg-head ${scrolledX ? 'is-scrolled-x' : ''}" role="row" style="width:${totalW}px">
           <div class="vsg-hcell vsg-gutter is-frozen" style="left:0;width:${GUTTER_W}px" title="Select all"
                @click=${() => { this.sel = { r: Math.max(0, rows.length - 1), c: Math.max(0, cols.length - 1), ar: 0, ac: 0 }; this.focusSink(); this.schedule(); }}></div>
@@ -1286,14 +1440,16 @@ export class SheetGrid {
                 ${row.rowId && this.activity?.authors[row.rowId] ? html`<span class="vsg-author" title=${`Edited by ${this.activity.authors[row.rowId]!.name}. Episodes made from this row ask before they spend credits.`}>${initials(this.activity.authors[row.rowId]!.name)}</span>` : nothing}
                 ${row.rowId && this.notes.get(row.rowId)?.tone === 'warn' ? html`<span class="vsg-rowwarn" title=${this.notes.get(row.rowId)!.text}>!</span>` : nothing}
                 ${!row.shotId && shotsTab && row.rowId ? html`<span class="vsg-planned" title="Planned: no card yet">•</span>` : nothing}
-                ${this.readonly ? nothing : html`<span class="vsg-grip" aria-hidden="true"></span>`}
+                ${this.readonly ? nothing : html`<span class="vsg-grip" aria-hidden="true"></span>
+                  <span class="vsg-rowresize" data-rowresize title="Drag to make every row taller or shorter. Double-click for one line."
+                    @dblclick=${() => this.setRowHeight(ROW_H)}></span>`}
               </div>
               ${Array.from({ length: f }, (_, c) => bodyCell(row, r, c))}
               ${spacer ? html`<div class="vsg-spacer" style="width:${spacer}px"></div>` : nothing}
               ${free.map(vc => (vc.index < cols.length ? bodyCell(row, r, vc.index) : this.actCell(row, this.actCols[vc.index - cols.length]!)))}
             </div>`;
           })}
-          ${this.dropAt?.kind === 'row' ? html`<div class="vsg-drop vsg-drop--row" style="top:${this.dropAt.index * ROW_H}px;width:${totalW}px"></div>` : nothing}
+          ${this.dropAt?.kind === 'row' ? html`<div class="vsg-drop vsg-drop--row" style="top:${this.dropAt.index * rowH}px;width:${totalW}px"></div>` : nothing}
         </div>
         <div class="vsg-foot" role="row" style="width:${totalW}px">
           <div class="vsg-fcell vsg-gutter is-frozen" style="left:0;width:${GUTTER_W}px"></div>
@@ -1589,6 +1745,7 @@ export class SheetGrid {
   }
 
   private cellContent(row: DisplayRow, col: SheetColumn): TemplateResult | string | typeof nothing {
+    if (isPictureField(col.bind)) return this.pictureCell(row, col);
     const v = this.value(row, col);
     if (v === null || v === '') {
       if (col.type === 'checkbox') return html`<span class="vsg-check" role="checkbox" aria-checked="false"></span>`;
@@ -1637,11 +1794,23 @@ export class SheetGrid {
           : html`<span class="vsg-ref ${l.gone ? 'is-gone' : ''}">${l.text}</span>`;
       }
       case 'longtext':
-        return html`<span class="vsg-text">${String(v).split('\n')[0]}${String(v).includes('\n') ? ' …' : ''}</span>`;
+        // Taller rows read the whole text (wrapped, cut at the row's last line).
+        return this.rowH() > ROW_H
+          ? html`<span class="vsg-text vsg-wrap">${String(v)}</span>`
+          : html`<span class="vsg-text">${String(v).split('\n')[0]}${String(v).includes('\n') ? ' …' : ''}</span>`;
       default:
         if (col.bind === 'shot.sceneKey') return html`<span class="vsg-ref">${this.sceneLabel(String(v))}</span>`;
         return html`<span class="vsg-text">${String(v)}</span>`;
     }
+  }
+
+  /** A shot's pictures as tiles; a click opens them full size. */
+  private pictureCell(row: DisplayRow, col: SheetColumn): TemplateResult | typeof nothing {
+    const pics = this.pictures(row, col);
+    if (!pics.length) return nothing;
+    return html`<span class="vsg-pics" title=${pics.length > 1 ? `${pics.length} pictures — click one to see it full size` : 'Click to see it full size'}>${pics.map((p, i) => html`<img
+        class="vsg-thumb vsg-pic" data-pic=${i} src=${p.src} alt=${p.name} loading="lazy" draggable="false"
+        @error=${(e: Event) => { const img = e.target as HTMLImageElement; if (p.url && img.src !== p.url) img.src = p.url; else img.classList.add('is-broken'); }} />${p.kind === 'video' ? html`<span class="vsg-pic-play" aria-hidden="true">▶</span>` : nothing}`)}</span>`;
   }
 
   private sceneLabel(key: string): string {
@@ -1701,6 +1870,7 @@ export class SheetGrid {
       case 'rename': return this.renamePop(p.col, p.value, p.x, p.y);
       case 'series': return this.seriesModal(p.choices, !!p.busy, p.error);
       case 'repost': return this.repostModal(p.rowKey);
+      case 'viewer': return this.viewer(p.r, p.c, p.i);
     }
   }
 

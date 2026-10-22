@@ -6,7 +6,7 @@
  *   season-plan       one row per episode of a series
  *   shot-list         the board's own shots, as a table (bound, no copies)
  */
-import type { TabSpec } from './ops';
+import { type TabSpec, PICTURE_COLUMNS, PICTURE_ROW_HEIGHT } from './ops';
 import { FORMATS } from './post-rules';
 
 export type TemplateId = 'content-calendar' | 'brand-deals' | 'season-plan' | 'shot-list' | 'blank';
@@ -122,8 +122,10 @@ export function templateTab(id: TemplateId, opts: { rows?: number } = {}): { tit
         tab: {
           name: 'Shot list',
           binding: { kind: 'shots' },
+          rowHeight: PICTURE_ROW_HEIGHT,
           columns: [
             { name: 'Shot', type: 'text', bind: 'shot.title', width: 200 },
+            ...PICTURE_COLUMNS,
             { name: 'Scene', type: 'text', bind: 'shot.sceneKey', width: 170 },
             { name: 'Action', type: 'longtext', bind: 'shot.action', width: 320 },
             { name: 'Voiceover', type: 'longtext', bind: 'shot.voiceover', width: 260 },

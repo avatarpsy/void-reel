@@ -189,7 +189,7 @@
 .vsg-head { position: sticky; top: 0; z-index: 4; height: 36px; }
 .vsg-foot { position: sticky; bottom: 0; z-index: 4; height: 32px; }
 .vsg-body { position: relative; }
-.vsg-row { position: absolute; left: 0; top: 0; height: 34px; }
+.vsg-row { position: absolute; left: 0; top: 0; height: var(--vsg-row-h, 34px); }
 .vsg-spacer { flex: none; }
 
 .vsg-hcell, .vsg-cell, .vsg-fcell {
@@ -229,7 +229,7 @@
 
 .vsg-cell {
   display: flex; align-items: center; gap: 6px;
-  height: 34px; padding: 0 10px;
+  height: var(--vsg-row-h, 34px); padding: 0 10px; box-sizing: border-box;
   background: var(--vsg-bg);
   white-space: nowrap;
   cursor: cell;
@@ -267,6 +267,62 @@
 .vsg-row:hover .vsg-grip { opacity: 0.55; }
 .vsg-planned { color: var(--vsg-accent); font-size: 14px; line-height: 1; }
 .vsg-row.is-removed .vsg-rownum { color: #e5484d; font-weight: 700; }
+
+/* ROW HEIGHT: the bottom border of every row number is a handle. Every row on
+   the tab takes the height (grid.ts beginRowResize). */
+.vsg-rowresize {
+  position: absolute; left: 0; right: 0; bottom: -3px; height: 7px; z-index: 4;
+  cursor: row-resize;
+}
+.vsg-rowresize:hover { background: linear-gradient(transparent 2px, var(--vsg-accent) 2px, var(--vsg-accent) 4px, transparent 4px); }
+
+/* Taller rows: text starts at the top and wraps to the lines the row has. */
+.is-tall .vsg-cell:not(.vsg-gutter) { align-items: flex-start; padding-top: 8px; padding-bottom: 6px; }
+.is-tall .vsg-t-media { align-items: center; padding-top: 4px; padding-bottom: 4px; }
+.is-tall .vsg-text { white-space: normal; overflow-wrap: anywhere; line-height: 19px; }
+.is-tall .vsg-wrap { white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--vsg-lines, 1); overflow: hidden; }
+
+/* PICTURE COLUMNS: the shot card's own pictures, sized to the row. */
+.vsg-pics { position: relative; display: flex; gap: 4px; height: 100%; align-items: center; min-width: 0; overflow: hidden; }
+.vsg-pic {
+  height: min(calc(var(--vsg-row-h, 34px) - 8px), 400px); width: auto; max-width: 100%;
+  aspect-ratio: auto; object-fit: cover; flex: none; cursor: zoom-in;
+}
+.vsg-pics .vsg-pic:only-of-type { max-width: 100%; }
+.vsg-pic.is-broken { width: 40px; opacity: 0.3; }
+.vsg-pic-play { margin-left: -22px; width: 18px; font-size: 10px; color: #fff; text-shadow: 0 0 3px #000; pointer-events: none; }
+
+/* THE VIEWER: one picture big, the shot's words beside it. */
+.vsg-viewer-back { background: rgba(0, 0, 0, 0.72); padding: 20px; }
+.vsg-viewer {
+  display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 0;
+  width: min(1100px, 100%); height: min(720px, 100%); box-sizing: border-box;
+  border-radius: 14px; overflow: hidden; background: var(--vsg-pop); box-shadow: var(--vsg-shadow);
+}
+.vsg-viewer__pic { position: relative; margin: 0; min-height: 0; display: grid; place-items: center; background: #0b0c0f; }
+.vsg-viewer__pic img, .vsg-viewer__pic video { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.vsg-viewer__nav {
+  position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border-radius: 50%;
+  border: 0; background: rgba(0, 0, 0, 0.5); color: #fff; font-size: 24px; line-height: 1; cursor: pointer;
+}
+.vsg-viewer__nav:hover:not(:disabled) { background: rgba(0, 0, 0, 0.75); }
+.vsg-viewer__nav:disabled { opacity: 0.25; cursor: default; }
+.vsg-viewer__nav.is-prev { left: 12px; }
+.vsg-viewer__nav.is-next { right: 12px; }
+.vsg-viewer__side { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.vsg-viewer__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vsg-viewer__kicker { font-size: 12px; color: var(--vs-text-mute); }
+.vsg-viewer__side h3 { margin: 4px 0 2px; font-size: 16px; line-height: 1.35; }
+.vsg-viewer__side h4 { margin: 12px 0 2px; font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vs-text-mute); }
+.vsg-viewer__side p { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--vs-text); white-space: pre-wrap; }
+.vsg-viewer__scene { color: var(--vs-text-dim) !important; font-size: 12.5px !important; }
+.vsg-viewer__note { margin-top: 8px !important; padding: 8px 10px; border-radius: 8px; background: var(--vsg-head); font-size: 12.5px !important; }
+.vsg-viewer__also { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.vsg-viewer__hint { margin-top: auto !important; padding-top: 14px; font-size: 11.5px !important; color: var(--vs-text-mute) !important; }
+@media (max-width: 760px) {
+  .vsg-viewer { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+  .vsg-viewer__side { max-height: 40vh; }
+}
 
 .vsg-fcell {
   display: flex; align-items: center; height: 32px; padding: 0 10px;
