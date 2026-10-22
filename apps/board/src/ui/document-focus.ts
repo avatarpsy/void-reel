@@ -172,16 +172,29 @@ export function installDocumentFocus(
     const box = noteEl.getBoundingClientRect();
     if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) return;
     const x = e.clientX, y = e.clientY;
-    requestAnimationFrame(() => {
+    /**
+     * AFTER the board is done with the click, not on the next frame: a margin
+     * click moves the selection to the note's background and then clears it
+     * over the next frame or two. Checked on the very next frame, the OLD caret
+     * (on whatever line was last edited) was still there, read as "already in a
+     * line", and the click did nothing — measured, every right-margin click
+     * after the first. So wait it out, and keep the caret only if it is on the
+     * line that was clicked.
+     */
+    setTimeout(() => {
       if (!noteId) return;
       const sel = document.getSelection();
       if (!sel) return;
       if (sel.rangeCount && !sel.isCollapsed) return; // they selected something
       const end = sel.rangeCount ? sel.getRangeAt(0).endContainer : null;
       const endEl = end && (end.nodeType === 1 ? end as Element : end.parentElement);
-      if (endEl?.closest('[data-v-root]') && noteEl.contains(endEl)) return; // already in a line
+      const line = endEl?.closest('[data-v-root]');
+      if (line && noteEl.contains(line)) {
+        const r = line.getBoundingClientRect();
+        if (y >= r.top - 4 && y <= r.bottom + 4) return; // on the clicked line already
+      }
       placeCaretNear(noteEl, x, y);
-    });
+    }, 60);
   };
   const onCaretMove = () => {
     if (caretRaf || !noteId) return;
