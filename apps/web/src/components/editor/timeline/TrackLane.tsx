@@ -1,5 +1,4 @@
 import React, { useRef, useCallback, useEffect, useState, useMemo } from "react";
-import { dropProjectPayload } from "../../../services/project-sequence";
 import type {
   Track,
   TextClip,
@@ -237,16 +236,6 @@ export const TrackLane: React.FC<TrackLaneProps> = ({
           snapSettings,
           pixelsPerSecond,
         );
-        // Another of their projects → a nested sequence, right here.
-        const proj = await dropProjectPayload(rawData, {
-          trackId: track.type === "video" || track.type === "image" ? track.id : undefined,
-          startTime: snapResult.time,
-        });
-        if (proj.handled) {
-          if (proj.error) toast.error("Couldn't add the project", proj.error);
-          else toast.success("Added as a nested sequence", proj.name);
-          return;
-        }
         const mediaId = await resolveDroppedMediaId(rawData);
         if (mediaId) {
           await place(mediaId, snapResult.time);

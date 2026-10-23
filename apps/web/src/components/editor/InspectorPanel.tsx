@@ -14,7 +14,6 @@ import {
   getParticleEngine,
   type ParticleEffect,
   type ParticleConfig,
-  compoundIdOfClip,
 } from "@openreel/core";
 import {
   VideoEffectsSection,
@@ -731,8 +730,6 @@ export const InspectorPanel: React.FC = () => {
   const showShapeSection = clipType === "shape";
   const showSVGSection = clipType === "svg";
   const showVideoControls = clipType === "video" || clipType === "image";
-  /** The selected clip is a nested sequence: show its name and length. */
-  const isNest = !!selectedClip && !!compoundIdOfClip(selectedClip as any);
   const showTransformControls =
     clipType === "video" ||
     clipType === "image" ||
@@ -1333,8 +1330,8 @@ export const InspectorPanel: React.FC = () => {
               </Section>
             )}
 
-            {isNest && (
-              <Section title="Sequence" sectionId="nested-sequence" defaultOpen>
+            {showVideoControls && (
+              <Section title="Nested Sequences" defaultOpen={false}>
                 <NestedSequenceSection clipId={clipId} />
               </Section>
             )}

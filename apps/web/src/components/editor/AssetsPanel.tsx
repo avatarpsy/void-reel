@@ -1,5 +1,4 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { ProjectsTab } from "./ProjectsTab";
 import {
   Search,
   Image as ImageIcon,
@@ -674,9 +673,9 @@ const LoadingIndicator: React.FC<{ message: string }> = ({ message }) => (
 export const AssetsPanel: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [activeTab, setActiveTabRaw] = useState<
-    "media" | "library" | "text" | "graphics" | "projects" | "ai-gen"
+    "media" | "library" | "text" | "graphics" | "ai-gen"
   >(useUIStore.getState().appMode === "music" ? "library" : "media");
-  const setActiveTab = useCallback((tab: "media" | "library" | "text" | "graphics" | "projects" | "ai-gen") => {
+  const setActiveTab = useCallback((tab: "media" | "library" | "text" | "graphics" | "ai-gen") => {
     setActiveTabRaw(tab);
   }, []);
 
@@ -1375,7 +1374,7 @@ export const AssetsPanel: React.FC = () => {
       )}
 
       {/* Tabs */}
-      <div className="flex px-5 gap-5 border-b border-border text-xs font-medium text-text-muted mb-5 whitespace-nowrap overflow-x-auto overflow-y-hidden">
+      <div className="flex px-5 gap-6 border-b border-border text-xs font-medium text-text-muted mb-5">
         <button
           onClick={() => setActiveTab("media")}
           className={`pb-3 transition-all relative ${
@@ -1428,22 +1427,6 @@ export const AssetsPanel: React.FC = () => {
             <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-primary rounded-t-full shadow-[0_-2px_8px_rgba(99,102,241,0.5)]" />
           )}
         </button>
-        {/* Other video projects, to nest as sequences (video mode only). */}
-        {useUIStore.getState().appMode !== "music" && (
-          <button
-            onClick={() => setActiveTab("projects")}
-            className={`pb-3 transition-all relative ${
-              activeTab === "projects"
-                ? "text-text-primary"
-                : "hover:text-text-secondary"
-            }`}
-          >
-            Projects
-            {activeTab === "projects" && (
-              <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-primary rounded-t-full shadow-[0_-2px_8px_rgba(99,102,241,0.5)]" />
-            )}
-          </button>
-        )}
         {/* "AI Music" tab removed — redundant with the Library tab's Music
             filter (users/{uid}/music surfaces there too). Music generation
             lives in the chat agent. */}
@@ -2037,7 +2020,6 @@ export const AssetsPanel: React.FC = () => {
 
       {/* Library tab — cross-project, local-first reuse of past generations */}
       {activeTab === "library" && <LibraryPanel />}
-      {activeTab === "projects" && <ProjectsTab />}
 
       {/* AI generation tab — upstream's panel (Kie.ai brief, aspect, live timeline placeholders) */}
       {activeTab === "ai-gen" && <AIGenTab />}

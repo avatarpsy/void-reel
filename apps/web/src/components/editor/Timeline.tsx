@@ -1,6 +1,4 @@
 import './TimelineToolbar.css';
-import { dropProjectPayload } from "../../services/project-sequence";
-import { SequenceTabs } from "./timeline/SequenceTabs";
 import React, {
   useRef,
   useCallback,
@@ -28,7 +26,6 @@ import {
   ScanLine,
   Info,
   ZoomIn,
-  Maximize,
 } from "lucide-react";
 import { useProjectStore } from "../../stores/project-store";
 import { useTimelineStore, ZOOM_PRESETS } from "../../stores/timeline-store";
@@ -78,15 +75,13 @@ import {
  * working zoom into the first few pixels. Mapping through log space makes one
  * millimetre of travel mean the same proportional change everywhere.
  */
-// The slider's left end is the CURRENT furthest zoom-out (whole timeline in
-// view), not a fixed px/s — see minZoomFor in the timeline store.
-const zoomToSlider = (pps: number, MIN: number): number => {
-  const { MAX } = ZOOM_PRESETS;
+const zoomToSlider = (pps: number): number => {
+  const { MIN, MAX } = ZOOM_PRESETS;
   const clamped = Math.max(MIN, Math.min(MAX, pps));
-  return Math.round((Math.log(clamped / MIN) / Math.log(MAX / MIN)) * 1000) / 10;
+  return Math.round((Math.log(clamped / MIN) / Math.log(MAX / MIN)) * 100);
 };
-const sliderToZoom = (v: number, MIN: number): number => {
-  const { MAX } = ZOOM_PRESETS;
+const sliderToZoom = (v: number): number => {
+  const { MIN, MAX } = ZOOM_PRESETS;
   const t = Math.max(0, Math.min(100, v)) / 100;
   return MIN * Math.pow(MAX / MIN, t);
 };
@@ -213,18 +208,6 @@ export const Timeline: React.FC = () => {
     }
     return Math.max(maxEnd, 60); // Minimum 60 seconds
   }, [tracks]);
-
-  // What zoom-out and "fit" are measured against: the content of the timeline
-  // on screen (the master, or the open sequence).
-  const contentEnd = useMemo(() => {
-    let maxEnd = 0;
-    for (const track of tracks) for (const clip of track.clips) maxEnd = Math.max(maxEnd, clip.startTime + clip.duration);
-    return maxEnd;
-  }, [tracks]);
-  const setContentDuration = useTimelineStore((s) => s.setContentDuration);
-  const zoomToFit = useTimelineStore((s) => s.zoomToFit);
-  const minZoom = useTimelineStore((s) => s.getMinZoom());
-  useEffect(() => { setContentDuration(Math.max(contentEnd, 10)); }, [contentEnd, setContentDuration]);
 
   const totalTracksHeight = useMemo(() => {
     let height = 0;
@@ -1534,28 +1517,15 @@ export const Timeline: React.FC = () => {
             type="range"
             min={0}
             max={100}
-            step={0.1}
-            value={zoomToSlider(pixelsPerSecond, minZoom)}
-            onChange={(e) => setZoom(sliderToZoom(Number(e.target.value), minZoom))}
-            title={`Timeline zoom — ${pixelsPerSecond < 1 ? pixelsPerSecond.toFixed(2) : Math.round(pixelsPerSecond)} px/s`}
+            step={1}
+            value={zoomToSlider(pixelsPerSecond)}
+            onChange={(e) => setZoom(sliderToZoom(Number(e.target.value)))}
+            title={`Timeline zoom — ${Math.round(pixelsPerSecond)} px/s`}
             aria-label="Timeline zoom"
             className="timeline-zoom-slider w-28 cursor-pointer"
           />
-          <button
-            type="button"
-            onClick={() => zoomToFit()}
-            title="Zoom to fit (\)"
-            aria-label="Zoom to fit"
-            data-zoom-fit
-            className="p-1 rounded hover:text-text-primary hover:bg-background-tertiary"
-          >
-            <Maximize size={13} />
-          </button>
         </div>
       </div>
-
-      {/* Sequence tabs: top-left of the timeline, always present. */}
-      <SequenceTabs />
 
       <div
         ref={containerRef}
@@ -1713,12 +1683,6 @@ export const Timeline: React.FC = () => {
               try {
                 const rawData = e.dataTransfer.getData("application/json");
                 if (!rawData) return;
-                const proj = await dropProjectPayload(rawData, { startTime: snappedTime });
-                if (proj.handled) {
-                  if (proj.error) toast.error("Couldn't add the project", proj.error);
-                  else toast.success("Added as a nested sequence", proj.name);
-                  return;
-                }
                 const mediaId = await resolveDroppedMediaId(rawData);
                 if (mediaId) {
                   handleDropMedia("", mediaId, snappedTime);

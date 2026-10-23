@@ -122,55 +122,27 @@ export class PlaybackBridge {
    * Set up subscription to project changes
    */
   private setupProjectSubscription(): void {
-    /**
-     * THE AUDIO GLITCH: DO NOT TOUCH THE SHARED AUDIO GRAPH WHILE PLAYING.
-     *
-     * The editor's PREVIEW drives playback and schedules sound on the one
-     * realtime audio graph. This subscription used to push EVERY project
-     * change into the PlaybackController while playing — `setProject` stops
-     * that graph's scheduler and clears its clips, `scrubTo` seeks it, and
-     * `play()` restarts it with the controller's own scheduler. So any store
-     * update mid-play (a media file finishing its download, a waveform
-     * healing a clip length, an agent edit, autosave bookkeeping) cut the
-     * narration dead for seconds and swapped which code was scheduling sound.
-     * Measured: a narration stopped 1.5 s in and stayed silent.
-     *
-     * While playing, the newest project is held and applied when playback
-     * stops; nothing here needs it sooner (the controller only serves seeks
-     * from markers and the scene navigator, which pause first).
-     */
-    const apply = (project: import("@openreel/core").Project) => {
-      if (!this.playbackController) return;
-      const timelineStore = useTimelineStore.getState();
-      const currentTime = timelineStore.playheadPosition;
-      this.isUpdatingProject = true;
-      this.playbackController.setProject(project);
-      this.isUpdatingProject = false;
-      this.playbackController.scrubTo(currentTime);
-      // Explicitly restore position — scrubTo may be blocked by isScrubbing
-      timelineStore.setPlayheadPosition(currentTime);
-    };
-    let pending: import("@openreel/core").Project | null = null;
     this.unsubscribeTimelineStore = useProjectStore.subscribe(
       (state) => state.project,
       (project) => {
-        if (!this.playbackController) return;
-        if (useTimelineStore.getState().playbackState === "playing") {
-          pending = project;
-          return;
+        if (this.playbackController) {
+          const timelineStore = useTimelineStore.getState();
+          const currentTime = timelineStore.playheadPosition;
+          const wasPlaying = timelineStore.playbackState === "playing";
+
+          this.isUpdatingProject = true;
+          this.playbackController.setProject(project);
+          this.isUpdatingProject = false;
+
+          this.playbackController.scrubTo(currentTime);
+          // Explicitly restore position — scrubTo may be blocked by isScrubbing
+          timelineStore.setPlayheadPosition(currentTime);
+          if (wasPlaying) {
+            this.playbackController.play();
+          }
         }
-        apply(project);
       },
     );
-    const unsubPlayState = useTimelineStore.subscribe((s, prev) => {
-      if (prev.playbackState === "playing" && s.playbackState !== "playing" && pending) {
-        const p = pending;
-        pending = null;
-        apply(p);
-      }
-    });
-    const unsubProject = this.unsubscribeTimelineStore;
-    this.unsubscribeTimelineStore = () => { unsubProject(); unsubPlayState(); };
   }
 
   /**

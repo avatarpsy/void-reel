@@ -19,8 +19,7 @@ import { useVoidspaceStore } from "./stores/voidspace-store";
 import { useRouter } from "./hooks/use-router";
 import { useKieAIPoller } from "./hooks/useKieAIPoller";
 import { ensureWhisperModel } from "./services/teleprompter-asr";
-import { inSequence, sequenceOfClip } from "./services/sequence-context";
-import { SOCIAL_MEDIA_PRESETS, getSpeedEngine, getMediaEngine, captionOwnerId, reconcileFreshSequences, compoundIdOfClip, type MediaMetadata, type SocialMediaCategory } from "@openreel/core";
+import { SOCIAL_MEDIA_PRESETS, getSpeedEngine, getMediaEngine, captionOwnerId, type MediaMetadata, type SocialMediaCategory } from "@openreel/core";
 import {
   asOneUndoStep, carryOwnedCaptions, clipWindow, ownedCaptions, removeOwnedCaptions,
   timelineClipExists, type DescribedCaption,
@@ -263,37 +262,13 @@ export function consolidateCaptionTextClips(
   return changed ? { clips: out, captionSourceTrackIds } : null;
 }
 
-type AdditiveMergeResult = {
+function applyAdditiveMerge(fresh: import("@openreel/core").Project): {
   dirty: boolean;
   newMedia: number;
   upgraded: number;
   newClips: number;
   newCaptions: number;
-};
-
-/**
- * A rebuild always describes the MASTER. If a sequence tab is open, its tracks
- * are on `project.timeline` right now, so merging into that would graft the
- * master's clips into a scene. Fold back to the master, merge, then reopen the
- * same tab — the person's view does not change.
- */
-function applyAdditiveMerge(freshIn: import("@openreel/core").Project): AdditiveMergeResult {
-  const store = useProjectStore.getState();
-  const openId = store.sequenceFrame?.compoundId ?? null;
-  const tabs = store.sequenceTabs;
-  if (openId) store.openSequence(null, { silent: true });
-  try {
-    const fresh = reconcileFreshSequences(freshIn, useProjectStore.getState().project);
-    return applyAdditiveMergeToMaster(fresh);
-  } finally {
-    if (openId) {
-      useProjectStore.getState().openSequence(openId, { silent: true });
-      useProjectStore.setState({ sequenceTabs: tabs });
-    }
-  }
-}
-
-function applyAdditiveMergeToMaster(fresh: import("@openreel/core").Project): AdditiveMergeResult {
+} {
   const store = useProjectStore.getState();
   const current = store.project;
 
@@ -459,12 +434,7 @@ function applyAdditiveMergeToMaster(fresh: import("@openreel/core").Project): Ad
   );
   const adoptFreshName = (!current.name || current.name === "Voidspace Project")
     && !!fresh.name && fresh.name !== "Voidspace Project";
-  // Sequences the editor has never held (reconcileFreshSequences already
-  // dropped the ones it has, and unwrapped the ones it holds flat).
-  const currentCompoundIds = new Set((current.compoundClips ?? []).map((c) => c.id));
-  const newCompounds = (fresh.compoundClips ?? []).filter((c) => !currentCompoundIds.has(c.id));
   const dirty =
-    newCompounds.length > 0 ||
     adoptFreshName ||
     newMedia.length > 0 ||
     upgradedMediaById.size > 0 ||
@@ -543,9 +513,6 @@ function applyAdditiveMergeToMaster(fresh: import("@openreel/core").Project): Ad
       mediaLibrary: { items: [...mergedMediaItems, ...newMedia] },
       timeline: { ...current.timeline, tracks: mergedTracks },
       textClips: [...existingTextClips, ...newTextClips],
-      ...(newCompounds.length
-        ? { compoundClips: [...(current.compoundClips ?? []), ...newCompounds] }
-        : {}),
       modifiedAt: fresh.modifiedAt,
     },
   });
@@ -714,36 +681,6 @@ export async function hydrateLibraryMediaBlobs(): Promise<void> {
   }
 }
 
-/**
- * Where an editor RPC should run. `undefined` = wherever the person is (the
- * player controls, saves, exports and reloads, which handle sequences
- * themselves); `null` = the master; otherwise a compound id.
- */
-const RPC_WHERE_YOU_ARE = new Set([
-  "voidspace:play", "voidspace:pause", "voidspace:seek",
-  "voidspace:force-save", "voidspace:reload", "voidspace:export",
-  "voidspace:export-audio", "voidspace:measure-audio",
-  "voidspace:snapshot", "voidspace:restore-snapshot",
-  "voidspace:apply-board-update",
-]);
-
-function rpcSequenceTarget(type: string, msg: any): string | null | undefined {
-  if (RPC_WHERE_YOU_ARE.has(type)) return undefined;
-  const raw = msg?.sequenceId;
-  if (typeof raw === "string") {
-    const id = raw.trim();
-    return !id || id === "master" ? null : id;
-  }
-  const clipId = typeof msg?.clipId === "string"
-    ? msg.clipId
-    : Array.isArray(msg?.clipIds) && typeof msg.clipIds[0] === "string" ? msg.clipIds[0] : "";
-  if (clipId) {
-    const where = sequenceOfClip(clipId);
-    if (where !== undefined) return where;
-  }
-  return null;
-}
-
 function App() { return sharedProjectId() ? <Suspense fallback={<LoadingSpinner message="Opening project?" />}><SharedVideo /></Suspense> : <LocalApp />; }
 export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
   const loadProject = useProjectStore(state => state.loadProject);
@@ -760,16 +697,6 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
         catch { /* parent window gone */ }
       };
       try {
-        /**
-         * NESTED SEQUENCES: every RPC addresses the MASTER unless it names a
-         * sequence (`sequenceId`) or a clip that lives inside one — then it
-         * runs inside that sequence through the ordinary tools, and the
-         * person's open tab is put back afterwards. See sequence-context.ts.
-         */
-        const target = rpcSequenceTarget(t, msg);
-        /** The tab the person has open, before any switch below. */
-        const personAt = useProjectStore.getState().sequenceFrame?.compoundId ?? null;
-        const run = async () => {
         switch (t) {
           case "voidspace:force-save": {
             // Parent (Voidspace chat page) triggers an immediate save —
@@ -1090,47 +1017,20 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                  * With this plus each clip's `looks.sequenceId`, an instance on
                  * the timeline can be matched to what it contains.
                  *
-                 * Each sequence lists its own tracks and clips (times on the
-                 * SEQUENCE's clock, 0 = its first frame), so an agent can edit a
-                 * scene: any clip-id RPC (patch/move/split/remove/replace) on an
-                 * inner clip runs inside that sequence automatically. `tracks`
-                 * above are always the MASTER's; `activeSequenceId` says which
-                 * tab the person has open.
+                 * Names and durations only — the contents are a whole timeline
+                 * each, and putting them here would put the film in the payload
+                 * twice.
                  */
                 ...(() => {
                   const compounds = (proj as any).compoundClips ?? [];
                   if (!Array.isArray(compounds) || compounds.length === 0) return {};
-                  const r3 = (n: unknown) => typeof n === "number" ? Math.round(n * 1000) / 1000 : undefined;
                   return {
-                    activeSequenceId: personAt,
                     sequences: compounds.map((c: any) => ({
                       id: c.id,
                       name: c.name,
                       durationSec: c.content?.duration ?? 0,
                       clipCount: (c.content?.clips ?? []).length,
                       trackCount: (c.content?.tracks ?? []).length,
-                      instances: (proj.timeline?.tracks ?? []).flatMap((tr: any) =>
-                        tr.clips.filter((x: any) => compoundIdOfClip(x) === c.id).map((x: any) => ({
-                          clipId: x.id, trackId: tr.id, startTime: r3(x.startTime), duration: r3(x.duration),
-                        }))),
-                      tracks: (c.content?.tracks ?? []).map((tr: any) => ({
-                        id: tr.id,
-                        name: tr.name,
-                        kind: tr.type,
-                        clips: (tr.clips ?? []).map((x: any) => ({
-                          id: x.id,
-                          mediaId: x.mediaId,
-                          startTime: r3(x.startTime),
-                          duration: r3(x.duration),
-                          endTime: r3((x.startTime ?? 0) + (x.duration ?? 0)),
-                          inPoint: r3(x.inPoint),
-                          outPoint: r3(x.outPoint),
-                          ...(x.volume !== undefined && x.volume !== 1 ? { volume: x.volume } : {}),
-                          ...(x.muted ? { muted: true } : {}),
-                          ...(x.shotId ? { shotId: x.shotId } : {}),
-                          ...(compoundIdOfClip(x) ? { sequenceId: compoundIdOfClip(x) } : {}),
-                        })),
-                      })),
                     })),
                   };
                 })(),
@@ -1230,34 +1130,6 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
           // into the project store's existing action executor or do a
           // direct property update + project re-set so undo/redo and the
           // canvas renderer pick up the change in the same tick.
-          case "voidspace:insert-project-sequence": {
-            // Another of the person's video projects, in as ONE nested
-            // sequence (a copy). sceneListId from recall_past_projects.
-            const { sceneListId, trackId, startTime, name } = msg as any;
-            if (!sceneListId || typeof sceneListId !== "string") {
-              reply({ type: "voidspace:error", requestId: msg.requestId, error: "sceneListId required" });
-              break;
-            }
-            const { insertProjectSequence } = await import("./services/project-sequence");
-            const r = await insertProjectSequence(sceneListId, {
-              ...(typeof trackId === "string" ? { trackId } : {}),
-              startTime: typeof startTime === "number" ? startTime : "end",
-              ...(typeof name === "string" && name.trim() ? { name } : {}),
-            });
-            if (!r.ok) {
-              reply({ type: "voidspace:error", requestId: msg.requestId, error: r.error });
-              break;
-            }
-            const inst = useProjectStore.getState().project.timeline.tracks
-              .flatMap((tr) => tr.clips.map((c) => ({ c, tr })))
-              .find(({ c }) => c.id === `inst-${r.sequenceId}`);
-            reply({
-              type: "voidspace:ack", requestId: msg.requestId, op: "insert-project-sequence", ok: true,
-              sequenceId: r.sequenceId, name: r.name, durationSec: r.durationSec,
-              clipId: inst?.c.id, trackId: inst?.tr.id, startTime: inst?.c.startTime,
-            });
-            break;
-          }
           case "voidspace:list-media": {
             const proj = useProjectStore.getState().project;
             const items = (proj.mediaLibrary?.items ?? []).map((m: any) => ({
@@ -3425,8 +3297,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             // We mirror the toolbar's `createMemoryWritable` shim so
             // the engine writes into a growable buffer and we hand
             // back the assembled Blob.
-            // The master film, with any open sequence tab folded back in.
-            let proj = useProjectStore.getState().getExportProject();
+            let proj = useProjectStore.getState().project;
             if (!proj) {
               reply({ type: "voidspace:error", requestId: msg.requestId, error: "no project loaded" });
               break;
@@ -3479,7 +3350,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                     postPhase("Finishing loading the timeline…");
                   }
                 }
-                proj = useProjectStore.getState().getExportProject() || proj;
+                proj = useProjectStore.getState().project || proj;
                 console.warn(`[voidspace:export] timeline settled at ${sigOf(proj)}`);
               }
 
@@ -3903,9 +3774,6 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             // version skew between the two surfaces.
             break;
         }
-        };
-        if (target === undefined) await run();
-        else await inSequence(target, run);
       } catch (err) {
         reply({ type: "voidspace:error", requestId: msg?.requestId, error: String((err as any)?.message ?? err) });
       }

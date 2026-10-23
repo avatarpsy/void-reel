@@ -123,61 +123,12 @@ export interface VoiceClip {
  * map analysis time back onto the timeline, and a second copy of the role/name
  * rules would drift from this one the first time either changed.
  */
-/**
- * The outer tracks PLUS every nested sequence's inner tracks, placed where
- * each instance plays them (offset, clipped to the instance's in/out).
- *
- * Board films nest each screenplay sequence, so the narration lives INSIDE the
- * sequences while the music stays on the master. Reading the outer tracks only
- * found no voice at all, and the music never ducked. The inner tracks keep
- * their own names and roles, so the voice rules below apply unchanged.
- */
-function tracksWithNested(
-  project: { timeline?: { tracks?: Array<Record<string, unknown>> }; compoundClips?: Array<any> },
-): Array<Record<string, unknown>> {
-  const outer = project.timeline?.tracks ?? [];
-  const compounds = new Map((project.compoundClips ?? []).map((c: any) => [c.id, c] as const));
-  if (!compounds.size) return outer;
-  const extra: Array<Record<string, unknown>> = [];
-  const visit = (inst: any, depth: number, seen: Set<string>) => {
-    const cid = inst?.metadata?.compoundClipId
-      ?? (typeof inst?.mediaId === "string" && inst.mediaId.startsWith("compound:") ? inst.mediaId.slice(9) : null);
-    const comp = cid ? compounds.get(cid) : null;
-    if (!comp || depth > 8 || seen.has(cid)) return;
-    const next = new Set(seen).add(cid);
-    const winStart = Number(inst.inPoint) || 0;
-    const winEnd = winStart + Number(inst.duration);
-    for (const t of comp.content?.tracks ?? []) {
-      const clips: any[] = [];
-      for (const c of t.clips ?? []) {
-        const s = Number(c.startTime), e = s + Number(c.duration);
-        if (e <= winStart || s >= winEnd) continue;
-        const head = Math.max(0, winStart - s), tail = Math.max(0, e - winEnd);
-        const placed = {
-          ...c,
-          id: `${inst.id}::${c.id}`,
-          startTime: Number(inst.startTime) + (s + head - winStart),
-          duration: Number(c.duration) - head - tail,
-          inPoint: (Number(c.inPoint) || 0) + head,
-          outPoint: (Number(c.inPoint) || 0) + head + (Number(c.duration) - head - tail),
-          muted: c.muted || inst.muted,
-        };
-        clips.push(placed);
-        visit(placed, depth + 1, next);
-      }
-      extra.push({ ...t, id: `${inst.id}::${t.id}`, clips });
-    }
-  };
-  for (const t of outer as any[]) for (const c of t.clips ?? []) visit(c, 0, new Set());
-  return [...outer, ...extra];
-}
-
 export function voiceClipsFrom(
   project: { timeline?: { tracks?: Array<Record<string, unknown>> } },
   opts: { excludeTrackId?: string; onlyTrackId?: string },
 ): VoiceClip[] {
   const out: VoiceClip[] = [];
-  for (const tr of tracksWithNested(project as never)) {
+  for (const tr of project.timeline?.tracks ?? []) {
     const t = tr as any;
     if (opts.excludeTrackId && t.id === opts.excludeTrackId) continue;
     if (t.muted === true) continue;

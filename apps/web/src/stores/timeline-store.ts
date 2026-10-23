@@ -7,33 +7,6 @@ export const ZOOM_PRESETS = {
   MAX: 500,
 } as const;
 
-/** Width of the track-header column left of the lanes (Timeline's `w-32`). */
-export const TRACK_HEADER_PX = 128;
-/** Breathing room kept to the right of the content when zoomed to fit. */
-const FIT_MARGIN_PX = 32;
-/** Never below this, however long the film: a hard floor against divide-by-zero. */
-const ABSOLUTE_MIN_ZOOM = 0.01;
-
-/**
- * The zoom at which `duration` seconds exactly fill the visible lanes.
- * Pure, so the fit rule is testable and shared by the slider, ctrl+wheel,
- * "\" and the fit button.
- */
-export function fitZoomFor(duration: number, viewportWidth: number): number {
-  const lanes = Math.max(100, viewportWidth - TRACK_HEADER_PX - FIT_MARGIN_PX);
-  return lanes / Math.max(0.5, duration);
-}
-
-/**
- * HOW FAR OUT YOU CAN ZOOM is derived from what is on the timeline, not fixed:
- * the furthest zoom-out always shows the WHOLE timeline (a 25-minute film, or
- * a 3-hour one), with a small margin. The fixed 10 px/s floor stopped a long
- * film at ~1.5 minutes per screen.
- */
-export function minZoomFor(contentDuration: number, viewportWidth: number): number {
-  return Math.max(ABSOLUTE_MIN_ZOOM, Math.min(ZOOM_PRESETS.MIN, fitZoomFor(contentDuration * 1.02, viewportWidth)));
-}
-
 export type PlaybackState = "stopped" | "playing" | "paused";
 
 export type PreviewQuality = "full" | "half" | "third" | "quarter" | "eighth" | "sixteenth" | "auto";
@@ -74,13 +47,7 @@ export interface TimelineState {
   zoomIn: () => void;
   zoomOut: () => void;
   setZoom: (pixelsPerSecond: number) => void;
-  /** Fit the given duration, or the current timeline's content when omitted. */
-  zoomToFit: (duration?: number) => void;
-  /** Seconds of content on the timeline being shown (master, or the open sequence). */
-  contentDuration: number;
-  setContentDuration: (seconds: number) => void;
-  /** Current furthest zoom-out (px/s), see minZoomFor. */
-  getMinZoom: () => number;
+  zoomToFit: (duration: number) => void;
   resetZoom: () => void;
   setScrollX: (scrollX: number) => void;
   setScrollY: (scrollY: number) => void;
@@ -113,7 +80,6 @@ export const useTimelineStore = create<TimelineState>()(
     playbackRate: 1.0,
 
     pixelsPerSecond: ZOOM_PRESETS.DEFAULT,
-    contentDuration: 0,
     scrollX: 0,
     scrollY: 0,
 
@@ -224,44 +190,33 @@ export const useTimelineStore = create<TimelineState>()(
     zoomOut: () => {
       const { pixelsPerSecond } = get();
       // Scale zoom down by 1.5x but never go below min to prevent blur at extreme zoom out
-      const newZoom = Math.max(pixelsPerSecond / 1.5, get().getMinZoom());
+      const newZoom = Math.max(pixelsPerSecond / 1.5, ZOOM_PRESETS.MIN);
       set({ pixelsPerSecond: newZoom });
     },
 
     setZoom: (pixelsPerSecond: number) => {
       // Clamp zoom to valid range to ensure consistent rendering and prevent sub-pixel issues
       const clampedZoom = Math.max(
-        get().getMinZoom(),
+        ZOOM_PRESETS.MIN,
         Math.min(ZOOM_PRESETS.MAX, pixelsPerSecond),
       );
       set({ pixelsPerSecond: clampedZoom });
     },
 
-    zoomToFit: (durationIn?: number) => {
-      const { viewportWidth, contentDuration } = get();
-      const duration = durationIn ?? contentDuration;
+    zoomToFit: (duration: number) => {
+      const { viewportWidth } = get();
       if (duration > 0) {
-        // The lanes exactly hold the duration (headers and a margin excluded).
-        // No fixed floor: a long film must still fit.
+        // Calculate zoom that fits entire timeline in viewport, leaving 100px margin for UI
+        // Formula: pixels_per_second = available_width / duration_seconds
         const newZoom = Math.max(
-          ABSOLUTE_MIN_ZOOM,
-          Math.min(ZOOM_PRESETS.MAX, fitZoomFor(duration, viewportWidth)),
+          ZOOM_PRESETS.MIN,
+          Math.min(ZOOM_PRESETS.MAX, (viewportWidth - 100) / duration),
         );
         set({
           pixelsPerSecond: newZoom,
           scrollX: 0, // Reset scroll to show beginning of timeline
         });
       }
-    },
-
-    setContentDuration: (seconds: number) => {
-      if (Math.abs(seconds - get().contentDuration) < 1e-6) return;
-      set({ contentDuration: Math.max(0, seconds) });
-    },
-
-    getMinZoom: () => {
-      const { contentDuration, viewportWidth } = get();
-      return minZoomFor(contentDuration, viewportWidth);
     },
 
     resetZoom: () => {

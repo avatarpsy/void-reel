@@ -381,21 +381,6 @@ export class ActionExecutor {
       return;
     }
 
-    /**
-     * A whole-structure swap: the master's tracks and the sequence list, as
-     * one undoable step. "Nest…" is the user — wrapping clips in a sequence
-     * moves them off their tracks into a compound, which no clip-level action
-     * can express. Pushed by the store with before/after as action/inverse.
-     */
-    if ((type as string) === "sequence/state") {
-      const params = (action as unknown as { params: { tracks: unknown; compoundClips: unknown } }).params;
-      const p = project as unknown as Record<string, unknown>;
-      p.timeline = { ...(project.timeline as object), tracks: JSON.parse(JSON.stringify(params.tracks)) };
-      p.compoundClips = JSON.parse(JSON.stringify(params.compoundClips ?? []));
-      this.recalculateTimelineDuration(project);
-      return;
-    }
-
     if (type.startsWith("project/")) {
       this.applyProjectAction(action as ProjectAction, project);
     } else if (type.startsWith("media/")) {

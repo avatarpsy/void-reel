@@ -1,8 +1,7 @@
 import React, { useRef, useState, useEffect, useLayoutEffect, useMemo } from "react";
 import { flushSync } from "react-dom";
-import { Image, Layers } from "lucide-react";
+import { Image } from "lucide-react";
 import type { Clip, Track } from "@openreel/core";
-import { compoundIdOfClip } from "@openreel/core";
 import { useProjectStore } from "../../../stores/project-store";
 import { useUIStore } from "../../../stores/ui-store";
 import { useTimelineStore } from "../../../stores/timeline-store";
@@ -12,7 +11,6 @@ import { calculateSnap, getClipStyle } from "./utils";
 import { WaveformCanvas } from "./WaveformCanvas";
 import { VolumeAutomationOverlay } from "./VolumeAutomationOverlay";
 import { ClipContextMenu } from "./ClipContextMenu";
-import { NestFilmstrip } from "./NestFilmstrip";
 import { ContextMenu, ContextMenuTrigger } from "@openreel/ui";
 import { useEditMonitorStore, formatFrameDelta } from "../../../stores/edit-monitor-store";
 import {
@@ -156,12 +154,6 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
   const isAudio = track.type === "audio";
   const isImage = track.type === "image";
   const clipStyle = getClipStyle(track.type);
-  // A nested sequence looks like any clip: its colour, its name, and the
-  // pictures inside it. Double-click opens it as a timeline tab.
-  const nestId = compoundIdOfClip(clip);
-  const nest = useProjectStore((s) =>
-    nestId ? s.project.compoundClips?.find((c) => c.id === nestId) : undefined);
-  const openSequence = useProjectStore((s) => s.openSequence);
 
   const handleClick = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
@@ -588,7 +580,7 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
   // inside render, which the ErrorBoundary turned into "timeline failed to
   // load" for the WHOLE project — one bad clip taking down every good one.
   // Degrade to a placeholder label instead.
-  const clipName = nest?.name || mediaItem?.name || clip.mediaId?.slice(0, 8) || "untitled clip";
+  const clipName = mediaItem?.name || clip.mediaId?.slice(0, 8) || "untitled clip";
 
   const isInteracting = isDragging || isTrimming || isSlipping || fadeDrag !== null;
 
@@ -694,8 +686,6 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
           onMouseEnter={(e) => { setHovered(true); setAltHeld(e.altKey); }}
           onMouseLeave={() => { setHovered(false); setAltHeld(false); }}
           onClick={handleClick}
-          onDoubleClick={nest ? (e) => { e.stopPropagation(); openSequence(nest.id); } : undefined}
-          data-nest-id={nest?.id}
           onMouseDown={handleMouseDown}
           className={`clip-component group absolute top-1 bottom-1 rounded-lg overflow-hidden shadow-sm ${
             isDragging
@@ -744,19 +734,8 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
           one poster with bg-cover rescaled it as the clip width changed and
           read as a confusing ZOOM on trim. The lazy generator fills the real
           strip in a moment. */}
-      {isVideo && !hasFilmstrip && !nest && (
+      {isVideo && !hasFilmstrip && (
         <div className="absolute inset-0 bg-gradient-to-r from-primary/15 to-primary/5 pointer-events-none" />
-      )}
-
-      {/* A nest is drawn like any video clip: the filmstrip of what is
-          inside it, plus a thin accent line in the sequence colour. */}
-      {nest && <NestFilmstrip nest={nest} instance={clip} pixelsPerSecond={pixelsPerSecond} />}
-      {nest && (
-        <div
-          data-nest-accent
-          className="absolute inset-x-0 top-0 h-[2px] pointer-events-none z-10"
-          style={{ backgroundColor: nest.color }}
-        />
       )}
 
       {isImage && (
@@ -773,18 +752,15 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
         </div>
       )}
 
-      {/* A clip a few pixels wide (a long film zoomed to fit) shows no label:
-          a clipped sliver of text reads as noise. The tooltip still names it. */}
-      {width >= 28 && <div className="w-full h-full flex flex-col justify-end px-2 pb-1 relative z-10 pointer-events-none">
+      <div className="w-full h-full flex flex-col justify-end px-2 pb-1 relative z-10 pointer-events-none">
         <span
           className={`text-[10px] font-medium truncate drop-shadow-md ${
             isSelected ? clipStyle.selectedText : clipStyle.text
           }`}
         >
-          {nest && <Layers size={10} className="inline-block mr-1 -mt-px opacity-90" aria-label="Nested sequence" />}
           {clipName}
         </span>
-      </div>}
+      </div>
 
       {(isAudio || isVideo) && (
         <>

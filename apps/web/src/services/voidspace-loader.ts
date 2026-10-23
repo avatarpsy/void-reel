@@ -35,7 +35,7 @@ import type {
 // Screenplay sequences → nested sequences on the timeline. See NEST_SEQUENCES
 // below; the mapping is built and tested, and gated until the editor can open
 // one.
-import { buildSequenceCompounds, reconcileFreshSequences } from "@openreel/core";
+import { buildSequenceCompounds } from "@openreel/core";
 import { sceneCaptionOwnerId } from "@openreel/core";
 
 // ────────────────────────────────────────────
@@ -129,10 +129,7 @@ export function sceneIdKey(scene: { _docId: string; source_shot_id?: string }): 
  * moves work they have already placed. Appending is predictable, never
  * destructive, and one drag away from wherever they actually want it.
  */
-export function mergeSavedArrangement(rebuiltIn: Project, savedIn: Project): Project {
-  // A save made before sequences existed holds those shots FLAT; the rebuild
-  // must not add a sequence on top of them. See reconcileFreshSequences.
-  const rebuilt = reconcileFreshSequences(rebuiltIn, savedIn);
+export function mergeSavedArrangement(rebuilt: Project, savedIn: Project): Project {
   // Before anything else, and deliberately ahead of the "nothing new" early
   // return below — a project that opens with no new material is the ONE case
   // that most needs this, because re-sending the board is exactly what does not
@@ -3648,26 +3645,30 @@ export async function loadSceneListAsProject(
   /**
    * ── SCREENPLAY SEQUENCES → NESTED SEQUENCES ────────────────────────────────
    *
-   * ON since sequences open as timeline tabs (double-click, or right-click →
-   * Open in Timeline; see `sequence-view.ts` and `SequenceTabs`). Each
-   * screenplay sequence becomes one nested sequence on the master, holding its
-   * shots, narration and takes; music and captions stay on the master.
+   * OFF BY DEFAULT, AND THAT IS THE POINT OF THE FLAG.
    *
-   * A project SAVED flat keeps its flat cut: `reconcileFreshSequences` unwraps
-   * a rebuilt sequence whose shots the save already holds, so nesting only
-   * ever applies to a fresh compile and never rearranges someone's edit.
+   * The container works: it renders, it exports, it carries its own audio, and
+   * it nests. What does not exist yet is the way IN — double-click to open a
+   * sequence, edit inside, come back out. Until that lands, turning this on
+   * would take a film that was five editable shots and hand the user two blocks
+   * they cannot open. That is strictly worse than flat, so it ships dark.
+   *
+   * Everything behind the flag is built and tested, so enabling it is this one
+   * line once the timeline UI can open a sequence — which comes with the
+   * upstream merge, since their `ClipComponent` and `NestedSequenceSection`
+   * need their design system.
    *
    * Ids are derived from the span's own position, not minted, because the
    * loader rebuilds on every Firestore tick and the editor merges additively
    * BY ID — a fresh id per rebuild would add a second copy of every sequence,
    * forever.
    */
-  const NEST_SEQUENCES = true;
+  const NEST_SEQUENCES = false;
   let compoundClips: CompoundClip[] = [];
   if (NEST_SEQUENCES && sequenceSpans.length) {
     /**
      * No `overlays` here, and that is currently correct rather than an
-     * oversight (re-checked when the flag was flipped, 23 Oct 2026): every text clip this loader builds sits on `track-captions`
+     * oversight: every text clip this loader builds sits on `track-captions`
      * (see `captionTextClips`), which the default `includeTrackId` keeps OUT
      * of a sequence because a caption spans them.
      *
@@ -3710,7 +3711,7 @@ export async function loadSceneListAsProject(
     // Keep the tombstones on the rebuilt project so they persist through the
     // next autosave (otherwise one rebuild would erase the deletion record).
     ...(deletedTracks.length > 0 ? { deletedTracks } : {}),
-    // Absent when the film has no multi-shot screenplay sequence.
+    // Empty unless NEST_SEQUENCES is on — see above.
     ...(compoundClips.length ? { compoundClips } : {}),
   };
 

@@ -6,12 +6,6 @@ export interface HistoryEntry {
   readonly timestamp: number;
   readonly description: string;
   readonly groupId?: string;
-  /**
-   * Which sequence was open when this was done (absent = the master).
-   * Undo/redo open that sequence first, so an inner edit is never replayed
-   * against the master's tracks. See `sequence-view.ts`.
-   */
-  readonly context?: string;
 }
 
 export interface ActionGroup {
@@ -41,7 +35,6 @@ const ACTION_DESCRIPTIONS: Record<
   "clip/duplicate": () => "Duplicate clip",
   "clip/replaceMedia": () => "Replace clip media",
   "clip/applyState": (params) => String(params.label || "Apply effect"),
-  "sequence/state": (params) => String(params.label || "Nest"),
   "track/add": (params) => `Add ${params.trackType} track`,
   "track/remove": () => "Remove track",
   "effect/add": (params) => `Add ${params.effectType} effect`,
@@ -91,12 +84,6 @@ export class ActionHistory {
   private listeners: Set<() => void> = new Set();
   private lastActionTime: number = 0;
   private autoGroupWindow: number = 100;
-  /** Names the open sequence for each new entry; set by the editor's store. */
-  private contextProvider: (() => string | undefined) | null = null;
-
-  setContextProvider(fn: (() => string | undefined) | null): void {
-    this.contextProvider = fn;
-  }
 
   constructor(maxHistorySize: number = 1000) {
     this.maxHistorySize = maxHistorySize;
@@ -136,7 +123,6 @@ export class ActionHistory {
       timestamp: now,
       description: getActionDescription(action),
       groupId: groupId || undefined,
-      ...(this.contextProvider?.() ? { context: this.contextProvider!() } : {}),
     };
 
     this.undoStack.push(entry);
@@ -341,7 +327,6 @@ export class ActionHistory {
           timestamp: e.timestamp,
           description: e.description,
           groupId: e.groupId,
-          ...(e.context ? { context: e.context } : {}),
         };
       } catch {
         // Non-serialisable entry — skip the action body, keep
@@ -354,7 +339,6 @@ export class ActionHistory {
           timestamp: e.timestamp,
           description: e.description,
           groupId: e.groupId,
-          ...(e.context ? { context: e.context } : {}),
         };
       }
     };

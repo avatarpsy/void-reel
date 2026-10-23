@@ -360,17 +360,6 @@ const DEFAULT_SHORTCUTS: ShortcutDefinition[] = [
     enabled: true,
   },
   {
-    // Premiere's key for the same thing.
-    id: "timeline.fitTimelineBackslash",
-    name: "Zoom to Fit",
-    description: "Fit the whole timeline (or open sequence) in view",
-    category: "timeline",
-    defaultKey: "\\",
-    currentKey: "\\",
-    action: "timeline.fitTimeline",
-    enabled: true,
-  },
-  {
     id: "view.showShortcuts",
     name: "Show Shortcuts",
     description: "Show keyboard shortcuts",

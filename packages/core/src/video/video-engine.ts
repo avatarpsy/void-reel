@@ -72,27 +72,6 @@ export interface FrameRenderOptions {
  * const frame = await engine.renderFrame(project, 1.5);
  * ```
  */
-/**
- * A project marked with this carries its OWN overlays (textClips, shapeClips,
- * svgClips, stickerClips) and the renderer must use them instead of the live
- * title/graphics engines. Set on a nested sequence's inner project and on the
- * master folded back while a sequence tab is open (getCanonicalProject).
- */
-export const OWNS_OVERLAYS = "__ownsOverlays" as const;
-
-function ownOverlays(project: Project): {
-  textClips?: TextClip[]; shapeClips?: ShapeClip[]; svgClips?: import("../graphics/types").SVGClip[]; stickerClips?: import("../graphics/types").StickerClip[];
-} | null {
-  const p = project as unknown as Record<string, unknown>;
-  if (!p[OWNS_OVERLAYS]) return null;
-  return {
-    textClips: (p.textClips as TextClip[]) ?? [],
-    shapeClips: (p.shapeClips as ShapeClip[]) ?? [],
-    svgClips: (p.svgClips as any[]) ?? [],
-    stickerClips: (p.stickerClips as any[]) ?? [],
-  };
-}
-
 export class VideoEngine {
   private mediabunny: typeof import("mediabunny") | null = null;
   private initialized = false;
@@ -142,30 +121,6 @@ export class VideoEngine {
    */
   private compoundEngines = new Map<string, VideoEngine>();
   private renderingCompounds = new Set<string>();
-
-  /**
-   * LONG FILMS: a nested engine holds a decode pipeline, video elements and a
-   * frame cache. One per compound for the life of the editor meant a 10-scene
-   * film held 10 of each after one play-through. Only the sequences around the
-   * playhead are needed — the current one, the next, and one to scrub back to —
-   * so the least recently used engines beyond that are disposed. Re-entering a
-   * disposed sequence rebuilds its engine on demand.
-   */
-  static readonly MAX_NESTED_ENGINES = 3;
-
-  private evictCompoundEngines(): void {
-    for (const [id, engine] of this.compoundEngines) {
-      if (this.compoundEngines.size <= VideoEngine.MAX_NESTED_ENGINES) break;
-      if (this.renderingCompounds.has(id)) continue;
-      this.compoundEngines.delete(id);
-      try { engine.dispose(); } catch { /* one bad engine never strands the rest */ }
-    }
-  }
-
-  /** How many nested-sequence engines are alive (for tests and diagnostics). */
-  getNestedEngineCount(): number {
-    return this.compoundEngines.size;
-  }
 
   constructor(config: Partial<FrameCacheConfig> = {}) {
     this.cacheConfig = { ...DEFAULT_CACHE_CONFIG, ...config };
@@ -223,21 +178,16 @@ export class VideoEngine {
     if (!compound || this.renderingCompounds.has(compoundId)) return null;
 
     let engine = this.compoundEngines.get(compoundId);
-    if (engine) {
-      // Most recently used goes last (Map keeps insertion order).
-      this.compoundEngines.delete(compoundId);
-      this.compoundEngines.set(compoundId, engine);
-    } else {
+    if (!engine) {
       // Upstream also copies an `exportMode` flag here; this fork has no such
       // field (it uses `resetExportState()` instead), so there is nothing to
       // carry. Left as a note so the eventual merge does not silently drop it.
       engine = new VideoEngine(this.cacheConfig);
       await engine.initialize();
       this.compoundEngines.set(compoundId, engine);
-      this.evictCompoundEngines();
     }
 
-    const nestedProject = {
+    const nestedProject: Project = {
       ...project,
       timeline: {
         ...project.timeline,
@@ -261,7 +211,6 @@ export class VideoEngine {
        * behaviour and therefore the behaviour of every compound built before
        * this field existed.
        */
-      [OWNS_OVERLAYS]: true,
       textClips: compound.content.textClips ?? [],
       shapeClips: compound.content.shapeClips ?? [],
       svgClips: compound.content.svgClips ?? [],
@@ -269,7 +218,7 @@ export class VideoEngine {
       compoundClips: project.compoundClips?.filter(
         (item) => item.id !== compoundId,
       ),
-    } as Project;
+    };
 
     this.renderingCompounds.add(compoundId);
     try {
@@ -604,15 +553,10 @@ export class VideoEngine {
     const scaleX = width / settings.width;
     const scaleY = height / settings.height;
 
-    // Overlays come from the live engines — EXCEPT for a project that carries
-    // its own (a nested sequence's inside, or the master folded back while a
-    // sequence tab is open). Reading the engines there drew the wrong film's
-    // captions: the master's inside a nest, or the nest's on the master.
-    const own = ownOverlays(project);
-    const activeTextClips = this.getActiveTextClips(timeline, time, own?.textClips);
-    const activeShapeClips = this.getActiveShapeClips(timeline, time, own?.shapeClips);
-    const activeSVGClips = this.getActiveSVGClips(timeline, time, own?.svgClips);
-    const activeStickerClips = this.getActiveStickerClips(timeline, time, own?.stickerClips);
+    const activeTextClips = this.getActiveTextClips(timeline, time);
+    const activeShapeClips = this.getActiveShapeClips(timeline, time);
+    const activeSVGClips = this.getActiveSVGClips(timeline, time);
+    const activeStickerClips = this.getActiveStickerClips(timeline, time);
 
     // Render order is determined by descending originalIndex (so a
     // track at array position 0 paints LAST = on top). On top of that
@@ -851,7 +795,7 @@ export class VideoEngine {
           (tc) => tc.trackId === track.id,
         );
         for (const textClip of trackTextClips) {
-          this.renderTextClipToCanvasCtx(ctx, textClip, time, width, height, settings.width, settings.height);
+          this.renderTextClipToCanvasCtx(ctx, textClip, time, width, height);
         }
       }
     }
@@ -952,8 +896,8 @@ export class VideoEngine {
     ctx.restore();
   }
 
-  private getActiveTextClips(timeline: Timeline, time: number, own?: TextClip[]): TextClip[] {
-    const allTextClips = own ?? titleEngine.getAllTextClips();
+  private getActiveTextClips(timeline: Timeline, time: number): TextClip[] {
+    const allTextClips = titleEngine.getAllTextClips();
     const textTracks = timeline.tracks.filter(
       (t) => t.type === "text" && !t.hidden,
     );
@@ -966,8 +910,8 @@ export class VideoEngine {
     });
   }
 
-  private getActiveShapeClips(timeline: Timeline, time: number, own?: ShapeClip[]): ShapeClip[] {
-    const allShapeClips = own ?? graphicsEngine.getAllShapeClips();
+  private getActiveShapeClips(timeline: Timeline, time: number): ShapeClip[] {
+    const allShapeClips = graphicsEngine.getAllShapeClips();
     const graphicsTracks = timeline.tracks.filter(
       (t) => t.type === "graphics" && !t.hidden,
     );
@@ -983,9 +927,8 @@ export class VideoEngine {
   private getActiveSVGClips(
     timeline: Timeline,
     time: number,
-    own?: import("../graphics/types").SVGClip[],
   ): import("../graphics/types").SVGClip[] {
-    const allSVGClips = own ?? graphicsEngine.getAllSVGClips();
+    const allSVGClips = graphicsEngine.getAllSVGClips();
     const graphicsTracks = timeline.tracks.filter(
       (t) => t.type === "graphics" && !t.hidden,
     );
@@ -1001,9 +944,8 @@ export class VideoEngine {
   private getActiveStickerClips(
     timeline: Timeline,
     time: number,
-    own?: import("../graphics/types").StickerClip[],
   ): import("../graphics/types").StickerClip[] {
-    const allStickerClips = own ?? graphicsEngine.getAllStickerClips();
+    const allStickerClips = graphicsEngine.getAllStickerClips();
     const graphicsTracks = timeline.tracks.filter(
       (t) => t.type === "graphics" && !t.hidden,
     );
@@ -1022,29 +964,16 @@ export class VideoEngine {
     time: number,
     width: number,
     height: number,
-    projectWidth: number = width,
-    projectHeight: number = height,
   ): void {
     const clipLocalTime = time - textClip.startTime;
-    /**
-     * Font sizes are in PROJECT pixels. Laid out at the output size, a caption
-     * in a 320px-wide export came out six times too large relative to the
-     * picture, while the same caption inside a nested sequence (rendered at
-     * project size, then scaled) was right. Lay out at project size, then
-     * scale — exactly as the picture is.
-     */
     const result = titleEngine.renderText(
       textClip,
-      projectWidth,
-      projectHeight,
+      width,
+      height,
       clipLocalTime,
     );
 
-    if (projectWidth === width && projectHeight === height) {
-      ctx.drawImage(result.canvas, 0, 0);
-    } else {
-      ctx.drawImage(result.canvas, 0, 0, width, height);
-    }
+    ctx.drawImage(result.canvas, 0, 0);
   }
 
   private async renderShapeClipToCanvasCtx(

@@ -38,17 +38,4 @@ export {
 // screenplay sequences → compound clips (board → editor), and the audio
 // flattener that stops a nested sequence playing silent.
 export { buildSequenceCompounds, type SequenceSpan } from "./sequence-compounds";
-export { flattenCompoundAudio, expandCompoundPictures, expandCompoundOverlays, isPlainInstance } from "./flatten-compounds";
-export {
-  openSequenceView,
-  foldSequenceView,
-  locateClip,
-  nestClips,
-  sequenceFromProject,
-  compoundInstanceClip,
-  reconcileFreshSequences,
-  sequenceContentDuration,
-  type SequenceFrame,
-  type SequenceOverlays,
-  type OpenedSequence,
-} from "./sequence-view";
+export { flattenCompoundAudio } from "./flatten-compounds";
