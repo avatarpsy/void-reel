@@ -262,7 +262,7 @@ export const Toolbar: React.FC = () => {
       const engine = getExportEngine();
       await engine.initialize();
       // Export is always the MASTER: an open sequence tab is folded back in.
-      const project = useProjectStore.getState().getCanonicalProject();
+      const project = useProjectStore.getState().getExportProject();
 
       // Preflight: rehydrate any media items whose blob never finished
       // loading (or got dropped). Without this, the audio engine logs

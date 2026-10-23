@@ -1,9 +1,14 @@
 import React, { useEffect, useMemo } from "react";
 import type { Clip, CompoundClip, MediaItem } from "@openreel/core";
 import { useProjectStore } from "../../../stores/project-store";
+import { useTimelineStore } from "../../../stores/timeline-store";
 import { ensureMediaFilmstrip } from "../../../services/filmstrip-service";
 
 const TILE_W = 64;
+/** Scroll is bucketed so a nest re-renders every 512px of scroll, not every px. */
+const BUCKET = 512;
+/** Tiles kept beyond each edge of the viewport, so a scroll never shows a gap. */
+const MARGIN = 1024;
 
 /**
  * The picture inside a nested sequence, drawn the way a video clip draws its
@@ -56,27 +61,44 @@ export const NestFilmstrip: React.FC<{
   const offset = instance.inPoint || 0;
   const windowEnd = offset + instance.duration;
 
+  // VIRTUALISED: only what is on screen (plus a margin) is drawn. A 25-minute
+  // film at normal zoom is ~75,000px of filmstrip; drawing all of it cost
+  // thousands of DOM tiles per nest. The window is in this clip's own px.
+  const scrollBucket = useTimelineStore((s) => Math.floor(s.scrollX / BUCKET));
+  const viewportWidth = useTimelineStore((s) => s.viewportWidth) || 2000;
+  const clipLeftPx = instance.startTime * pps;
+  const view = {
+    from: scrollBucket * BUCKET - MARGIN - clipLeftPx,
+    to: scrollBucket * BUCKET + BUCKET + viewportWidth + MARGIN - clipLeftPx,
+  };
+
   return (
     <div className="absolute inset-0 overflow-hidden pointer-events-none" data-nest-filmstrip>
       {layers.flatMap((t) =>
         t.clips
           .filter((c) => c.startTime < windowEnd && c.startTime + c.duration > offset)
+          .filter((c) => {
+            const l = (c.startTime - offset) * pps;
+            return l < view.to && l + c.duration * pps > view.from;
+          })
           .map((c) => (
-            <Segment key={`${t.id}:${c.id}`} clip={c} media={byId.get(c.mediaId)} left={(c.startTime - offset) * pps} pps={pps} />
+            <Segment key={`${t.id}:${c.id}`} clip={c} media={byId.get(c.mediaId)} left={(c.startTime - offset) * pps} pps={pps} view={view} />
           )),
       )}
     </div>
   );
 };
 
-const Segment: React.FC<{ clip: Clip; media?: MediaItem; left: number; pps: number }> = ({ clip, media, left, pps }) => {
+const Segment: React.FC<{ clip: Clip; media?: MediaItem; left: number; pps: number; view: { from: number; to: number } }> = ({ clip, media, left, pps, view }) => {
   const width = clip.duration * pps;
+  const count = Math.max(1, Math.ceil(width / TILE_W));
+  const first = Math.max(0, Math.floor((view.from - left) / TILE_W));
+  const last = Math.min(count, Math.ceil((view.to - left) / TILE_W));
   const tiles = useMemo(() => {
     const strip = media?.filmstripThumbnails ?? [];
     const still = media?.thumbnailUrl;
-    const count = Math.max(1, Math.min(Math.ceil(width / TILE_W), 300));
     const out: string[] = [];
-    for (let i = 0; i < count; i++) {
+    for (let i = first; i < last; i++) {
       if (!strip.length) { out.push(still ?? ""); continue; }
       const t = (clip.inPoint || 0) + ((i * TILE_W) / pps) * (clip.speed || 1);
       let best = strip[0]!;
@@ -87,11 +109,12 @@ const Segment: React.FC<{ clip: Clip; media?: MediaItem; left: number; pps: numb
       out.push(best.url);
     }
     return out;
-  }, [media?.filmstripThumbnails, media?.thumbnailUrl, width, pps, clip.inPoint, clip.speed]);
+  }, [media?.filmstripThumbnails, media?.thumbnailUrl, first, last, pps, clip.inPoint, clip.speed]);
 
   if (!tiles.some(Boolean)) return null;
   return (
     <div className="absolute top-0 bottom-0 overflow-hidden flex opacity-70" style={{ left, width }}>
+      <div className="flex-none" style={{ width: first * TILE_W }} />
       {tiles.map((url, i) => (
         <div key={i} className="h-full flex-none bg-cover bg-center" style={{ width: TILE_W, backgroundImage: url ? `url(${url})` : undefined }} />
       ))}

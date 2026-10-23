@@ -172,4 +172,28 @@ describe("sequence tabs: enter, edit, exit", () => {
     await s().undo();
     expect(ids()).toEqual(["inst-seq-A", "v3"]);
   });
+
+  it("captions inside a sequence: loaded into the title engine when opened, edits saved back", async () => {
+    const f = film();
+    const cap = { id: "cap-in", trackId: "track-captions", startTime: 1, duration: 2, text: "Inside", style: { fontFamily: "Inter", fontSize: 40, fontWeight: "bold", fontStyle: "normal", color: "#fff", textAlign: "center", verticalAlign: "middle", lineHeight: 1.2, letterSpacing: 0 }, transform: { position: { x: 0.5, y: 0.8 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 }, keyframes: [] } as any;
+    const outer = { ...cap, id: "cap-out", text: "Outside", startTime: 6 };
+    const comp = f.compoundClips![0]!;
+    s().loadProject({
+      ...f,
+      textClips: [outer],
+      compoundClips: [{ ...comp, content: { ...comp.content, tracks: [...comp.content.tracks, track("track-captions", "text", [])], textClips: [cap] } }],
+    });
+    expect(s().getAllTextClips().map((t) => t.id)).toEqual(["cap-out"]);
+    s().openSequence("seq-A");
+    expect(s().getAllTextClips().map((t) => t.id)).toEqual(["cap-in"]);
+    await s().updateTextClip("cap-in", { text: "Inside, edited" } as any);
+    s().openSequence(null);
+    expect(s().getAllTextClips().map((t) => t.id)).toEqual(["cap-out"]);
+    const inner = s().project.compoundClips![0]!.content.textClips!;
+    expect(inner.map((t: any) => t.text)).toEqual(["Inside, edited"]);
+    // The save keeps both where they belong.
+    const saved = projectSnapshotForSave();
+    expect(saved.textClips!.map((t) => t.id)).toEqual(["cap-out"]);
+    expect(saved.compoundClips![0]!.content.textClips!.map((t: any) => t.id)).toEqual(["cap-in"]);
+  });
 });

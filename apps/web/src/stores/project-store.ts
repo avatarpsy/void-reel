@@ -34,6 +34,7 @@ import {
   openSequenceView,
   foldSequenceView,
   nestClips,
+  OWNS_OVERLAYS,
   sequenceFromProject,
   compoundInstanceClip,
   type SequenceFrame,
@@ -540,6 +541,12 @@ export interface ProjectState {
   ) => Promise<string | null>;
   /** The project as it is saved and exported: any open sequence folded in. */
   getCanonicalProject: () => Project;
+  /**
+   * What an export renders: the canonical project, and — while a sequence tab
+   * is open — marked as carrying its own overlays, because the title/graphics
+   * engines hold the SEQUENCE's captions at that moment, not the master's.
+   */
+  getExportProject: () => Project;
 }
 
 /**
@@ -829,6 +836,11 @@ export const useProjectStore = create<ProjectState>()(
             modifiedAt: Date.now(),
           },
         });
+      },
+
+      getExportProject: () => {
+        const p = get().getCanonicalProject();
+        return get().sequenceFrame ? ({ ...p, [OWNS_OVERLAYS]: true } as Project) : p;
       },
 
       getCanonicalProject: () => {

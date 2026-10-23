@@ -3426,7 +3426,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             // the engine writes into a growable buffer and we hand
             // back the assembled Blob.
             // The master film, with any open sequence tab folded back in.
-            let proj = useProjectStore.getState().getCanonicalProject();
+            let proj = useProjectStore.getState().getExportProject();
             if (!proj) {
               reply({ type: "voidspace:error", requestId: msg.requestId, error: "no project loaded" });
               break;
@@ -3479,7 +3479,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                     postPhase("Finishing loading the timeline…");
                   }
                 }
-                proj = useProjectStore.getState().getCanonicalProject() || proj;
+                proj = useProjectStore.getState().getExportProject() || proj;
                 console.warn(`[voidspace:export] timeline settled at ${sigOf(proj)}`);
               }
 

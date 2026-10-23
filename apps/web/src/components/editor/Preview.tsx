@@ -52,6 +52,10 @@ import {
   // …and the same flattener the export mixer uses, so preview and export
   // agree about what a nested sequence SOUNDS like, not just what it looks like.
   flattenCompoundAudio,
+  // …and their PICTURE as ordinary clips, so playback decodes only the clips
+  // around the playhead, however many sequences the film has.
+  expandCompoundPictures,
+  expandCompoundOverlays,
 } from "@openreel/core";
 import { useEngineStore } from "../../stores/engine-store";
 import { useSettingsStore } from "../../stores/settings-store";
@@ -523,6 +527,23 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   useEffect(() => {
     timelineTracksRef.current = timelineTracks;
   }, [timelineTracks]);
+  /**
+   * The playback loop's view of the picture: nested sequences expanded into
+   * their inner clips (memoised in core, once per edit). Audio, gaps and the
+   * paused render keep using the real tracks.
+   */
+  const pictureTracksRef = useRef(timelineTracks);
+  const nestedOverlaysRef = useRef(expandCompoundOverlays(project));
+  useEffect(() => {
+    pictureTracksRef.current = expandCompoundPictures(project);
+    nestedOverlaysRef.current = expandCompoundOverlays(project);
+  }, [timelineTracks, project.compoundClips]);
+  // The RAM cache's own hash (below) covers the master's tracks and captions,
+  // not what is INSIDE a sequence: an edit made in a sequence tab left the
+  // master playing its pre-edit frames. A new compound list means new frames.
+  useEffect(() => {
+    try { ramCacheRef.current.invalidate(); } catch { /* cache optional */ }
+  }, [project.compoundClips]);
 
   useEffect(() => {
     const audioGraph = audioGraphRef.current;
@@ -583,6 +604,17 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   useEffect(() => {
     allShapeClipsRef.current = allShapeClips;
   }, [allShapeClips]);
+
+  /** Captions/titles and shapes inside nested sequences, on the master clock,
+   *  for the PLAYBACK compositor (the paused render goes through the engine). */
+  const withNestedText = () => {
+    const nested = nestedOverlaysRef.current.textClips;
+    return (nested.length ? [...allTextClipsRef.current, ...nested] : allTextClipsRef.current) as typeof allTextClipsRef.current;
+  };
+  const withNestedShapes = () => {
+    const nested = nestedOverlaysRef.current.shapeClips;
+    return (nested.length ? [...allShapeClipsRef.current, ...nested] : allShapeClipsRef.current) as typeof allShapeClipsRef.current;
+  };
 
   // Keep a ref to isScrubbing for use in playback loop
   const isScrubbingRef = useRef(false);
@@ -1251,7 +1283,9 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   );
 
   const preDecodeAllAudioBuffers = useCallback(async (): Promise<void> => {
-    const tracks = timelineTracksRef.current;
+    // FLATTENED: narration inside a nested sequence must be decoded too, or
+    // the scheduler finds no buffer and the sequence plays silent.
+    const tracks = audibleTracks();
     const audioTracks = tracks.filter((t) => t.type === "audio" && !t.hidden);
     const videoTracks = tracks.filter(
       (t) => (t.type === "video" || t.type === "image") && !t.hidden,
@@ -1306,6 +1340,26 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     await Promise.all(jobs);
   }, [getMediaItem, resolveMediaBlob]);
 
+  /**
+   * What can make a sound, with nested sequences expanded (offset, trimmed,
+   * group volume applied). Memoised per (tracks, compounds) so the scheduler,
+   * which asks every tick, does the work once per edit.
+   */
+  const audibleCacheRef = useRef<{ tracks: unknown; compounds: unknown; result: Track[] } | null>(null);
+  const audibleTracks = useCallback((): Track[] => {
+    const liveTracks = timelineTracksRef.current;
+    const proj = useProjectStore.getState().project;
+    if (!proj?.compoundClips?.length) return liveTracks;
+    const hit = audibleCacheRef.current;
+    if (hit && hit.tracks === liveTracks && hit.compounds === proj.compoundClips) return hit.result;
+    const result = flattenCompoundAudio({
+      ...proj,
+      timeline: { ...proj.timeline, tracks: liveTracks },
+    }).tracks;
+    audibleCacheRef.current = { tracks: liveTracks, compounds: proj.compoundClips, result };
+    return result;
+  }, []);
+
   const getAudioClipsForScheduler = useCallback(
     (time: number): AudioClipSchedule[] => {
       const projectStore = useProjectStore.getState();
@@ -1323,14 +1377,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
        * driven from. Only flattened when the project actually has compounds, so
        * the ordinary timeline does not allocate on a hot path.
        */
-      const liveTracks = timelineTracksRef.current;
-      const proj = projectStore.project;
-      const tracks = proj?.compoundClips?.length
-        ? flattenCompoundAudio({
-            ...proj,
-            timeline: { ...proj.timeline, tracks: liveTracks },
-          }).tracks
-        : liveTracks;
+      const tracks = audibleTracks();
 
       const tracksWithAudio = tracks.filter(
         (t) => (t.type === "audio" || t.type === "video") && !t.hidden && !t.muted,
@@ -1351,7 +1398,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             continue;
           }
 
-          const clipData = projectStore.getClip(clip.id);
+          // A clip from inside a nested sequence (`inst::inner`) is not on the
+          // master: its own flattened copy carries the fades and the volume
+          // line (already re-timed to the instance window). Looking it up by
+          // id dropped them, so a nest's fades and ducking were inaudible.
+          const clipData = projectStore.getClip(clip.id) ?? clip;
           const audioEffects = (clipData?.audioEffects || []).filter(
             (e: Effect) => e.enabled,
           );
@@ -1932,6 +1983,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     } => {
       const tracks = timelineTracksRef.current;
       const videoTracks = tracks.filter((t) => t.type === "video" && !t.hidden);
+      // A nested sequence has no file for a <video> element to play: anything
+      // nested still ahead of the playhead goes through the compositor.
+      if (tracks.some((t) => !t.hidden && t.clips.some((c) => !!compoundIdOfClip(c) && c.startTime + c.duration > startPosition))) {
+        return { canUse: false, clips: [] };
+      }
 
       // Effects/emphasis parity gate. The native fast path draws frames
       // straight to the canvas: it can't run the EffectsBridge pass at all,
@@ -2575,7 +2631,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     const playbackStartPosition = startPositionRef.current;
 
     const findAllClipsAtTime = (time: number) => {
-      const tracks = timelineTracksRef.current;
+      const tracks = pictureTracksRef.current;
       const results: Array<{
         clip: (typeof tracks)[0]["clips"][0];
         track: (typeof tracks)[0];
@@ -2968,11 +3024,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
 
           const activeClips = findAllClipsAtTime(currentPlayhead);
           const currentTextClips = getActiveTextClips(
-            allTextClipsRef.current,
+            withNestedText(),
             currentPlayhead,
           );
           const currentShapeClips = getActiveShapeClips(
-            allShapeClipsRef.current,
+            withNestedShapes(),
             currentPlayhead,
           );
 
@@ -3031,6 +3087,34 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             }
           }
 
+          /**
+           * A nest whose own transform/opacity/effects change its picture is
+           * not expanded (see expandCompoundPictures): its frame comes from
+           * the full engine — the export path — so it looks exactly as it
+           * will render.
+           */
+          if (activeClips.some(({ clip }) => !!compoundIdOfClip(clip))) {
+            try {
+              const frame = await getRenderBridge().renderFrame(currentPlayhead);
+              const mainCanvas = canvasRef.current;
+              const mainCtx = mainCanvas?.getContext("2d");
+              if (frame && mainCanvas && mainCtx) {
+                mainCtx.clearRect(0, 0, mainCanvas.width, mainCanvas.height);
+                mainCtx.drawImage(frame.image, 0, 0, mainCanvas.width, mainCanvas.height);
+              }
+            } catch { /* show the last frame; the next tick tries again */ }
+            masterClock.reportVideoTime(currentPlayhead);
+            const _nph = performance.now();
+            if (_nph - lastPlayheadUpdateRef.current >= PLAYHEAD_UPDATE_THROTTLE_MS) {
+              lastPlayheadUpdateRef.current = _nph;
+              setPlayheadPosition(currentPlayhead);
+            }
+            if (myGen !== frameGen) return;
+            isProcessingFrame = false;
+            if (isActive) animationRef.current = requestAnimationFrame(processMultiTrackFrame);
+            return;
+          }
+
           // Fire — never await — init for clips that just became active.
           for (const { clip, trackIndex } of activeClips) {
             kickInitClip(clip, trackIndex);
@@ -3040,7 +3124,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           // so they're ready before the playhead arrives.
           const upcomingClipIds = new Set<string>();
           {
-            const allTracks = timelineTracksRef.current;
+            const allTracks = pictureTracksRef.current;
             for (let ti = 0; ti < allTracks.length; ti++) {
               const t = allTracks[ti];
               if ((t.type !== "video" && t.type !== "image") || t.hidden) continue;
@@ -3298,14 +3382,14 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
             const activeShapeClips = getActiveShapeClips(
-              allShapeClipsRef.current,
+              withNestedShapes(),
               currentPlayhead,
             );
             const activeTextClips = getActiveTextClips(
-              allTextClipsRef.current,
+              withNestedText(),
               currentPlayhead,
             );
-            const tracks = timelineTracksRef.current;
+            const tracks = pictureTracksRef.current;
 
             // Paint via the ONE shared z-order compositor. Frames were already
             // decoded + effected into `validFrames`; hand them in by clip id.

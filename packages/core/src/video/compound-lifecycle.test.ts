@@ -155,3 +155,43 @@ describe("currentFrame hand-off · replacing closes the outgoing bitmap", () => 
     expect(frame.image.close).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("VideoEngine nested engines · bounded for long films", () => {
+  it("keeps only the most recently used nested engines and disposes the rest", () => {
+    const engine = new VideoEngine();
+    const map = (engine as unknown as { compoundEngines: Map<string, { dispose: () => void }> }).compoundEngines;
+    const made = Array.from({ length: 10 }, (_, i) => ({ id: `seq-${i}`, dispose: vi.fn() }));
+    for (const m of made) {
+      map.set(m.id, m);
+      (engine as unknown as { evictCompoundEngines: () => void }).evictCompoundEngines();
+    }
+    expect(engine.getNestedEngineCount()).toBe(VideoEngine.MAX_NESTED_ENGINES);
+    expect([...map.keys()]).toEqual(["seq-7", "seq-8", "seq-9"]);
+    expect(made.slice(0, 7).every((m) => m.dispose.mock.calls.length === 1)).toBe(true);
+    expect(made.slice(7).every((m) => m.dispose.mock.calls.length === 0)).toBe(true);
+  });
+
+  it("never disposes the engine of a sequence being rendered right now", () => {
+    const engine = new VideoEngine();
+    const map = (engine as unknown as { compoundEngines: Map<string, { dispose: () => void }> }).compoundEngines;
+    const busy = { dispose: vi.fn() };
+    map.set("busy", busy);
+    (engine as unknown as { renderingCompounds: Set<string> }).renderingCompounds.add("busy");
+    for (let i = 0; i < 5; i++) {
+      map.set(`s${i}`, { dispose: vi.fn() });
+      (engine as unknown as { evictCompoundEngines: () => void }).evictCompoundEngines();
+    }
+    expect(map.has("busy")).toBe(true);
+    expect(busy.dispose).not.toHaveBeenCalled();
+  });
+});
+
+describe("VideoEngine overlays · a nest draws its OWN captions", () => {
+  it("uses the project's overlays when it owns them, the live engines otherwise", () => {
+    const engine = new VideoEngine() as any;
+    const timeline = { tracks: [{ id: "track-captions", type: "text", hidden: false, clips: [] }] };
+    const own = [{ id: "inner", trackId: "track-captions", startTime: 0, duration: 2 }];
+    expect(engine.getActiveTextClips(timeline, 1, own).map((c: any) => c.id)).toEqual(["inner"]);
+    expect(engine.getActiveTextClips(timeline, 3, own)).toEqual([]);
+  });
+});
