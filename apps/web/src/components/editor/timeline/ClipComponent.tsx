@@ -1,6 +1,6 @@
 import React, { useRef, useState, useEffect, useLayoutEffect, useMemo } from "react";
 import { flushSync } from "react-dom";
-import { Image } from "lucide-react";
+import { Image, Layers } from "lucide-react";
 import type { Clip, Track } from "@openreel/core";
 import { compoundIdOfClip } from "@openreel/core";
 import { useProjectStore } from "../../../stores/project-store";
@@ -12,6 +12,7 @@ import { calculateSnap, getClipStyle } from "./utils";
 import { WaveformCanvas } from "./WaveformCanvas";
 import { VolumeAutomationOverlay } from "./VolumeAutomationOverlay";
 import { ClipContextMenu } from "./ClipContextMenu";
+import { NestFilmstrip } from "./NestFilmstrip";
 import { ContextMenu, ContextMenuTrigger } from "@openreel/ui";
 import { useEditMonitorStore, formatFrameDelta } from "../../../stores/edit-monitor-store";
 import {
@@ -161,25 +162,6 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
   const nest = useProjectStore((s) =>
     nestId ? s.project.compoundClips?.find((c) => c.id === nestId) : undefined);
   const openSequence = useProjectStore((s) => s.openSequence);
-  const mediaItems = useProjectStore((s) => s.project.mediaLibrary.items);
-  const nestTiles = useMemo(() => {
-    if (!nest) return [];
-    const pictureTracks = nest.content.tracks.filter(
-      (t) => (t.type === "video" || t.type === "image") && !t.id.startsWith("track-take-"),
-    );
-    const main = pictureTracks.find((t) => t.id === "track-video") ?? pictureTracks[pictureTracks.length - 1];
-    if (!main) return [];
-    const byId = new Map(mediaItems.map((m) => [m.id, m] as const));
-    return main.clips.map((c) => {
-      const m = byId.get(c.mediaId);
-      return {
-        id: c.id,
-        start: c.startTime,
-        duration: c.duration,
-        url: m?.thumbnailUrl || m?.filmstripThumbnails?.[0]?.url || "",
-      };
-    });
-  }, [nest, mediaItems]);
 
   const handleClick = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
@@ -733,7 +715,6 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
             width: `${width}px`,
             ...(isSlipping || (altHeld && slippable && !isDragging) ? { cursor: SLIP_CURSOR } : {}),
             ...(isSlipping ? { zIndex: 20 } : {}),
-            ...(nest ? { backgroundColor: `${nest.color}40`, borderColor: nest.color } : {}),
             willChange: isInteracting ? 'transform, width' : 'auto',
             transition: isInteracting ? 'none' : 'opacity 150ms, box-shadow 150ms',
             pointerEvents: isDragging ? 'none' : 'auto',
@@ -767,21 +748,15 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
         <div className="absolute inset-0 bg-gradient-to-r from-primary/15 to-primary/5 pointer-events-none" />
       )}
 
-      {/* A nest shows the pictures inside it, where they sit in it. */}
+      {/* A nest is drawn like any video clip: the filmstrip of what is
+          inside it, plus a thin accent line in the sequence colour. */}
+      {nest && <NestFilmstrip nest={nest} instance={clip} pixelsPerSecond={pixelsPerSecond} />}
       {nest && (
-        <div className="absolute inset-0 overflow-hidden pointer-events-none">
-          {nestTiles.map((tile) => tile.url ? (
-            <div
-              key={tile.id}
-              className="absolute top-0 bottom-0 bg-cover bg-center opacity-60 border-r border-black/30"
-              style={{
-                left: `${(tile.start - (clip.inPoint || 0)) * pixelsPerSecond}px`,
-                width: `${tile.duration * pixelsPerSecond}px`,
-                backgroundImage: `url(${tile.url})`,
-              }}
-            />
-          ) : null)}
-        </div>
+        <div
+          data-nest-accent
+          className="absolute inset-x-0 top-0 h-[2px] pointer-events-none z-10"
+          style={{ backgroundColor: nest.color }}
+        />
       )}
 
       {isImage && (
@@ -804,6 +779,7 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
             isSelected ? clipStyle.selectedText : clipStyle.text
           }`}
         >
+          {nest && <Layers size={10} className="inline-block mr-1 -mt-px opacity-90" aria-label="Nested sequence" />}
           {clipName}
         </span>
       </div>

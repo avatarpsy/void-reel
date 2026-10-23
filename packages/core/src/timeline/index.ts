@@ -44,6 +44,8 @@ export {
   foldSequenceView,
   locateClip,
   nestClips,
+  sequenceFromProject,
+  compoundInstanceClip,
   reconcileFreshSequences,
   sequenceContentDuration,
   type SequenceFrame,

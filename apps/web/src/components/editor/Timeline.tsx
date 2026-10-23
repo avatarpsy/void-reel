@@ -1,4 +1,5 @@
 import './TimelineToolbar.css';
+import { dropProjectPayload } from "../../services/project-sequence";
 import { SequenceTabs } from "./timeline/SequenceTabs";
 import React, {
   useRef,
@@ -1501,10 +1502,6 @@ export const Timeline: React.FC = () => {
             longer needed — and this toolbar is edit tools + zoom, one purpose
             per end, with nothing stranded in the middle. */}
 
-        {/* Sequence tabs (Master + open nests) take the middle — empty space
-            until a sequence is opened, so nothing at either end moves. */}
-        <SequenceTabs />
-
         {/* Zoom, as one continuous control.
             The track-height toggle is gone — tracks are compact by default and
             any track can still be dragged taller individually, so a global
@@ -1531,6 +1528,9 @@ export const Timeline: React.FC = () => {
           />
         </div>
       </div>
+
+      {/* Sequence tabs: top-left of the timeline, always present. */}
+      <SequenceTabs />
 
       <div
         ref={containerRef}
@@ -1688,6 +1688,12 @@ export const Timeline: React.FC = () => {
               try {
                 const rawData = e.dataTransfer.getData("application/json");
                 if (!rawData) return;
+                const proj = await dropProjectPayload(rawData, { startTime: snappedTime });
+                if (proj.handled) {
+                  if (proj.error) toast.error("Couldn't add the project", proj.error);
+                  else toast.success("Added as a nested sequence", proj.name);
+                  return;
+                }
                 const mediaId = await resolveDroppedMediaId(rawData);
                 if (mediaId) {
                   handleDropMedia("", mediaId, snappedTime);

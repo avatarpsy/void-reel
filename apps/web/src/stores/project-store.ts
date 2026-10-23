@@ -34,6 +34,8 @@ import {
   openSequenceView,
   foldSequenceView,
   nestClips,
+  sequenceFromProject,
+  compoundInstanceClip,
   type SequenceFrame,
   type SequenceOverlays,
 } from "@openreel/core";
@@ -527,6 +529,15 @@ export interface ProjectState {
   /** Premiere's "Nest…": wrap these clips in a new sequence, in place. */
   nestClipsAsSequence: (clipIds: string[], name?: string) => string | null;
   renameSequence: (compoundId: string, name: string) => void;
+  /**
+   * Put a whole other project in as a nested sequence (a copy, Premiere-style).
+   * `startTime` "end" appends after the track's last clip. Returns the new
+   * sequence id. One undo step.
+   */
+  insertProjectAsSequence: (
+    source: Project,
+    at?: { trackId?: string; startTime?: number | "end"; name?: string },
+  ) => Promise<string | null>;
   /** The project as it is saved and exported: any open sequence folded in. */
   getCanonicalProject: () => Project;
 }
@@ -751,6 +762,58 @@ export const useProjectStore = create<ProjectState>()(
           ({ type: "sequence/state", id: uuidv4(), timestamp: now, params: { label: "Nest", ...params } }) as unknown as Action;
         get().actionHistory.push(mk(snap(nested.project)), mk(snap(project)));
         set({ project: nested.project });
+        return id;
+      },
+
+      insertProjectAsSequence: async (source, at = {}) => {
+        // A picture track to sit on: the one asked for, else the first video
+        // track, else a new one.
+        let project = get().project;
+        let track = at.trackId
+          ? project.timeline.tracks.find((t) => t.id === at.trackId)
+          : project.timeline.tracks.find((t) => t.type === "video");
+        if (!track || (track.type !== "video" && track.type !== "image")) {
+          if (at.trackId && track) return null;
+          await get().addTrack("video");
+          project = get().project;
+          track = project.timeline.tracks.find((t) => t.type === "video");
+          if (!track) return null;
+        }
+        const id = `seq-${uuidv4().slice(0, 8)}`;
+        const built = sequenceFromProject(source, project, {
+          id,
+          name: (at.name ?? source.name ?? "Project").trim() || "Project",
+          prefix: `${id}-`,
+        });
+        if (built.compound.content.duration <= 0) return null;
+        const trackEnd = track.clips.reduce((m, c) => Math.max(m, c.startTime + c.duration), 0);
+        let start = at.startTime === "end" || at.startTime === undefined ? trackEnd : Math.max(0, at.startTime);
+        const len = built.compound.content.duration;
+        // Never on top of what is already there: a busy spot appends instead.
+        if (track.clips.some((c) => start < c.startTime + c.duration - 1e-3 && start + len > c.startTime + 1e-3)) {
+          start = trackEnd;
+        }
+        const instance = compoundInstanceClip(built.compound, track.id, start);
+        const next: Project = {
+          ...project,
+          mediaLibrary: { ...project.mediaLibrary, items: [...project.mediaLibrary.items, ...built.media] },
+          timeline: {
+            ...project.timeline,
+            duration: Math.max(project.timeline.duration, start + len),
+            tracks: project.timeline.tracks.map((t) =>
+              t.id === track!.id ? { ...t, clips: [...t.clips, instance].sort((a, b) => a.startTime - b.startTime) } : t),
+          },
+          compoundClips: [...(project.compoundClips ?? []), ...built.extraCompounds, built.compound],
+          modifiedAt: Date.now(),
+        };
+        const snap = (p: Project) => ({
+          tracks: JSON.parse(JSON.stringify(p.timeline.tracks)),
+          compoundClips: JSON.parse(JSON.stringify(p.compoundClips ?? [])),
+        });
+        const mk = (params: object) =>
+          ({ type: "sequence/state", id: uuidv4(), timestamp: Date.now(), params: { label: "Insert project", ...params } }) as unknown as Action;
+        get().actionHistory.push(mk(snap(next)), mk(snap(project)));
+        set({ project: next });
         return id;
       },
 

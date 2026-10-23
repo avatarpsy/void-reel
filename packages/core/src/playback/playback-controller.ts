@@ -601,7 +601,11 @@ export class PlaybackController {
     if (!this.project || !this.audioEngine) return [];
 
     const schedules: AudioClipSchedule[] = [];
-    const { timeline, mediaLibrary } = this.project;
+    const { mediaLibrary } = this.project;
+    // FLATTENED, like the preload and the export mixer: a nested sequence's
+    // narration lives inside the compound, and scheduling only the outer
+    // instance clip played the sequence SILENT in the preview.
+    const timeline = flattenCompoundAudio(this.project);
 
     for (const track of timeline.tracks) {
       if (track.type !== "audio" && track.type !== "video") continue;

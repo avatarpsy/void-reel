@@ -1230,6 +1230,34 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
           // into the project store's existing action executor or do a
           // direct property update + project re-set so undo/redo and the
           // canvas renderer pick up the change in the same tick.
+          case "voidspace:insert-project-sequence": {
+            // Another of the person's video projects, in as ONE nested
+            // sequence (a copy). sceneListId from recall_past_projects.
+            const { sceneListId, trackId, startTime, name } = msg as any;
+            if (!sceneListId || typeof sceneListId !== "string") {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: "sceneListId required" });
+              break;
+            }
+            const { insertProjectSequence } = await import("./services/project-sequence");
+            const r = await insertProjectSequence(sceneListId, {
+              ...(typeof trackId === "string" ? { trackId } : {}),
+              startTime: typeof startTime === "number" ? startTime : "end",
+              ...(typeof name === "string" && name.trim() ? { name } : {}),
+            });
+            if (!r.ok) {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: r.error });
+              break;
+            }
+            const inst = useProjectStore.getState().project.timeline.tracks
+              .flatMap((tr) => tr.clips.map((c) => ({ c, tr })))
+              .find(({ c }) => c.id === `inst-${r.sequenceId}`);
+            reply({
+              type: "voidspace:ack", requestId: msg.requestId, op: "insert-project-sequence", ok: true,
+              sequenceId: r.sequenceId, name: r.name, durationSec: r.durationSec,
+              clipId: inst?.c.id, trackId: inst?.tr.id, startTime: inst?.c.startTime,
+            });
+            break;
+          }
           case "voidspace:list-media": {
             const proj = useProjectStore.getState().project;
             const items = (proj.mediaLibrary?.items ?? []).map((m: any) => ({

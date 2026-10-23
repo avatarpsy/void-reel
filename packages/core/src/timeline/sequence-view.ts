@@ -321,3 +321,130 @@ export function reconcileFreshSequences(fresh: Project, current: Project): Proje
   const { compoundClips: _drop, ...rest } = out as Project & { compoundClips?: CompoundClip[] };
   return rest as Project;
 }
+
+/**
+ * A whole other PROJECT as a nested sequence (Premiere: drag a sequence into
+ * another). The result is a COPY that becomes part of the target project —
+ * like Premiere's imported sequences — so later changes to the source project
+ * do not reach it, and nothing here can change the source.
+ *
+ * Every clip, text clip and inner sequence id is prefixed, so two imports of
+ * the same project (or a project whose ids happen to match this one's) never
+ * collide. Media items keep their ids where the target already has the SAME
+ * file under that id; a different file under the same id is renamed.
+ */
+export function sequenceFromProject(
+  source: Project,
+  target: Project,
+  options: { id: string; name: string; prefix: string; color?: string },
+): { compound: CompoundClip; extraCompounds: CompoundClip[]; media: Project["mediaLibrary"]["items"] } {
+  const { prefix } = options;
+  const targetMedia = new Map(target.mediaLibrary.items.map((m) => [m.id, m] as const));
+  const mediaIdMap = new Map<string, string>();
+  const media: Project["mediaLibrary"]["items"] = [];
+  for (const m of source.mediaLibrary.items) {
+    const have = targetMedia.get(m.id);
+    if (have && (have.originalUrl ?? "") === (m.originalUrl ?? "") && !!m.originalUrl) {
+      mediaIdMap.set(m.id, m.id);
+      continue;
+    }
+    const id = have ? `${prefix}${m.id}` : m.id;
+    mediaIdMap.set(m.id, id);
+    media.push({ ...m, id });
+  }
+
+  const compoundIdMap = new Map<string, string>(
+    (source.compoundClips ?? []).map((c) => [c.id, `${prefix}${c.id}`] as const),
+  );
+  const mapClip = (c: Clip): Clip => {
+    const inner = compoundIdOfClip(c);
+    const nid = inner ? compoundIdMap.get(inner) : undefined;
+    return {
+      ...c,
+      id: `${prefix}${c.id}`,
+      mediaId: nid ? `compound:${nid}` : (mediaIdMap.get(c.mediaId) ?? c.mediaId),
+      ...(nid ? { metadata: { ...(c.metadata ?? {}), compoundClipId: nid } } : {}),
+    } as Clip;
+  };
+  const mapTracks = (tracks: readonly Track[]): Track[] =>
+    tracks.map((t) => ({
+      ...t,
+      clips: t.clips.map(mapClip),
+      transitions: t.transitions.map((x) => ({
+        ...x,
+        id: `${prefix}${x.id}`,
+        clipAId: `${prefix}${x.clipAId}`,
+        ...(x.clipBId ? { clipBId: `${prefix}${x.clipBId}` } : {}),
+      })),
+    }));
+  const mapOverlays = (list: any[] | undefined) =>
+    list?.length ? list.map((o) => ({ ...o, id: `${prefix}${o.id}` })) : undefined;
+
+  const tracks = mapTracks(source.timeline.tracks);
+  const overlays: SequenceOverlays = {
+    textClips: mapOverlays(source.textClips),
+    shapeClips: mapOverlays(source.shapeClips),
+    svgClips: mapOverlays(source.svgClips),
+    stickerClips: mapOverlays(source.stickerClips),
+  };
+  const now = Date.now();
+  const compound: CompoundClip = {
+    id: options.id,
+    name: options.name,
+    content: {
+      clips: tracks.flatMap((t) => t.clips),
+      tracks,
+      duration: sequenceContentDuration(tracks, overlays),
+      ...(overlays.textClips ? { textClips: overlays.textClips } : {}),
+      ...(overlays.shapeClips ? { shapeClips: overlays.shapeClips } : {}),
+      ...(overlays.svgClips ? { svgClips: overlays.svgClips } : {}),
+      ...(overlays.stickerClips ? { stickerClips: overlays.stickerClips } : {}),
+    },
+    createdAt: now,
+    modifiedAt: now,
+    color: options.color ?? "#06b6d4",
+  };
+  const extraCompounds: CompoundClip[] = (source.compoundClips ?? []).map((c) => {
+    const ts = mapTracks(c.content.tracks);
+    return {
+      ...c,
+      id: compoundIdMap.get(c.id)!,
+      content: {
+        ...c.content,
+        tracks: ts,
+        clips: ts.flatMap((t) => t.clips),
+        ...(c.content.textClips ? { textClips: mapOverlays(c.content.textClips) } : {}),
+        ...(c.content.shapeClips ? { shapeClips: mapOverlays(c.content.shapeClips) } : {}),
+        ...(c.content.svgClips ? { svgClips: mapOverlays(c.content.svgClips) } : {}),
+        ...(c.content.stickerClips ? { stickerClips: mapOverlays(c.content.stickerClips) } : {}),
+      },
+    };
+  });
+  return { compound, extraCompounds, media };
+}
+
+/** An instance clip of a compound, on `trackId` at `startTime`, full length. */
+export function compoundInstanceClip(compound: CompoundClip, trackId: string, startTime: number): Clip {
+  const duration = compound.content.duration;
+  return {
+    id: `inst-${compound.id}`,
+    mediaId: `compound:${compound.id}`,
+    metadata: { compoundClipId: compound.id },
+    trackId,
+    startTime,
+    duration,
+    inPoint: 0,
+    outPoint: duration,
+    effects: [],
+    audioEffects: [],
+    transform: {
+      position: { x: 0, y: 0 },
+      scale: { x: 1, y: 1 },
+      rotation: 0,
+      anchor: { x: 0.5, y: 0.5 },
+      opacity: 1,
+    },
+    volume: 1,
+    keyframes: [],
+  };
+}

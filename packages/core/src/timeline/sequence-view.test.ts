@@ -7,6 +7,8 @@ import {
   locateClip,
   nestClips,
   reconcileFreshSequences,
+  sequenceFromProject,
+  compoundInstanceClip,
 } from "./sequence-view";
 import { buildSequenceCompounds } from "./sequence-compounds";
 import { flattenCompoundAudio } from "./flatten-compounds";
@@ -147,5 +149,55 @@ describe("a rebuild never overwrites the editor's sequences", () => {
   it("passes a sequence neither side has seen straight through", () => {
     const r = reconcileFreshSequences(boardFilm(), project([]));
     expect(r.compoundClips!.map((c) => c.id)).toEqual(["seq-A"]);
+  });
+});
+
+describe("another project as a nested sequence (a copy)", () => {
+  const media = (id: string, url: string) => ({ id, name: id, type: "video", originalUrl: url, metadata: { duration: 9 } }) as any;
+
+  it("copies every track and overlay in, prefixed, and reuses media the target already has", () => {
+    const source = project(
+      [
+        track("track-video", "video", [clip("a", "track-video", 0, 3), clip("b", "track-video", 3, 4)]),
+        track("track-narration", "audio", [clip("n", "track-narration", 0.5, 5)]),
+      ],
+      {
+        name: "Episode 2",
+        mediaLibrary: { items: [media("m-a", "https://x/a.mp4"), media("m-b", "https://x/b.mp4"), media("m-n", "https://x/n.mp3")] },
+        textClips: [{ id: "cap", trackId: "track-captions", startTime: 6, duration: 2 }] as any,
+      },
+    );
+    const target = project([track("track-video", "video", [clip("z", "track-video", 0, 2)])], {
+      // Same file under the same id: reused. Different file under an id the
+      // source also uses: the source's copy is renamed.
+      mediaLibrary: { items: [media("m-a", "https://x/a.mp4"), media("m-b", "https://OTHER/b.mp4")] },
+    });
+    const r = sequenceFromProject(source, target, { id: "S", name: "Episode 2", prefix: "S-" });
+    expect(r.compound.name).toBe("Episode 2");
+    expect(r.compound.content.duration).toBe(8); // caption ends at 8
+    const inner = r.compound.content.tracks.flatMap((t) => t.clips);
+    expect(inner.map((c) => c.id)).toEqual(["S-a", "S-b", "S-n"]);
+    expect(inner.map((c) => c.mediaId)).toEqual(["m-a", "S-m-b", "m-n"]);
+    expect(r.media.map((m) => m.id).sort()).toEqual(["S-m-b", "m-n"]);
+    expect(r.compound.content.textClips!.map((t: any) => t.id)).toEqual(["S-cap"]);
+    // The source is untouched.
+    expect(source.timeline.tracks[0]!.clips[0]!.id).toBe("a");
+  });
+
+  it("carries the source project's own sequences along, re-pointed", () => {
+    const inner = buildSequenceCompounds(
+      [track("track-video", "video", [clip("a", "track-video", 0, 2), clip("b", "track-video", 2, 2)])],
+      [{ name: "Inner", startTime: 0, endTime: 4 }],
+      { idFor: () => "X" },
+    );
+    const source = project(inner.tracks, { compoundClips: inner.compounds });
+    const r = sequenceFromProject(source, project([]), { id: "S", name: "Src", prefix: "S-" });
+    expect(r.extraCompounds.map((c) => c.id)).toEqual(["S-X"]);
+    const inst = r.compound.content.tracks[0]!.clips[0]!;
+    expect(inst.mediaId).toBe("compound:S-X");
+    expect((inst.metadata as any).compoundClipId).toBe("S-X");
+    expect(r.extraCompounds[0]!.content.tracks[0]!.clips.map((c) => c.id)).toEqual(["S-a", "S-b"]);
+    const placed = compoundInstanceClip(r.compound, "track-video", 10);
+    expect([placed.startTime, placed.duration, placed.outPoint]).toEqual([10, 4, 4]);
   });
 });

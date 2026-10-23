@@ -1,16 +1,17 @@
 import React from "react";
-import { X } from "lucide-react";
+import { X, Layers } from "lucide-react";
 import { useProjectStore } from "../../../stores/project-store";
 
 /**
- * Sequence tabs, as in Premiere: "Master" plus one tab per nested sequence
- * opened (double-click a nest, or right-click → Open in Timeline). Clicking a
- * tab switches the timeline and the preview; × closes it and returns you to
- * wherever you were.
+ * Sequence tabs, as in Premiere: the top-left of the timeline panel.
  *
- * Lives inside the timeline toolbar's existing row, in the space between its
- * left and right controls, so opening the first sequence adds no height and
- * moves nothing on screen.
+ * "Master" is always first and cannot be closed; each nested sequence you
+ * open (double-click, or right-click → Open in Timeline) gets a closable tab
+ * after it. Clicking a tab switches the timeline and the preview; × returns you
+ * to wherever you were.
+ *
+ * The row is ALWAYS present, so opening the first sequence adds nothing and
+ * nothing below it moves. Same underline tab style as the Assets panel.
  */
 export const SequenceTabs: React.FC = () => {
   const tabs = useProjectStore((s) => s.sequenceTabs);
@@ -18,15 +19,14 @@ export const SequenceTabs: React.FC = () => {
   const compounds = useProjectStore((s) => s.project.compoundClips);
   const openSequence = useProjectStore((s) => s.openSequence);
   const closeSequenceTab = useProjectStore((s) => s.closeSequenceTab);
-
-  if (!tabs.length) return <div className="flex-1 min-w-0" />;
   const nameOf = (id: string) => compounds?.find((c) => c.id === id)?.name ?? "Sequence";
 
+  const underline = (
+    <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-primary rounded-t-full shadow-[0_-2px_8px_rgba(99,102,241,0.5)]" />
+  );
   const tabClass = (on: boolean) =>
-    `group flex items-center gap-1 h-7 max-w-[180px] px-2.5 rounded-md text-[11px] whitespace-nowrap border transition-colors ${
-      on
-        ? "bg-background-tertiary border-border text-text-primary"
-        : "border-transparent text-text-muted hover:text-text-primary hover:bg-background-tertiary/60"
+    `relative flex items-center gap-1.5 pb-1.5 shrink-0 max-w-[200px] transition-all ${
+      on ? "text-text-primary" : "hover:text-text-secondary"
     }`;
 
   return (
@@ -34,29 +34,33 @@ export const SequenceTabs: React.FC = () => {
       role="tablist"
       aria-label="Sequences"
       data-sequence-tabs
-      className="flex-1 min-w-0 flex items-center justify-center gap-1 overflow-x-auto px-3"
+      className="h-8 shrink-0 flex items-end gap-5 px-3 border-b border-border bg-background-secondary text-[11px] font-medium text-text-muted overflow-x-auto overflow-y-hidden"
     >
       <button
         role="tab"
         aria-selected={active === null}
         className={tabClass(active === null)}
         onClick={() => openSequence(null)}
+        title="The whole film"
       >
         Master
+        {active === null && underline}
       </button>
       {tabs.map((id) => (
         <div key={id} role="tab" aria-selected={active === id} className={tabClass(active === id)}>
-          <button className="truncate" title={nameOf(id)} onClick={() => openSequence(id)}>
-            {nameOf(id)}
+          <button className="flex items-center gap-1.5 min-w-0" title={nameOf(id)} onClick={() => openSequence(id)}>
+            <Layers size={11} className="shrink-0 opacity-80" />
+            <span className="truncate">{nameOf(id)}</span>
           </button>
           <button
             aria-label={`Close ${nameOf(id)}`}
             title="Close"
-            className="shrink-0 rounded opacity-60 hover:opacity-100"
+            className="shrink-0 rounded p-0.5 opacity-50 hover:opacity-100 hover:bg-background-tertiary"
             onClick={() => closeSequenceTab(id)}
           >
-            <X size={12} />
+            <X size={10} />
           </button>
+          {active === id && underline}
         </div>
       ))}
     </div>

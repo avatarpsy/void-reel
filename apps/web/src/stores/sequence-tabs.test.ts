@@ -134,4 +134,42 @@ describe("sequence tabs: enter, edit, exit", () => {
     expect(s().sequenceTabs).toEqual([]);
     expect(innerClip(s().project, "n2").startTime).toBe(4.75);
   });
+
+  it("inserts another project as ONE nested sequence: plays, saves, reloads, undoes", async () => {
+    const other: Project = {
+      ...film(),
+      id: "other", name: "Episode 2 intro", compoundClips: [],
+      mediaLibrary: { items: [{ id: "m-x", name: "x", type: "video", originalUrl: "https://x/x.mp4" } as any] },
+      timeline: {
+        tracks: [
+          track("track-video", "video", [clip("x1", "track-video", 0, 5)]),
+          track("track-narration", "audio", [clip("xn", "track-narration", 1, 3)]),
+        ],
+        subtitles: [], duration: 5, markers: [],
+      },
+    };
+    const id = (await s().insertProjectAsSequence(other, { startTime: "end" }))!;
+    expect(id).toBeTruthy();
+    const p = s().project;
+    const inst = p.timeline.tracks[0]!.clips.find((c) => c.id === `inst-${id}`)!;
+    expect(inst.startTime).toBe(12); // appended after the master's last clip
+    expect(inst.duration).toBe(5);
+    expect(p.timeline.duration).toBeGreaterThanOrEqual(17);
+    const comp = p.compoundClips!.find((c) => c.id === id)!;
+    expect(comp.name).toBe("Episode 2 intro");
+    expect(comp.content.tracks.flatMap((t) => t.clips).map((c) => c.id)).toEqual([`${id}-x1`, `${id}-xn`]);
+    expect(p.mediaLibrary.items.some((m) => m.id === "m-x")).toBe(true);
+
+    // Survives a save + reload.
+    const saved = JSON.parse(JSON.stringify(projectSnapshotForSave())) as Project;
+    s().loadProject(saved);
+    expect(s().project.compoundClips!.some((c) => c.id === id && c.name === "Episode 2 intro")).toBe(true);
+    expect(sequenceOfClip(`${id}-xn`)).toBe(id);
+
+    // One undo removes it again (fresh history after reload, so redo it first).
+    s().loadProject(film());
+    await s().insertProjectAsSequence(other);
+    await s().undo();
+    expect(ids()).toEqual(["inst-seq-A", "v3"]);
+  });
 });
