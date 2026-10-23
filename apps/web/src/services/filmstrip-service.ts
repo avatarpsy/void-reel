@@ -15,9 +15,7 @@
  */
 import type { MediaItem, FilmstripThumbnail } from "@openreel/core";
 import { getMediaEngine } from "@openreel/core";
-import { loadMediaBlobForProject, saveMediaBlob } from "./media-storage";
-import { fetchMediaBlob } from "./voidspace-loader";
-import { useProjectStore } from "../stores/project-store";
+import { fetchMediaBytes } from "./media-fetch-scheduler";
 
 const THUMB_COUNT = 10;
 const THUMB_W = 96; // thumbnail width px (mediabunny derives height by aspect)
@@ -43,20 +41,10 @@ function releaseSlot(): void {
 }
 
 async function resolveBlob(item: MediaItem, projectId: string): Promise<Blob | null> {
-  if (item.blob instanceof Blob) return item.blob;
-  // Project-scoped so a colliding mediaId can't hand us another project's
-  // video (which would build a filmstrip of the wrong footage).
-  let blob = await loadMediaBlobForProject(projectId, item.id).catch(() => null);
-  if (!blob && item.originalUrl) {
-    blob = await fetchMediaBlob(item.originalUrl).catch(() => null);
-  }
-  if (blob) {
-    // Cache the bytes back (feeds playback + retriggers effects) instead of
-    // discarding them after building the strip. Same fix as waveform-service.
-    try { useProjectStore.getState().setMediaBlob(item.id, blob); } catch { /* store gone */ }
-    try { if (projectId) void saveMediaBlob(projectId, item.id, blob, (item.metadata ?? {}) as any); } catch { /* best-effort */ }
-  }
-  return blob;
+  // Through the shared download queue, LOWEST priority and paused while
+  // playing: a thumbnail must never hold up the scene being played. The
+  // queue checks this device's stored copy first and stores new downloads.
+  return fetchMediaBytes(item, { kind: "thumb", projectId });
 }
 
 /** Generate (or return existing) filmstrip thumbnails for a video item. */

@@ -1,8 +1,6 @@
 import { getWaveformGenerator } from "@openreel/core";
 import type { MediaItem } from "@openreel/core";
-import { loadMediaBlobForProject, saveMediaBlob } from "./media-storage";
-import { fetchMediaBlob } from "./voidspace-loader";
-import { useProjectStore } from "../stores/project-store";
+import { fetchMediaBytes } from "./media-fetch-scheduler";
 
 /** Result of a waveform generation: the peaks plus the media's REAL
  *  duration (decoded from the audio itself — authoritative over a stale
@@ -77,23 +75,10 @@ function releaseSlot(): void {
 }
 
 async function resolveBlob(item: MediaItem, projectId: string): Promise<Blob | null> {
-  if (item.blob instanceof Blob) return item.blob;
-  // Project-scoped: never accept another project's blob under a colliding
-  // mediaId (that would generate a waveform for the WRONG audio).
-  let blob = await loadMediaBlobForProject(projectId, item.id).catch(() => null);
-  if (!blob && item.originalUrl) {
-    blob = await fetchMediaBlob(item.originalUrl).catch(() => null);
-  }
-  if (blob) {
-    // CACHE THE BYTES BACK. Previously the fetched blob was used for
-    // generation then discarded, so item.blob stayed null forever — the
-    // effect never retriggered and the failure cooldown stranded the
-    // placeholder. Writing it back flips !!item.blob (retrigger), feeds
-    // playback, and persists to IndexedDB (scoped) for next load.
-    try { useProjectStore.getState().setMediaBlob(item.id, blob); } catch { /* store gone */ }
-    try { if (projectId) void saveMediaBlob(projectId, item.id, blob, (item.metadata ?? {}) as any); } catch { /* best-effort */ }
-  }
-  return blob;
+  // Through the shared download queue, LOWEST priority and paused while
+  // playing: a thumbnail must never hold up the scene being played. The
+  // queue checks this device's stored copy first and stores new downloads.
+  return fetchMediaBytes(item, { kind: "thumb", projectId });
 }
 
 /**

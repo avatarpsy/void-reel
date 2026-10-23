@@ -1,4 +1,5 @@
-import { expandCompoundPictures, flattenCompoundAudio, rewriteToProxy, type Project } from "@openreel/core";
+import { expandCompoundPictures, flattenCompoundAudio, type Project } from "@openreel/core";
+import { fetchMediaBytes } from "./media-fetch-scheduler";
 import { useProjectStore } from "../stores/project-store";
 
 /**
@@ -15,11 +16,7 @@ import { useProjectStore } from "../stores/project-store";
 const WINDOW_BEHIND = 5;
 const WINDOW_AHEAD = 90;
 const MAX_PER_RUN = 8;
-const CONCURRENCY = 3;
 
-const inFlight = new Set<string>();
-const failed = new Map<string, number>();
-const RETRY_MS = 30_000;
 
 /** Media ids used by nested clips near `playhead`, nearest first. Pure. */
 export function nestedMediaNear(project: Project, playhead: number): string[] {
@@ -42,34 +39,29 @@ export function nestedMediaNear(project: Project, playhead: number): string[] {
 }
 
 export async function prefetchNestedMedia(playhead: number): Promise<number> {
-  const store = useProjectStore.getState();
-  const project = store.project;
+  const project = useProjectStore.getState().project;
   const byId = new Map(project.mediaLibrary.items.map((m) => [m.id, m] as const));
-  const now = Date.now();
-  const todo = nestedMediaNear(project, playhead)
-    .map((id) => byId.get(id))
-    .filter((m): m is NonNullable<typeof m> =>
-      !!m && !(m.blob instanceof Blob) && !!m.originalUrl && !inFlight.has(m.id)
-      && (now - (failed.get(m.id) ?? 0)) > RETRY_MS)
+  const ids = nestedMediaNear(project, playhead)
+    .filter((id) => { const m = byId.get(id); return !!m && !(m.blob instanceof Blob) && !!m.originalUrl; })
     .slice(0, MAX_PER_RUN);
-  let done = 0;
-  const queue = [...todo];
-  const worker = async () => {
-    while (queue.length) {
-      const m = queue.shift()!;
-      inFlight.add(m.id);
-      try {
-        const res = await fetch(rewriteToProxy(m.originalUrl!), { mode: "cors" });
-        if (!res.ok) throw new Error(String(res.status));
-        const blob = await res.blob();
-        if (blob.size > 0) { useProjectStore.getState().setMediaBlob(m.id, blob); done++; }
-      } catch {
-        failed.set(m.id, Date.now());
-      } finally {
-        inFlight.delete(m.id);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
-  return done;
+  // Queued in the shared download queue at "prefetch" priority, ranked by the
+  // time each clip is needed — so they never jump ahead of what is playing.
+  const at = nestedClipTimes(project);
+  const results = await Promise.all(ids.map((id) =>
+    fetchMediaBytes(byId.get(id), { kind: "prefetch", at: at.get(id) ?? playhead })));
+  return results.filter(Boolean).length;
+}
+
+/** First time each nested media item is needed on the master clock. */
+function nestedClipTimes(project: Project): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const c of [
+    ...expandCompoundPictures(project).flatMap((t) => t.clips),
+    ...flattenCompoundAudio(project).tracks.flatMap((t) => t.clips),
+  ]) {
+    if (!c.id.includes("::")) continue;
+    const prev = out.get(c.mediaId);
+    if (prev === undefined || c.startTime < prev) out.set(c.mediaId, c.startTime);
+  }
+  return out;
 }

@@ -5,6 +5,7 @@ import React, {
   useState,
   useMemo,
 } from "react";
+import { fetchMediaBytes, setPlaybackHint } from "../../services/media-fetch-scheduler";
 import { LiveGraphicLayer } from "./preview/LiveGraphicLayer";
 import { useLiveGraphicStore } from "../../stores/live-graphic-store";
 import {
@@ -452,34 +453,30 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const project = useProjectStore((state) => state.project);
   const getMediaItem = useProjectStore((state) => state.getMediaItem);
 
+  /**
+   * The bytes of a media item, through the shared download queue (see
+   * media-fetch-scheduler.ts): one download per item, nearest the playhead
+   * first, at most two at once, this device's stored copy used first.
+   * `at` is the timeline second the caller needs it for; omitted = now.
+   */
   const resolveMediaBlob = useCallback(
     async (
       mediaItem: ReturnType<typeof getMediaItem>,
+      at?: number,
     ): Promise<Blob | null> => {
       if (!mediaItem) return null;
       if (mediaItem.blob instanceof Blob) return mediaItem.blob;
-      if (!mediaItem.originalUrl) return null;
-
       const cached = remoteBlobCacheRef.current.get(mediaItem.id);
       if (cached) return cached;
-
-      try {
-        // Cross-origin hosts that lack CORS (Kie tempfile, R2 buckets,
-        // Grok aiquickdraw) get rewritten to /api/studio/media-proxy
-        // so the fetch doesn't trip the browser's CORS wall.
-        const response = await fetch(rewriteToProxy(mediaItem.originalUrl), {
-          mode: "cors",
-        });
-        if (!response.ok) return null;
-        const blob = await response.blob();
-        remoteBlobCacheRef.current.set(mediaItem.id, blob);
-        return blob;
-      } catch {
-        return null;
-      }
+      const blob = await fetchMediaBytes(mediaItem, { kind: "play", at });
+      if (blob) remoteBlobCacheRef.current.set(mediaItem.id, blob);
+      return blob;
     },
     [],
   );
+
+  // Keep the download queue told where the playhead is, so it can rank.
+  useEffect(() => useTimelineStore.subscribe((s) => setPlaybackHint(s.playheadPosition, s.playbackState === "playing")), []);
 
   // Get text clips from TitleEngine
   //
@@ -1334,7 +1331,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         if (!mediaItem || mediaItem.type === "image") continue; // images carry no audio
 
         const job = (async () => {
-          const mediaBlob = await resolveMediaBlob(mediaItem);
+          const mediaBlob = await resolveMediaBlob(mediaItem, clip.startTime);
           if (!mediaBlob) return;
           try {
             const audioBuffer = await loadAudioBuffer(
@@ -2710,7 +2707,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         return null;
       }
 
-      const blob = await resolveMediaBlob(mediaItem);
+      const blob = await resolveMediaBlob(mediaItem, clip.startTime);
       if (!blob) {
         return null;
       }
