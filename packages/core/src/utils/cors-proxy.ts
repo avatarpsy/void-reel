@@ -24,3 +24,21 @@ export function rewriteToProxy(rawUrl: string | null | undefined): string {
   if (parsed.origin === window.location.origin) return rawUrl;
   return `${window.location.origin}/api/studio/media-proxy?url=${encodeURIComponent(parsed.toString())}`;
 }
+
+/**
+ * The host app's single media downloader (the web editor registers its
+ * nearest-the-playhead scheduler here). Core code that needs a remote media
+ * file's bytes asks this first, so every download shares one queue and one
+ * copy instead of racing its own fetch.
+ */
+export type HostMediaFetcher = (
+  item: { id: string; originalUrl?: string | null },
+  hint: { audible?: boolean },
+) => Promise<Blob | null>;
+let hostMediaFetcher: HostMediaFetcher | null = null;
+export function setHostMediaFetcher(f: HostMediaFetcher | null): void {
+  hostMediaFetcher = f;
+}
+export function getHostMediaFetcher(): HostMediaFetcher | null {
+  return hostMediaFetcher;
+}

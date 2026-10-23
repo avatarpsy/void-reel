@@ -14,7 +14,7 @@ import { titleEngine } from "../text/title-engine";
 import { graphicsEngine } from "../graphics/graphics-engine";
 import { VideoEffectsEngine } from "./video-effects-engine";
 import { getMediaEngine } from "../media/mediabunny-engine";
-import { rewriteToProxy } from "../utils/cors-proxy";
+import { getHostMediaFetcher, rewriteToProxy } from "../utils/cors-proxy";
 import type {
   RenderedFrame,
   CompositeLayer,
@@ -2152,6 +2152,11 @@ export class VideoEngine {
     }
 
     const fetchPromise = (async (): Promise<Blob | null> => {
+      const host = getHostMediaFetcher();
+      if (host) {
+        const got = await host(mediaItem, {}).catch(() => null);
+        if (got && got.size > 0) return got;
+      }
       try {
         // Cross-origin assets without CORS headers (Kie tempfile, R2)
         // need to go through the same-origin /api/studio/media-proxy

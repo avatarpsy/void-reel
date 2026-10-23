@@ -63,3 +63,25 @@ describe("media fetch scheduler · nearest the playhead first", () => {
     expect(started[2]).toBe("u/r"); // prefetch at 40 (40.5) beats play at 50
   });
 });
+
+describe("media fetch scheduler · sound first", () => {
+  beforeEach(() => { _resetScheduler(); started.length = 0; resolvers.clear(); });
+  it("audio at the playhead jumps ahead of pictures and uses the spare slot", async () => {
+    setPlaybackHint(0, true);
+    void fetchMediaBytes(item("v1"), { kind: "play", at: 0 });
+    void fetchMediaBytes(item("v2"), { kind: "play", at: 0.1 });
+    void fetchMediaBytes(item("v3"), { kind: "play", at: 0.2 });
+    void fetchMediaBytes(item("n1"), { kind: "play", at: 0.3, audible: true });
+    await flush();
+    expect(started).toEqual(["u/v1", "u/v2", "u/n1"]);
+    expect(_schedulerState().active).toBe(3);
+  });
+  it("far-off audio does not take the spare slot", async () => {
+    setPlaybackHint(0, true);
+    void fetchMediaBytes(item("v1"), { kind: "play", at: 0 });
+    void fetchMediaBytes(item("v2"), { kind: "play", at: 0 });
+    void fetchMediaBytes(item("far"), { kind: "play", at: 60, audible: true });
+    await flush();
+    expect(started).toEqual(["u/v1", "u/v2"]);
+  });
+});

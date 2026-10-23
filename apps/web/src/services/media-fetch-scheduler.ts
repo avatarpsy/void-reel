@@ -1,3 +1,4 @@
+import { setHostMediaFetcher } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
 import { loadMediaBlobForProject, saveMediaBlob } from "./media-storage";
 import { fetchMediaBlob } from "./voidspace-loader";
@@ -33,6 +34,8 @@ interface Request {
   /** Timeline second this media is needed at (undefined = "now"). */
   at?: number;
   kind: FetchKind;
+  /** Carries the sound at `at` (narration, music, a video's own audio). */
+  audible?: boolean;
   waiters: Array<(b: Blob | null) => void>;
 }
 
@@ -53,25 +56,31 @@ export function setPlaybackHint(time: number, isPlaying: boolean): void {
 
 function priority(r: Request): number {
   const dist = r.at === undefined ? 0 : r.at + 0.001 < playhead ? (playhead - r.at) * 4 : r.at - playhead;
+  // Sound under or just ahead of the playhead beats every picture: a late
+  // frame is a held frame, late audio is silence.
+  if (r.kind === "play" && r.audible && dist < 8) return -1000 + dist;
   if (r.kind === "play") return dist;
   if (r.kind === "prefetch") return dist + 0.5;
   return 1e6 + dist; // thumbnails last
 }
 
-function pickNext(): Request | null {
+function pickNext(limit: number): Request | null {
   let best: Request | null = null;
   let bestP = Infinity;
   for (const r of queue.values()) {
     if (r.kind === "thumb" && playing) continue;
     const p = priority(r);
+    if (active >= limit && p >= 0) continue; // the spare slot is for urgent sound only
     if (p < bestP) { bestP = p; best = r; }
   }
   return best;
 }
 
 function pump(): void {
-  while (active < MAX_ACTIVE) {
-    const r = pickNext();
+  // MAX_ACTIVE downloads, plus one spare slot that only urgent sound may take,
+  // so the narration under the playhead never waits for two big videos.
+  while (active < MAX_ACTIVE + 1) {
+    const r = pickNext(MAX_ACTIVE);
     if (!r) return;
     queue.delete(r.id);
     active++;
@@ -110,7 +119,7 @@ function pump(): void {
  */
 export function fetchMediaBytes(
   item: { id: string; originalUrl?: string | null; blob?: Blob | null } | null | undefined,
-  opts: { kind: FetchKind; at?: number; projectId?: string } = { kind: "play" },
+  opts: { kind: FetchKind; at?: number; projectId?: string; audible?: boolean } = { kind: "play" },
 ): Promise<Blob | null> {
   if (!item) return Promise.resolve(null);
   if (item.blob instanceof Blob) return Promise.resolve(item.blob);
@@ -127,6 +136,7 @@ export function fetchMediaBytes(
       const rank = { play: 0, prefetch: 1, thumb: 2 } as const;
       if (rank[opts.kind] < rank[existing.kind]) existing.kind = opts.kind;
       if (opts.at !== undefined && (existing.at === undefined || Math.abs(opts.at - playhead) < Math.abs(existing.at - playhead))) existing.at = opts.at;
+      if (opts.audible) existing.audible = true;
       existing.waiters.push(resolve);
     } else {
       queue.set(item.id, {
@@ -135,6 +145,7 @@ export function fetchMediaBytes(
         projectId: opts.projectId ?? useProjectStore.getState().project.id ?? "",
         at: opts.at,
         kind: opts.kind,
+        audible: opts.audible,
         waiters: [resolve],
       });
     }
@@ -150,3 +161,6 @@ export function _schedulerState() {
 export function _resetScheduler(): void {
   queue.clear(); inFlight.clear(); done.clear(); active = 0; playhead = 0; playing = false;
 }
+
+// Core's own loaders (the audio graph, the frame engine) download through here too.
+setHostMediaFetcher((item, hint) => fetchMediaBytes(item, { kind: "play", audible: hint.audible }));

@@ -463,12 +463,13 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     async (
       mediaItem: ReturnType<typeof getMediaItem>,
       at?: number,
+      audible?: boolean,
     ): Promise<Blob | null> => {
       if (!mediaItem) return null;
       if (mediaItem.blob instanceof Blob) return mediaItem.blob;
       const cached = remoteBlobCacheRef.current.get(mediaItem.id);
       if (cached) return cached;
-      const blob = await fetchMediaBytes(mediaItem, { kind: "play", at });
+      const blob = await fetchMediaBytes(mediaItem, { kind: "play", at, audible });
       if (blob) remoteBlobCacheRef.current.set(mediaItem.id, blob);
       return blob;
     },
@@ -1331,7 +1332,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         if (!mediaItem || mediaItem.type === "image") continue; // images carry no audio
 
         const job = (async () => {
-          const mediaBlob = await resolveMediaBlob(mediaItem, clip.startTime);
+          const mediaBlob = await resolveMediaBlob(mediaItem, clip.startTime, true);
           if (!mediaBlob) return;
           try {
             const audioBuffer = await loadAudioBuffer(
