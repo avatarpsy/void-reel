@@ -538,6 +538,16 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     pictureTracksRef.current = expandCompoundPictures(project);
     nestedOverlaysRef.current = expandCompoundOverlays(project);
   }, [timelineTracks, project.compoundClips]);
+  // Download what is inside nested sequences around the playhead, nearest
+  // first, in the background (bounded; see nest-prefetch.ts). Re-runs when the
+  // playhead moves into a new 10 s bucket or the sequences change.
+  const prefetchBucket = useTimelineStore((s) => Math.floor(s.playheadPosition / 10));
+  useEffect(() => {
+    if (!project.compoundClips?.length) return;
+    void import("../../services/nest-prefetch").then(({ prefetchNestedMedia }) =>
+      prefetchNestedMedia(prefetchBucket * 10));
+  }, [project.compoundClips, prefetchBucket]);
+
   // The RAM cache's own hash (below) covers the master's tracks and captions,
   // not what is INSIDE a sequence: an edit made in a sequence tab left the
   // master playing its pre-edit frames. A new compound list means new frames.
@@ -1282,44 +1292,48 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     [getMediaItem, isMuted, resolveMediaBlob],
   );
 
-  const preDecodeAllAudioBuffers = useCallback(async (): Promise<void> => {
+  /**
+   * DECODE THE AUDIO AROUND THE PLAYHEAD, NOT ALL OF IT.
+   *
+   * Play used to await a decode of EVERY clip's audio first — and for a film
+   * whose media is remote (a compiled project, or another project inserted as
+   * a nested sequence) that meant downloading every video and narration file
+   * before the first frame. On a 76-video nest, play simply never started.
+   *
+   * Now only the window [from, to] is decoded; callers wait a short while at
+   * most, and playback keeps the window ahead of itself (see the scheduler).
+   * A clip whose audio arrives late joins mid-clip at the right offset — the
+   * graph schedules from the current position. One decode per media key ever
+   * (in flight or done), and media without decodable audio is remembered so a
+   * silent video is not re-downloaded on every tick.
+   */
+  const audioDecodeInFlightRef = useRef(new Map<string, Promise<void>>());
+  const audioUndecodableRef = useRef(new Set<string>());
+  const preDecodeAudioWindow = useCallback((from: number, to: number): Promise<void> => {
     // FLATTENED: narration inside a nested sequence must be decoded too, or
     // the scheduler finds no buffer and the sequence plays silent.
-    const tracks = audibleTracks();
-    const audioTracks = tracks.filter((t) => t.type === "audio" && !t.hidden);
-    const videoTracks = tracks.filter(
-      (t) => (t.type === "video" || t.type === "image") && !t.hidden,
+    const tracks = audibleTracks().filter(
+      (t) => (t.type === "audio" || t.type === "video" || t.type === "image") && !t.hidden,
     );
 
     if (!audioGraphRef.current) {
       audioGraphRef.current = getRealtimeAudioGraph();
     }
-    const audioGraph = audioGraphRef.current;
-    const audioContext = audioGraph.getAudioContext();
+    const audioContext = audioGraphRef.current.getAudioContext();
 
-    const allTracks = [...audioTracks, ...videoTracks];
-
-    // Decode in PARALLEL — this runs at play start and used to be a serial
-    // await-per-clip loop, so pressing Play on a long timeline stalled for
-    // the sum of every clip's fetch+decode. Dedupe by cache key so the same
-    // media on multiple clips decodes once.
     const jobs: Promise<void>[] = [];
-    const inFlight = new Set<string>();
-    for (const track of allTracks) {
+    for (const track of tracks) {
       for (const clip of track.clips) {
+        if (clip.startTime + clip.duration < from || clip.startTime > to) continue;
         const cacheKey = getAudioBufferCacheKey(clip.mediaId, clip.audioTrackIndex);
-        if (audioBufferCacheRef.current.has(cacheKey) || inFlight.has(cacheKey)) {
-          continue;
-        }
+        if (audioBufferCacheRef.current.has(cacheKey) || audioUndecodableRef.current.has(cacheKey)) continue;
+        const pending = audioDecodeInFlightRef.current.get(cacheKey);
+        if (pending) { jobs.push(pending); continue; }
 
         const mediaItem = getMediaItem(clip.mediaId);
-        if (!mediaItem) {
-          continue;
-        }
-        if (mediaItem.type === "image") continue; // images carry no audio
+        if (!mediaItem || mediaItem.type === "image") continue; // images carry no audio
 
-        inFlight.add(cacheKey);
-        jobs.push((async () => {
+        const job = (async () => {
           const mediaBlob = await resolveMediaBlob(mediaItem);
           if (!mediaBlob) return;
           try {
@@ -1328,17 +1342,27 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
               mediaBlob,
               clip.audioTrackIndex ?? 0,
             );
-            if (audioBuffer) {
-              audioBufferCacheRef.current.set(cacheKey, audioBuffer);
-            }
+            if (audioBuffer) audioBufferCacheRef.current.set(cacheKey, audioBuffer);
+            else audioUndecodableRef.current.add(cacheKey);
           } catch {
-            /* undecodable clip — scheduler skips it */
+            audioUndecodableRef.current.add(cacheKey); // no audio track — scheduler skips it
           }
-        })());
+        })().finally(() => audioDecodeInFlightRef.current.delete(cacheKey));
+        audioDecodeInFlightRef.current.set(cacheKey, job);
+        jobs.push(job);
       }
     }
-    await Promise.all(jobs);
+    return Promise.all(jobs).then(() => undefined);
   }, [getMediaItem, resolveMediaBlob]);
+
+  /** Start-of-play: decode just ahead of the playhead, never wait long. */
+  const preDecodeAllAudioBuffers = useCallback(async (): Promise<void> => {
+    const at = getMasterClock().currentTime || useTimelineStore.getState().playheadPosition || 0;
+    await Promise.race([
+      preDecodeAudioWindow(at - 2, at + 30),
+      new Promise((r) => setTimeout(r, 1200)),
+    ]);
+  }, [preDecodeAudioWindow]);
 
   /**
    * What can make a sound, with nested sequences expanded (offset, trimmed,
@@ -1360,6 +1384,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     return result;
   }, []);
 
+  const lastLookaheadRef = useRef(-Infinity);
   const getAudioClipsForScheduler = useCallback(
     (time: number): AudioClipSchedule[] => {
       const projectStore = useProjectStore.getState();
@@ -1378,6 +1403,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
        * the ordinary timeline does not allocate on a hot path.
        */
       const tracks = audibleTracks();
+      // Keep the decode window ahead of playback (throttled; never awaited).
+      if (time - lastLookaheadRef.current > 2 || time < lastLookaheadRef.current) {
+        lastLookaheadRef.current = time;
+        void preDecodeAudioWindow(time - 2, time + 30);
+      }
 
       const tracksWithAudio = tracks.filter(
         (t) => (t.type === "audio" || t.type === "video") && !t.hidden && !t.muted,
@@ -2053,6 +2083,15 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       }
 
       if (allVideoClips.length === 0) return { canUse: false, clips: [] };
+
+      // The native path downloads EVERY remaining clip's file before the first
+      // frame (it builds a <video> per media up front). With remote media not
+      // yet downloaded — a compiled film opened fresh — that is seconds to
+      // minutes of a frozen Play button (measured: never started within 9 s on
+      // 76 remote clips). The compositor path opens decoders lazily around the
+      // playhead and starts in ~1.5 s, so remote-heavy timelines use it.
+      const remoteAhead = allVideoClips.filter(({ mediaItem }) => !(mediaItem.blob instanceof Blob)).length;
+      if (remoteAhead > 2) return { canUse: false, clips: [] };
 
       allVideoClips.sort((a, b) => a.clip.startTime - b.clip.startTime);
 
@@ -2807,14 +2846,32 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
 
       await preCacheAllImageBitmaps();
 
-      for (const { clip, trackIndex } of initialClips) {
-        if (!playbackResourcesRef.current.has(clip.id)) {
-          const resources = await initClipResources(clip, trackIndex);
-          if (resources) {
-            playbackResourcesRef.current.set(clip.id, resources);
-          }
-        }
-      }
+      // Open decoders for what is on screen, but never hold PLAY hostage to a
+      // download: remote media (a compiled film, a project inserted as a
+      // nested sequence) can take seconds to arrive. Wait briefly, then start
+      // the clock; a decoder that lands later joins on the next frame (the
+      // loop draws the held frame until then).
+      // Audio around the playhead decodes IN PARALLEL with the picture's
+      // decoders below — the two short waits overlap instead of adding up.
+      const audioWarm = preDecodeAllAudioBuffers();
+      const pendingInitial = new Map<string, Promise<void>>();
+      const initialInits = initialClips
+        .filter(({ clip }) => !playbackResourcesRef.current.has(clip.id))
+        .map(({ clip, trackIndex }) => {
+          const job = initClipResources(clip, trackIndex).then((resources) => {
+            if (resources && !playbackResourcesRef.current.has(clip.id)) {
+              playbackResourcesRef.current.set(clip.id, resources);
+            } else {
+              resources?.input[Symbol.dispose]?.();
+            }
+          }).catch(() => { /* the loop retries */ });
+          pendingInitial.set(clip.id, job);
+          return job;
+        });
+      await Promise.race([
+        Promise.all(initialInits),
+        new Promise((r) => setTimeout(r, 1200)),
+      ]);
 
       const hasTextOrShapeContent =
         activeTextClips.length > 0 || activeShapeClips.length > 0;
@@ -2828,7 +2885,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         return;
       }
 
-      await preDecodeAllAudioBuffers();
+      await audioWarm;
 
       if (!audioGraphRef.current) {
         audioGraphRef.current = getRealtimeAudioGraph();
@@ -2900,6 +2957,12 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       // in the background, and a lookahead prewarms decoders BEFORE the
       // playhead reaches them, so boundaries cost nothing.
       const initInFlight = new Map<string, Promise<void>>();
+      // Decoders still opening from the start-of-play wait above: the loop
+      // must not open a second one for the same clip.
+      for (const [id, job] of pendingInitial) {
+        initInFlight.set(id, job);
+        void job.finally(() => initInFlight.delete(id));
+      }
       const kickInitClip = (
         clip: Parameters<typeof initClipResources>[0],
         trackIndex: number,

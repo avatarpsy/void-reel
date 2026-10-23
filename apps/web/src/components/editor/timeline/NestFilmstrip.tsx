@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo } from "react";
-import type { Clip, CompoundClip, MediaItem } from "@openreel/core";
+import { expandCompoundPictures, type Clip, type CompoundClip, type MediaItem, type Project } from "@openreel/core";
 import { useProjectStore } from "../../../stores/project-store";
 import { useTimelineStore } from "../../../stores/timeline-store";
 import { ensureMediaFilmstrip } from "../../../services/filmstrip-service";
@@ -13,11 +13,17 @@ const MARGIN = 1024;
 /**
  * The picture inside a nested sequence, drawn the way a video clip draws its
  * own: fixed 64px filmstrip tiles, each the frame at that point of the inner
- * clip's source. Every visible picture track inside is painted bottom-up, so
- * the strip shows what the sequence shows (a graphic over a shot sits on top).
+ * clip's source.
  *
- * The filmstrips are the same per-media strips ordinary clips use, generated
- * on demand here for inner media that has never been on the master.
+ * The inside is resolved with the SAME expansion the playback loop uses
+ * (`expandCompoundPictures`): trimmed to the instance's in/out, layered
+ * bottom-up, and RECURSIVE — a project inserted as a sequence is itself made
+ * of sequences, and drawing only one level showed an empty bar.
+ *
+ * Filmstrips are the same per-media strips ordinary clips use (remote media
+ * resolves through the media proxy). Only what is on screen is drawn, and
+ * only the media on screen is asked for a strip — a 76-video nest must not
+ * download 76 files to draw one screenful.
  */
 export const NestFilmstrip: React.FC<{
   nest: CompoundClip;
@@ -25,66 +31,61 @@ export const NestFilmstrip: React.FC<{
   pixelsPerSecond: number;
 }> = ({ nest, instance, pixelsPerSecond }) => {
   const items = useProjectStore((s) => s.project.mediaLibrary.items);
+  const compounds = useProjectStore((s) => s.project.compoundClips);
   const setMediaFilmstrip = useProjectStore((s) => s.setMediaFilmstrip);
   const projectId = useProjectStore((s) => s.project.id);
 
   const byId = useMemo(() => new Map(items.map((m) => [m.id, m] as const)), [items]);
 
-  // Pictures bottom-up: a lower array index paints on top.
-  const layers = useMemo(
-    () =>
-      nest.content.tracks
-        .map((t, index) => ({ t, index }))
-        .filter(({ t }) => (t.type === "video" || t.type === "image") && !t.hidden)
-        .sort((a, b) => b.index - a.index)
-        .map(({ t }) => t),
-    [nest],
-  );
-
-  // Make sure every inner video has a filmstrip, exactly as a clip on the
-  // master would ask for its own.
-  useEffect(() => {
-    let cancelled = false;
-    for (const t of layers) {
-      for (const c of t.clips) {
-        const m = byId.get(c.mediaId);
-        if (!m || m.type !== "video" || (m.filmstripThumbnails?.length ?? 0) > 0) continue;
-        void ensureMediaFilmstrip(m, projectId).then((thumbs) => {
-          if (!cancelled && thumbs && thumbs.length) setMediaFilmstrip(m.id, thumbs);
-        });
-      }
-    }
-    return () => { cancelled = true; };
-  }, [layers, byId, projectId, setMediaFilmstrip]);
+  // The instance's inner picture at MASTER time, bottom layer first.
+  const layers = useMemo(() => {
+    // The strip shows the CONTENT; the instance's own look (transform, effects)
+    // is irrelevant here, so expand it as a plain instance.
+    const plain = { ...instance, transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 }, effects: [], keyframes: [] } as Clip;
+    const solo = {
+      timeline: { tracks: [{ id: "__nest", type: "video", name: "", clips: [plain], transitions: [], locked: false, hidden: false, muted: false, solo: false }], subtitles: [], duration: 0, markers: [] },
+      compoundClips: compounds ?? [nest],
+    } as unknown as Project;
+    return expandCompoundPictures(solo)
+      .filter((t) => (t.type === "video" || t.type === "image") && !t.hidden && t.id !== "__nest")
+      .reverse();
+  }, [instance, compounds, nest]);
 
   const pps = pixelsPerSecond || 1;
-  const offset = instance.inPoint || 0;
-  const windowEnd = offset + instance.duration;
+  const clipLeftPx = instance.startTime * pps;
 
-  // VIRTUALISED: only what is on screen (plus a margin) is drawn. A 25-minute
-  // film at normal zoom is ~75,000px of filmstrip; drawing all of it cost
-  // thousands of DOM tiles per nest. The window is in this clip's own px.
+  // VIRTUALISED: only what is on screen (plus a margin) is drawn.
   const scrollBucket = useTimelineStore((s) => Math.floor(s.scrollX / BUCKET));
   const viewportWidth = useTimelineStore((s) => s.viewportWidth) || 2000;
-  const clipLeftPx = instance.startTime * pps;
   const view = {
     from: scrollBucket * BUCKET - MARGIN - clipLeftPx,
     to: scrollBucket * BUCKET + BUCKET + viewportWidth + MARGIN - clipLeftPx,
   };
+  const visible = layers.flatMap((t) =>
+    t.clips
+      .map((c) => ({ c, left: (c.startTime - instance.startTime) * pps, key: `${t.id}:${c.id}` }))
+      .filter(({ c, left }) => left < view.to && left + c.duration * pps > view.from),
+  );
+
+  // Strips for the media on screen only.
+  const visibleMediaKey = [...new Set(visible.map(({ c }) => c.mediaId))].join("|");
+  useEffect(() => {
+    let cancelled = false;
+    for (const id of visibleMediaKey ? visibleMediaKey.split("|") : []) {
+      const m = byId.get(id);
+      if (!m || m.type !== "video" || (m.filmstripThumbnails?.length ?? 0) > 0) continue;
+      void ensureMediaFilmstrip(m, projectId).then((thumbs) => {
+        if (!cancelled && thumbs && thumbs.length) setMediaFilmstrip(m.id, thumbs);
+      });
+    }
+    return () => { cancelled = true; };
+  }, [visibleMediaKey, byId, projectId, setMediaFilmstrip]);
 
   return (
     <div className="absolute inset-0 overflow-hidden pointer-events-none" data-nest-filmstrip>
-      {layers.flatMap((t) =>
-        t.clips
-          .filter((c) => c.startTime < windowEnd && c.startTime + c.duration > offset)
-          .filter((c) => {
-            const l = (c.startTime - offset) * pps;
-            return l < view.to && l + c.duration * pps > view.from;
-          })
-          .map((c) => (
-            <Segment key={`${t.id}:${c.id}`} clip={c} media={byId.get(c.mediaId)} left={(c.startTime - offset) * pps} pps={pps} view={view} />
-          )),
-      )}
+      {visible.map(({ c, left, key }) => (
+        <Segment key={key} clip={c} media={byId.get(c.mediaId)} left={left} pps={pps} view={view} />
+      ))}
     </div>
   );
 };
