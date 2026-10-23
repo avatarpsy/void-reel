@@ -500,7 +500,26 @@ describe("ExportEngine", () => {
       expect(mockRenderAudio).toHaveBeenCalled();
       expect((mockRenderAudio.mock.calls[0]![0] as Project).compoundClips?.[0]?.id).toBe("seq-A");
     });
+    it("opens a sequential export decoder for media used only INSIDE a nested sequence", async () => {
+      // Without one, each nested frame took the one-off decode path; a long
+      // nested export grew past 20 GB.
+      const project = createMockProject({
+        mediaLibrary: { items: [{ id: "inner-vid", name: "v", type: "video", blob: new Blob([new Uint8Array(4)]), metadata: { duration: 6 } } as any] },
+        timeline: createMockTimeline({
+          tracks: [createMockTrack({ clips: [createMockClip({ id: "inst", mediaId: "compound:S", metadata: { compoundClipId: "S" }, duration: 6, outPoint: 6 })] })],
+          duration: 6,
+        }),
+        compoundClips: [{ id: "S", name: "S", color: "#000", createdAt: 0, modifiedAt: 0, content: { duration: 6, clips: [], tracks: [createMockTrack({ clips: [createMockClip({ id: "a", mediaId: "inner-vid", duration: 6, outPoint: 6 })] })] } }],
+      });
+      (mockMediaEngine as any).createExportDecoder.mockClear();
+      await exportEngine.initialize();
+      const writableStream = { seek: vi.fn().mockResolvedValue(undefined), write: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockResolvedValue(undefined), abort: vi.fn().mockResolvedValue(undefined) } as unknown as FileSystemWritableFileStream;
+      const gen = exportEngine.exportVideo(project, { ...DEFAULT_VIDEO_SETTINGS, frameRate: 1, width: 640, height: 360 }, writableStream);
+      while (!(await gen.next()).done) { /* drain */ }
+      expect((mockMediaEngine as any).createExportDecoder.mock.calls.map((c: any[]) => c[0])).toContain("inner-vid");
+    });
   });
+
 
   describe("dispose", () => {
     it("should reset state on dispose", () => {

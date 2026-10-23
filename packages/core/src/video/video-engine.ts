@@ -851,7 +851,7 @@ export class VideoEngine {
           (tc) => tc.trackId === track.id,
         );
         for (const textClip of trackTextClips) {
-          this.renderTextClipToCanvasCtx(ctx, textClip, time, width, height);
+          this.renderTextClipToCanvasCtx(ctx, textClip, time, width, height, settings.width, settings.height);
         }
       }
     }
@@ -1022,16 +1022,29 @@ export class VideoEngine {
     time: number,
     width: number,
     height: number,
+    projectWidth: number = width,
+    projectHeight: number = height,
   ): void {
     const clipLocalTime = time - textClip.startTime;
+    /**
+     * Font sizes are in PROJECT pixels. Laid out at the output size, a caption
+     * in a 320px-wide export came out six times too large relative to the
+     * picture, while the same caption inside a nested sequence (rendered at
+     * project size, then scaled) was right. Lay out at project size, then
+     * scale — exactly as the picture is.
+     */
     const result = titleEngine.renderText(
       textClip,
-      width,
-      height,
+      projectWidth,
+      projectHeight,
       clipLocalTime,
     );
 
-    ctx.drawImage(result.canvas, 0, 0);
+    if (projectWidth === width && projectHeight === height) {
+      ctx.drawImage(result.canvas, 0, 0);
+    } else {
+      ctx.drawImage(result.canvas, 0, 0, width, height);
+    }
   }
 
   private async renderShapeClipToCanvasCtx(
