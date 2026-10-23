@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect, useLayoutEffect, useMemo } from "re
 import { flushSync } from "react-dom";
 import { Image } from "lucide-react";
 import type { Clip, Track } from "@openreel/core";
+import { compoundIdOfClip } from "@openreel/core";
 import { useProjectStore } from "../../../stores/project-store";
 import { useUIStore } from "../../../stores/ui-store";
 import { useTimelineStore } from "../../../stores/timeline-store";
@@ -154,6 +155,31 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
   const isAudio = track.type === "audio";
   const isImage = track.type === "image";
   const clipStyle = getClipStyle(track.type);
+  // A nested sequence looks like any clip: its colour, its name, and the
+  // pictures inside it. Double-click opens it as a timeline tab.
+  const nestId = compoundIdOfClip(clip);
+  const nest = useProjectStore((s) =>
+    nestId ? s.project.compoundClips?.find((c) => c.id === nestId) : undefined);
+  const openSequence = useProjectStore((s) => s.openSequence);
+  const mediaItems = useProjectStore((s) => s.project.mediaLibrary.items);
+  const nestTiles = useMemo(() => {
+    if (!nest) return [];
+    const pictureTracks = nest.content.tracks.filter(
+      (t) => (t.type === "video" || t.type === "image") && !t.id.startsWith("track-take-"),
+    );
+    const main = pictureTracks.find((t) => t.id === "track-video") ?? pictureTracks[pictureTracks.length - 1];
+    if (!main) return [];
+    const byId = new Map(mediaItems.map((m) => [m.id, m] as const));
+    return main.clips.map((c) => {
+      const m = byId.get(c.mediaId);
+      return {
+        id: c.id,
+        start: c.startTime,
+        duration: c.duration,
+        url: m?.thumbnailUrl || m?.filmstripThumbnails?.[0]?.url || "",
+      };
+    });
+  }, [nest, mediaItems]);
 
   const handleClick = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
@@ -580,7 +606,7 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
   // inside render, which the ErrorBoundary turned into "timeline failed to
   // load" for the WHOLE project — one bad clip taking down every good one.
   // Degrade to a placeholder label instead.
-  const clipName = mediaItem?.name || clip.mediaId?.slice(0, 8) || "untitled clip";
+  const clipName = nest?.name || mediaItem?.name || clip.mediaId?.slice(0, 8) || "untitled clip";
 
   const isInteracting = isDragging || isTrimming || isSlipping || fadeDrag !== null;
 
@@ -686,6 +712,8 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
           onMouseEnter={(e) => { setHovered(true); setAltHeld(e.altKey); }}
           onMouseLeave={() => { setHovered(false); setAltHeld(false); }}
           onClick={handleClick}
+          onDoubleClick={nest ? (e) => { e.stopPropagation(); openSequence(nest.id); } : undefined}
+          data-nest-id={nest?.id}
           onMouseDown={handleMouseDown}
           className={`clip-component group absolute top-1 bottom-1 rounded-lg overflow-hidden shadow-sm ${
             isDragging
@@ -705,6 +733,7 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
             width: `${width}px`,
             ...(isSlipping || (altHeld && slippable && !isDragging) ? { cursor: SLIP_CURSOR } : {}),
             ...(isSlipping ? { zIndex: 20 } : {}),
+            ...(nest ? { backgroundColor: `${nest.color}40`, borderColor: nest.color } : {}),
             willChange: isInteracting ? 'transform, width' : 'auto',
             transition: isInteracting ? 'none' : 'opacity 150ms, box-shadow 150ms',
             pointerEvents: isDragging ? 'none' : 'auto',
@@ -734,8 +763,25 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
           one poster with bg-cover rescaled it as the clip width changed and
           read as a confusing ZOOM on trim. The lazy generator fills the real
           strip in a moment. */}
-      {isVideo && !hasFilmstrip && (
+      {isVideo && !hasFilmstrip && !nest && (
         <div className="absolute inset-0 bg-gradient-to-r from-primary/15 to-primary/5 pointer-events-none" />
+      )}
+
+      {/* A nest shows the pictures inside it, where they sit in it. */}
+      {nest && (
+        <div className="absolute inset-0 overflow-hidden pointer-events-none">
+          {nestTiles.map((tile) => tile.url ? (
+            <div
+              key={tile.id}
+              className="absolute top-0 bottom-0 bg-cover bg-center opacity-60 border-r border-black/30"
+              style={{
+                left: `${(tile.start - (clip.inPoint || 0)) * pixelsPerSecond}px`,
+                width: `${tile.duration * pixelsPerSecond}px`,
+                backgroundImage: `url(${tile.url})`,
+              }}
+            />
+          ) : null)}
+        </div>
       )}
 
       {isImage && (

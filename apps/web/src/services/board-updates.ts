@@ -29,6 +29,7 @@
  * batch delivered live and then drained again on the next open is a no-op the
  * second time ("unchanged"), so delivery can be at-least-once.
  */
+import { inSequence, sequenceOfClip } from "./sequence-context";
 import type { Clip, MediaItem, Project, Track } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
 import { replaceClipTake } from "./replace-clip-take";
@@ -537,7 +538,33 @@ async function applyReorder(u: BoardUpdate): Promise<BoardUpdateResult> {
   };
 }
 
+/**
+ * The sequence a shot lives in (`null` = master, `undefined` = nowhere).
+ * Board-compiled films nest each screenplay sequence, so a shot's clip is
+ * usually INSIDE one; its update has to be applied there.
+ */
+function sequenceOfShot(shotId: string): string | null | undefined {
+  if (!shotId) return undefined;
+  for (const id of [`clip-video-${shotId}`, `clip-image-${shotId}`]) {
+    const at = sequenceOfClip(id);
+    if (at !== undefined) return at;
+  }
+  const p = store().getCanonicalProject();
+  if (p.timeline.tracks.some((t) => t.clips.some((c) => c.shotId === shotId))) return null;
+  for (const comp of p.compoundClips ?? []) {
+    if (comp.content.tracks.some((t) => t.clips.some((c) => c.shotId === shotId))) return comp.id;
+  }
+  return undefined;
+}
+
 export async function applyBoardUpdate(u: BoardUpdate): Promise<BoardUpdateResult> {
+  // Reorder is a master-timeline operation; everything else follows its shot.
+  const where = u?.kind && u.kind !== "reorder" ? sequenceOfShot(u.shotId ?? "") : undefined;
+  if (where !== undefined) return inSequence(where, () => applyBoardUpdateHere(u));
+  return applyBoardUpdateHere(u);
+}
+
+async function applyBoardUpdateHere(u: BoardUpdate): Promise<BoardUpdateResult> {
   try {
     switch (u?.kind) {
       case "take": return await applyPicture(u, "video");

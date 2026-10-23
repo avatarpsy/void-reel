@@ -1,4 +1,5 @@
 import './TimelineToolbar.css';
+import { SequenceTabs } from "./timeline/SequenceTabs";
 import React, {
   useRef,
   useCallback,
@@ -1499,6 +1500,10 @@ export const Timeline: React.FC = () => {
             swallow that row; the row now has a floor, so the workaround is no
             longer needed — and this toolbar is edit tools + zoom, one purpose
             per end, with nothing stranded in the middle. */}
+
+        {/* Sequence tabs (Master + open nests) take the middle — empty space
+            until a sequence is opened, so nothing at either end moves. */}
+        <SequenceTabs />
 
         {/* Zoom, as one continuous control.
             The track-height toggle is gone — tracks are compact by default and

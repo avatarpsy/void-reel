@@ -261,6 +261,8 @@ export const Toolbar: React.FC = () => {
     async (videoSettings: Partial<VideoExportSettings>, _ext: string, writableStream: FileSystemWritableFileStream) => {
       const engine = getExportEngine();
       await engine.initialize();
+      // Export is always the MASTER: an open sequence tab is folded back in.
+      const project = useProjectStore.getState().getCanonicalProject();
 
       // Preflight: rehydrate any media items whose blob never finished
       // loading (or got dropped). Without this, the audio engine logs
