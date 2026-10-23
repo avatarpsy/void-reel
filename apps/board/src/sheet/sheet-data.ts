@@ -77,8 +77,31 @@ export interface ShotPicture {
   /** Full quality, for the big view and the cell's value. */
   url: string;
   name: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'audio';
   note?: string;
+}
+
+const VIDEO_EXT = /\.(mp4|mov|webm|m4v|ogv)(?:[?#]|$)/i;
+const AUDIO_EXT = /\.(mp3|m4a|wav|aac|ogg|oga|opus|flac)(?:[?#]|$)/i;
+
+/** What a media link is, from its file name. Anything else shows as a picture. */
+export function mediaKind(url: string): ShotPicture['kind'] {
+  return VIDEO_EXT.test(url) ? 'video' : AUDIO_EXT.test(url) ? 'audio' : 'image';
+}
+
+/** A plain media column's cell (links, one per line) as items to show and play. `resolve` turns a
+ *  stored value into a loadable https URL ('' when it is not one). */
+export function cellMedia(value: CellValue, resolve: (v: string) => string): ShotPicture[] {
+  if (typeof value !== 'string' || !value.trim()) return [];
+  const out: ShotPicture[] = [];
+  for (const line of value.split(/\n+/)) {
+    const url = resolve(line.trim());
+    if (!url) continue;
+    let name = url.split('?')[0]!.split('#')[0]!.split('/').pop() || '';
+    try { name = decodeURIComponent(name); } catch { /* keep it as it is */ }
+    out.push({ src: url, url, name, kind: mediaKind(url) });
+  }
+  return out;
 }
 
 const PICTURE_ROLE: Record<PictureField, string> = {

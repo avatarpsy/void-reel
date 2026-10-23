@@ -625,3 +625,27 @@ voidspace-sheet { display: block; width: 100%; height: 100%; }
 .vsc-card__status { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; }
 .vsc-card__author { font-size: 12px; color: var(--vs-warn); }
 .vsc-send { margin: 4px 0 12px; }
+
+/* PLAYABLE MEDIA in media columns: a clip shows its first frame, sound shows a chip; a click plays it in the viewer. */
+.vsg-vthumb { position: relative; display: inline-block; flex: none; height: min(calc(var(--vsg-row-h, 34px) - 8px), 400px); aspect-ratio: 16 / 9; border-radius: 4px; overflow: hidden; background: #0b0c0f; cursor: pointer; }
+.vsg-vthumb video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.vsg-vthumb.is-broken video { opacity: 0.2; }
+.vsg-vthumb__play { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; pointer-events: none; }
+.vsg-vthumb__play svg { width: 18px; height: 18px; padding: 5px; box-sizing: content-box; border-radius: 50%; background: rgba(0, 0, 0, 0.55); transition: transform 0.15s ease, background 0.15s ease; }
+.vsg-vthumb:hover .vsg-vthumb__play svg { transform: scale(1.12); background: var(--vs-accent, #4A9BD9); }
+.vsg-aud { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-width: 0; height: 24px; padding: 0 8px 0 6px; border-radius: 12px;
+  background: color-mix(in srgb, var(--vs-accent, #4A9BD9) 14%, transparent); color: var(--vs-text); cursor: pointer; font-size: 12px; flex: none;
+  border: 1px solid color-mix(in srgb, var(--vs-accent, #4A9BD9) 30%, transparent); transition: background 0.15s ease; }
+.vsg-aud:hover { background: color-mix(in srgb, var(--vs-accent, #4A9BD9) 26%, transparent); }
+.vsg-aud__ic { display: inline-flex; color: var(--vs-accent, #4A9BD9); }
+.vsg-aud__t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.vsg-aud__play { display: inline-flex; color: var(--vs-text-dim); }
+.vsg-aud-stage { width: min(560px, 88%); display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; }
+.vsg-aud-stage__art { width: min(320px, 60vw); aspect-ratio: 1; border-radius: 16px; display: grid; place-items: center;
+  background: radial-gradient(ellipse at 30% 20%, #4A9BD9 0%, #2F6FA3 45%, #141a33 100%); background-size: cover; background-position: center;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); }
+.vsg-aud-stage__ic { color: #fff; transform: scale(3.2); opacity: 0.9; }
+.vsg-aud-stage__name { font-size: 14px; color: #e8ebf3; text-align: center; overflow-wrap: anywhere; }
+.vsg-aud-stage audio { width: 100%; }
+.vsg-viewer__open { margin-top: 14px; font-size: 12.5px; color: var(--vs-accent, #4A9BD9); text-decoration: none; }
+.vsg-viewer__open:hover { text-decoration: underline; }

@@ -29,7 +29,7 @@ import * as Y from 'yjs';
 import {
   type CellValue, type ColumnType, type DisplayRow, type SheetColumn, type ShotPicture,
   type StatusChoice, COLUMN_TYPES, MULTI_SEPARATOR, ROW_HEIGHT, SHEET_LIMITS, cellText, formatDuration,
-  isPictureField, picturesValue, readTabs, shotPictures,
+  isPictureField, picturesValue, readTabs, shotPictures, cellMedia,
 } from './sheet-data';
 import {
   type CellWrite, type TabSnapshot, SheetError, addColumn, addRows, addRowsPaced, coerce, deleteColumn,
@@ -127,6 +127,15 @@ function initials(name: string): string {
   const parts = name.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean);
   return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase() || '?';
 }
+
+/** A media column the person fills with links (not one of the shot card's bound picture fields). */
+function isPlainMedia(col: SheetColumn): boolean {
+  return col.type === 'media' && !col.bind;
+}
+
+/** Inline glyphs for media tiles: a waveform for sound, a play triangle for clips. */
+const WAVE_SVG = html`<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 10v4M7 7v10M11 4v16M15 8v8M19 6v12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
+const PLAY_SVG = html`<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg>`;
 
 function mediaSrc(v: string): string {
   if (isMediaRef(v)) return decodeMediaRef(v)?.src ?? '';
@@ -302,6 +311,7 @@ export class SheetGrid {
 
   /** A shot's pictures for a picture column; [] for anything else. */
   private pictures(row: DisplayRow | undefined, col: SheetColumn | undefined): ShotPicture[] {
+    if (row && !row.removed && col && isPlainMedia(col)) return cellMedia(this.value(row, col), mediaSrc);
     if (!row?.shotId || row.removed || !col || !isPictureField(col.bind) || this.snap?.tab.binding?.kind !== 'shots') return [];
     const p = this.std.store.getBlock(row.shotId)?.model.props as Record<string, unknown> | undefined;
     return shotPictures(p?.media, col.bind);
@@ -826,8 +836,10 @@ export class SheetGrid {
     const stop = () => { e.preventDefault(); e.stopPropagation(); };
     if (this.pop && k === 'Escape') { stop(); this.pop = null; this.schedule(); return; }
     if (this.pop?.kind === 'viewer') {
-      if (k === 'ArrowLeft' || k === 'ArrowUp') { stop(); this.stepViewer(-1); return; }
-      if (k === 'ArrowRight' || k === 'ArrowDown' || k === ' ') { stop(); this.stepViewer(1); return; }
+      if (k === 'ArrowLeft') { stop(); this.stepViewer(-1); return; }
+      if (k === 'ArrowRight') { stop(); this.stepViewer(1); return; }
+      if (k === 'ArrowUp' || k === 'ArrowDown') { stop(); this.stepViewerRow(k === 'ArrowUp' ? -1 : 1); return; }
+      if (k === ' ') { stop(); this.togglePlay(); return; }
       if (!mod) { stop(); return; }
     }
     if (mod && !e.altKey && (k === 'z' || k === 'Z')) { stop(); if (e.shiftKey) this.std.store.redo(); else this.std.store.undo(); return; }
@@ -1086,41 +1098,71 @@ export class SheetGrid {
     this.schedule();
   }
 
+  /** The same column one row up or down, so a whole column (every shot's narration) is reviewed with up/down. */
+  private stepViewerRow(dir: 1 | -1): void {
+    const p = this.pop;
+    if (p?.kind !== 'viewer') return;
+    for (let r = p.r + dir; r >= 0 && r < this.rows.length; r += dir) {
+      if (!this.pictures(this.rows[r], this.cols[p.c]).length) continue;
+      this.pop = { kind: 'viewer', r, c: p.c, i: 0 };
+      this.sel = { r, c: p.c, ar: r, ac: p.c };
+      this.reveal(r, p.c);
+      this.schedule();
+      return;
+    }
+  }
+
+  /** Space plays or pauses the clip or sound in the viewer; on a picture it moves on. */
+  private togglePlay(): void {
+    const m = this.host.querySelector<HTMLMediaElement>('.vsg-viewer video, .vsg-viewer audio');
+    if (!m) { this.stepViewer(1); return; }
+    if (m.paused) void m.play().catch(() => { /* the browser wants a click first */ }); else m.pause();
+  }
+
   private viewer(r: number, c: number, i: number): TemplateResult {
     const row = this.rows[r]; const col = this.cols[c];
     const pic = this.pictures(row, col)[i];
     if (!row || !col || !pic) return html``;
-    const props = (this.std.store.getBlock(row.shotId!)?.model.props ?? {}) as Record<string, unknown>;
+    const props = ((row.shotId ? this.std.store.getBlock(row.shotId)?.model.props : null) ?? {}) as Record<string, unknown>;
     const text = (k: string) => (typeof props[k] === 'string' ? (props[k] as string).trim() : '');
     const list = this.viewerList(r);
     const at = list.findIndex(([cc, ii]) => cc === c && ii === i);
     const shotNo = this.rows.slice(0, r + 1).filter(x => x.shotId && !x.removed).length;
     const scene = text('sceneKey') ? this.sceneLabel(text('sceneKey')) : '';
-    const others = PICTURE_COLUMNS
-      .map(pc => ({ pc, c: this.cols.findIndex(x => x.bind === pc.bind) }))
-      .filter(o => o.c >= 0 && o.c !== c && this.pictures(row, this.cols[o.c]).length);
+    const others = this.cols
+      .map((pc, oc) => ({ pc, c: oc }))
+      .filter(o => o.c !== c && (isPictureField(o.pc.bind) || isPlainMedia(o.pc)) && this.pictures(row, o.pc).length);
+    const art = row.shotId ? shotPictures(props.media, 'shot.firstFrame').find(x => x.kind === 'image')?.src ?? '' : '';
+    const rowsWith = this.rows.reduce((n, x) => n + (this.pictures(x, col).length ? 1 : 0), 0);
     return html`<div class="vsg-modal-back vsg-viewer-back" @click=${(e: MouseEvent) => { if (e.target === e.currentTarget) this.close(); }}>
       <div class="vsg-viewer" role="dialog" aria-label="${col.name}, shot ${shotNo}">
         <figure class="vsg-viewer__pic">
           ${pic.kind === 'video'
-            ? html`<video src=${pic.url} poster=${pic.src} controls playsinline preload="metadata"></video>`
-            : html`<img src=${pic.url} alt=${pic.name || col.name} @error=${(e: Event) => { const img = e.target as HTMLImageElement; if (img.src !== pic.src) img.src = pic.src; }} />`}
+            ? html`<video .src=${pic.url} poster=${pic.src !== pic.url ? pic.src : nothing} controls autoplay playsinline preload="auto"></video>`
+            : pic.kind === 'audio'
+              ? html`<div class="vsg-aud-stage">
+                  <div class="vsg-aud-stage__art ${art ? 'has-art' : ''}" style=${art ? `background-image:url("${art}")` : ''}>${art ? nothing : html`<span class="vsg-aud-stage__ic">${WAVE_SVG}</span>`}</div>
+                  <div class="vsg-aud-stage__name">${pic.name || col.name}</div>
+                  <audio .src=${pic.url} controls autoplay preload="auto"></audio>
+                </div>`
+              : html`<img src=${pic.url} alt=${pic.name || col.name} @error=${(e: Event) => { const img = e.target as HTMLImageElement; if (img.src !== pic.src) img.src = pic.src; }} />`}
           <button type="button" class="vsg-viewer__nav is-prev" ?disabled=${at <= 0} aria-label="Previous" @click=${() => this.stepViewer(-1)}>‹</button>
           <button type="button" class="vsg-viewer__nav is-next" ?disabled=${at < 0 || at >= list.length - 1} aria-label="Next" @click=${() => this.stepViewer(1)}>›</button>
         </figure>
         <aside class="vsg-viewer__side">
           <div class="vsg-viewer__top">
-            <span class="vsg-viewer__kicker">${col.name}${this.pictures(row, col).length > 1 ? ` ${i + 1} of ${this.pictures(row, col).length}` : ''} · Shot ${shotNo}</span>
+            <span class="vsg-viewer__kicker">${col.name}${this.pictures(row, col).length > 1 ? ` ${i + 1} of ${this.pictures(row, col).length}` : ''}${row.shotId ? ` · Shot ${shotNo}` : ` · Row ${r + 1}`}</span>
             <button type="button" class="vsg-x" aria-label="Close" title="Close (Esc)" @click=${() => this.close()}>×</button>
           </div>
-          <h3>${text('title') || `Shot ${shotNo}`}</h3>
+          <h3>${text('title') || (row.shotId ? `Shot ${shotNo}` : pic.name || col.name)}</h3>
           ${scene ? html`<p class="vsg-viewer__scene">${scene}</p>` : nothing}
           ${pic.note ? html`<p class="vsg-viewer__note">${pic.note}</p>` : nothing}
           ${text('action') ? html`<h4>Action</h4><p>${text('action')}</p>` : nothing}
           ${text('voiceover') ? html`<h4>Voiceover</h4><p>${text('voiceover')}</p>` : nothing}
           ${others.length ? html`<div class="vsg-viewer__also">${others.map(o => html`<button type="button" class="vsg-tool"
               @click=${() => { this.pop = { kind: 'viewer', r, c: o.c, i: 0 }; this.sel = { r, c: o.c, ar: r, ac: o.c }; this.schedule(); }}>${o.pc.name}</button>`)}</div>` : nothing}
-          <p class="vsg-viewer__hint">${list.length > 1 ? `Picture ${at + 1} of ${list.length} in this shot · ← → to move · ` : ''}Esc to close</p>
+          <a class="vsg-viewer__open" href=${pic.url} target="_blank" rel="noopener noreferrer">Open original ↗</a>
+          <p class="vsg-viewer__hint">${list.length > 1 ? `${at + 1} of ${list.length} in this row · ← → to move · ` : ''}${rowsWith > 1 ? `↑ ↓ other rows · ` : ''}${pic.kind !== 'image' ? 'Space to play or pause · ' : ''}Esc to close</p>
         </aside>
       </div>
     </div>`;
@@ -1750,6 +1792,7 @@ export class SheetGrid {
 
   private cellContent(row: DisplayRow, col: SheetColumn): TemplateResult | string | typeof nothing {
     if (isPictureField(col.bind)) return this.pictureCell(row, col);
+    if (isPlainMedia(col)) { const tiles = this.pictureCell(row, col); if (tiles !== nothing) return tiles; }
     const v = this.value(row, col);
     if (v === null || v === '') {
       if (col.type === 'checkbox') return html`<span class="vsg-check" role="checkbox" aria-checked="false"></span>`;
@@ -1808,13 +1851,24 @@ export class SheetGrid {
     }
   }
 
-  /** A shot's pictures as tiles; a click opens them full size. */
+  /** A cell's pictures, clips and sound as tiles; a click opens them big (clips and sound play there). */
   private pictureCell(row: DisplayRow, col: SheetColumn): TemplateResult | typeof nothing {
     const pics = this.pictures(row, col);
     if (!pics.length) return nothing;
-    return html`<span class="vsg-pics" title=${pics.length > 1 ? `${pics.length} pictures — click one to see it full size` : 'Click to see it full size'}>${pics.length > 1 ? html`<span class="vsg-pic-count" aria-hidden="true">${pics.length}</span>` : nothing}${pics.map((p, i) => html`<img
-        class="vsg-thumb vsg-pic" data-pic=${i} src=${p.src} alt=${p.name} loading="lazy" draggable="false"
-        @error=${(e: Event) => { const img = e.target as HTMLImageElement; if (p.url && img.src !== p.url) img.src = p.url; else img.classList.add('is-broken'); }} />${p.kind === 'video' ? html`<span class="vsg-pic-play" aria-hidden="true">▶</span>` : nothing}`)}</span>`;
+    const verb = (p: ShotPicture) => (p.kind === 'audio' ? 'Click to listen' : p.kind === 'video' ? 'Click to play' : 'Click to see it full size');
+    const tip = pics.length > 1 ? `${pics.length} items, click one to open it` : verb(pics[0]!);
+    return html`<span class="vsg-pics" title=${tip}>${pics.length > 1 ? html`<span class="vsg-pic-count" aria-hidden="true">${pics.length}</span>` : nothing}${pics.map((p, i) => {
+      if (p.kind === 'audio') {
+        return html`<span class="vsg-aud" data-pic=${i} role="button" aria-label=${`Listen: ${p.name || col.name}`}><span class="vsg-aud__ic">${WAVE_SVG}</span><span class="vsg-aud__t">${p.name || 'Audio'}</span><span class="vsg-aud__play">${PLAY_SVG}</span></span>`;
+      }
+      if (p.kind === 'video' && p.src === p.url) {
+        // No still on record: the clip's own first frame is the thumbnail.
+        return html`<span class="vsg-pic vsg-vthumb" data-pic=${i} role="button" aria-label=${`Play: ${p.name || col.name}`}><video src=${`${p.url}#t=0.1`} preload="metadata" muted playsinline disablepictureinpicture tabindex="-1"
+            @error=${(e: Event) => (e.target as HTMLElement).parentElement?.classList.add('is-broken')}></video><span class="vsg-vthumb__play">${PLAY_SVG}</span></span>`;
+      }
+      return html`<img class="vsg-thumb vsg-pic" data-pic=${i} src=${p.src} alt=${p.name} loading="lazy" draggable="false"
+        @error=${(e: Event) => { const img = e.target as HTMLImageElement; if (p.url && img.src !== p.url) img.src = p.url; else img.classList.add('is-broken'); }} />${p.kind === 'video' ? html`<span class="vsg-pic-play" aria-hidden="true">▶</span>` : nothing}`;
+    })}</span>`;
   }
 
   private sceneLabel(key: string): string {

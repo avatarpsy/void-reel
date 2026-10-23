@@ -12,7 +12,7 @@ import { html, nothing, render, type TemplateResult } from 'lit';
 import { live } from 'lit/directives/live.js';
 import * as Y from 'yjs';
 
-import { type CellValue, type DisplayRow, type SheetColumn, MULTI_SEPARATOR, cellText, formatDuration, isPictureField, readTabs } from './sheet-data';
+import { type CellValue, type DisplayRow, type SheetColumn, MULTI_SEPARATOR, cellText, formatDuration, isPictureField, cellMedia, readTabs } from './sheet-data';
 import { SheetError, addRows, duplicateRows, readTab, setCells, sheetYBlock, splitByPlatform, valueOf, type TabSnapshot } from './ops';
 import { prettyDate, prettyDateShort } from './format';
 import { type PostIssue, columnFor, postIssues, splitPlatforms } from './post-rules';
@@ -267,6 +267,15 @@ export class SheetCards {
       return html`<div class="vsc-field">${label}${pics.length
         ? html`<div class="vsg-pics" style="--vsg-row-h:96px;height:96px">${pics.map(u => html`<a href=${u} target="_blank" rel="noopener"><img class="vsg-thumb vsg-pic" src=${u} alt="" loading="lazy" /></a>`)}</div>`
         : html`<div style="color:var(--vs-text-mute)">None yet. Add one on the shot card.</div>`}</div>`;
+    }
+    // A media column of links: play clips and sound right in the card.
+    if (c.type === 'media' && !c.bind && typeof v === 'string' && /^https?:\/\//i.test(v.trim())) {
+      const items = cellMedia(v, x => (/^https?:\/\//i.test(x) ? x : ''));
+      return html`<div class="vsc-field">${label}${items.map(m => m.kind === 'video'
+        ? html`<video src=${`${m.url}#t=0.1`} controls playsinline preload="metadata" style="width:100%;border-radius:10px;background:#000"></video>`
+        : m.kind === 'audio'
+          ? html`<audio src=${m.url} controls preload="metadata" style="width:100%"></audio>`
+          : html`<a href=${m.url} target="_blank" rel="noopener"><img class="vsg-thumb vsg-pic" src=${m.url} alt="" loading="lazy" style="max-width:100%;height:auto;max-height:160px" /></a>`)}</div>`;
     }
     switch (c.type) {
       case 'checkbox':
