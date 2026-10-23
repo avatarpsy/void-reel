@@ -196,4 +196,20 @@ describe("sequence tabs: enter, edit, exit", () => {
     expect(saved.textClips!.map((t) => t.id)).toEqual(["cap-out"]);
     expect(saved.compoundClips![0]!.content.textClips!.map((t: any) => t.id)).toEqual(["cap-in"]);
   });
+
+  it("each tab keeps its own zoom; a sequence opens fitted", async () => {
+    const { useTimelineStore } = await import("./timeline-store");
+    const tl = () => useTimelineStore.getState();
+    tl().setViewportDimensions(1200, 300);
+    tl().setContentDuration(12);
+    tl().setZoom(120);
+    s().openSequence("seq-A");
+    const fitted = tl().pixelsPerSecond;
+    expect(7 * fitted).toBeLessThanOrEqual(1200 - 128); // whole 7s sequence in view
+    tl().setZoom(300);
+    s().openSequence(null);
+    expect(tl().pixelsPerSecond).toBe(120);
+    s().openSequence("seq-A");
+    expect(tl().pixelsPerSecond).toBe(300);
+  });
 });

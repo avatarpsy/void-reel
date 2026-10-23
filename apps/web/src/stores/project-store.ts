@@ -640,23 +640,35 @@ function loadEngineOverlays(o: SequenceOverlays): void {
 /** Which tab was active before each switch, so closing a tab goes back. */
 const tabHistory: Array<string | null> = [];
 /** Each tab keeps its own playhead and scroll, like Premiere's sequences. */
-const tabViews = new Map<string, { playhead: number; scrollX: number }>();
+const tabViews = new Map<string, { playhead: number; scrollX: number; zoom: number }>();
 const MASTER_KEY = "__master__";
 
 function rememberTabView(id: string | null): void {
   try {
     const t = useTimelineStore.getState();
-    tabViews.set(id ?? MASTER_KEY, { playhead: t.playheadPosition, scrollX: t.scrollX });
+    tabViews.set(id ?? MASTER_KEY, { playhead: t.playheadPosition, scrollX: t.scrollX, zoom: t.pixelsPerSecond });
   } catch { /* timeline store not ready */ }
 }
 
 function restoreTabView(id: string | null): void {
   try {
-    const v = tabViews.get(id ?? MASTER_KEY) ?? { playhead: 0, scrollX: 0 };
+    const saved = tabViews.get(id ?? MASTER_KEY);
     const t = useTimelineStore.getState();
     if (t.playbackState === "playing") t.pause();
-    t.setPlayheadPosition(v.playhead);
-    t.setScrollX(v.scrollX);
+    // Each tab keeps its own zoom; a sequence opened for the first time is
+    // shown whole (zoom to fit), the way Premiere opens a sequence.
+    const tracks = useProjectStore.getState().project.timeline.tracks;
+    const end = tracks.reduce((m, tr) => tr.clips.reduce((n, c) => Math.max(n, c.startTime + c.duration), m), 0);
+    t.setContentDuration(Math.max(end, 10));
+    if (saved) {
+      t.setZoom(saved.zoom);
+      t.setPlayheadPosition(saved.playhead);
+      t.setScrollX(saved.scrollX);
+    } else {
+      t.zoomToFit(Math.max(end, 1));
+      t.setPlayheadPosition(0);
+      t.setScrollX(0);
+    }
     // A selection names clips of the timeline you just left.
     useUIStore.getState().clearSelection();
   } catch { /* timeline store not ready */ }

@@ -773,7 +773,9 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
         </div>
       )}
 
-      <div className="w-full h-full flex flex-col justify-end px-2 pb-1 relative z-10 pointer-events-none">
+      {/* A clip a few pixels wide (a long film zoomed to fit) shows no label:
+          a clipped sliver of text reads as noise. The tooltip still names it. */}
+      {width >= 28 && <div className="w-full h-full flex flex-col justify-end px-2 pb-1 relative z-10 pointer-events-none">
         <span
           className={`text-[10px] font-medium truncate drop-shadow-md ${
             isSelected ? clipStyle.selectedText : clipStyle.text
@@ -782,7 +784,7 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
           {nest && <Layers size={10} className="inline-block mr-1 -mt-px opacity-90" aria-label="Nested sequence" />}
           {clipName}
         </span>
-      </div>
+      </div>}
 
       {(isAudio || isVideo) && (
         <>

@@ -25,6 +25,30 @@ interface TimeRulerProps {
   onScrubEnd?: () => void;
 }
 
+
+/**
+ * Tick spacing for the ruler at any zoom.
+ *
+ * Above 20 px/s the hand-tuned steps hold. Below it — a long film zoomed out
+ * to fit — steps are picked so minor ticks stay >= 6px apart and labels
+ * >= 72px apart, instead of the old fixed 5s/10s, which at 0.6 px/s drew
+ * ~300 ticks and overlapping labels per screen.
+ */
+const NICE_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
+export function rulerTickConfig(pps: number): { minor: number; major: number; labelEvery: number } {
+  if (pps > 500) return { minor: 0.01, major: 0.1, labelEvery: 0.5 };
+  if (pps > 200) return { minor: 0.05, major: 0.5, labelEvery: 1 };
+  if (pps > 100) return { minor: 0.1, major: 1, labelEvery: 1 };
+  if (pps > 50) return { minor: 0.5, major: 1, labelEvery: 5 };
+  if (pps > 20) return { minor: 1, major: 5, labelEvery: 5 };
+  const pick = (minPx: number, from = 0) =>
+    NICE_STEPS.slice(from).find((s) => s * pps >= minPx) ?? NICE_STEPS[NICE_STEPS.length - 1]!;
+  const labelEvery = pick(72);
+  // Minor must divide the label step so labels land on ticks.
+  const minor = [...NICE_STEPS].reverse().find((s) => s <= labelEvery && labelEvery % s === 0 && s * pps >= 6) ?? labelEvery;
+  return { minor, major: labelEvery, labelEvery };
+}
+
 export const TimeRuler: React.FC<TimeRulerProps> = ({
   pixelsPerSecond,
   scrollX,
@@ -62,24 +86,7 @@ export const TimeRuler: React.FC<TimeRulerProps> = ({
     );
   }, [beatState.beatMarkers, visibleStart, visibleEnd]);
 
-  const getTickConfig = () => {
-    if (safePixelsPerSecond > 500) {
-      return { minor: 0.01, major: 0.1, labelEvery: 0.5 };
-    }
-    if (safePixelsPerSecond > 200) {
-      return { minor: 0.05, major: 0.5, labelEvery: 1 };
-    }
-    if (safePixelsPerSecond > 100) {
-      return { minor: 0.1, major: 1, labelEvery: 1 };
-    }
-    if (safePixelsPerSecond > 50) {
-      return { minor: 0.5, major: 1, labelEvery: 5 };
-    }
-    if (safePixelsPerSecond > 20) {
-      return { minor: 1, major: 5, labelEvery: 5 };
-    }
-    return { minor: 5, major: 10, labelEvery: 10 };
-  };
+  const getTickConfig = () => rulerTickConfig(safePixelsPerSecond);
 
   const tickConfig = getTickConfig();
   const rawStartTick = Math.floor(visibleStart / tickConfig.minor) * tickConfig.minor;
