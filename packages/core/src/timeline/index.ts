@@ -39,3 +39,14 @@ export {
 // flattener that stops a nested sequence playing silent.
 export { buildSequenceCompounds, type SequenceSpan } from "./sequence-compounds";
 export { flattenCompoundAudio } from "./flatten-compounds";
+export {
+  openSequenceView,
+  foldSequenceView,
+  locateClip,
+  nestClips,
+  reconcileFreshSequences,
+  sequenceContentDuration,
+  type SequenceFrame,
+  type SequenceOverlays,
+  type OpenedSequence,
+} from "./sequence-view";
