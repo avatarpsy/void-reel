@@ -641,7 +641,9 @@ export class PlaybackController {
           startTime: clip.startTime,
           endTime: clipEnd,
           mediaOffset: clip.inPoint,
-          volume: clip.volume,
+          // Muted means silent, as in the export and the web preview: zero
+          // gain and no volume line (a curve would replace the gain).
+          volume: clip.muted ? 0 : clip.volume,
           pan: (clip as { pan?: number }).pan ?? 0,
           effects: clip.audioEffects || [],
           speed: clip.speed ?? 1,
@@ -663,7 +665,7 @@ export class PlaybackController {
            * Same shape as `audio-engine.ts` builds for export, deliberately:
            * native "volume" keyframes, finite values only, in time order.
            */
-          automationVolume: (clip.keyframes ?? [])
+          automationVolume: clip.muted ? [] : (clip.keyframes ?? [])
             .filter((k) => k.property === "volume"
               && typeof k.value === "number" && Number.isFinite(k.value as number))
             .map((k) => ({ time: k.time, value: k.value as number }))

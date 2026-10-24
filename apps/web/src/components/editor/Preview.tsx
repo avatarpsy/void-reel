@@ -1501,6 +1501,15 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           const audioEffects = (clipData?.audioEffects || []).filter(
             (e: Effect) => e.enabled,
           );
+          /**
+           * MUTED MEANS SILENT — the same rule the export applies (audio-engine
+           * getClipsInRange). A muted clip is still SCHEDULED, at zero gain and
+           * with no volume line (a curve would replace the gain), so muting
+           * one mid-playback reaches the source already playing through
+           * updateClipGain, and unmuting brings it straight back. The flattened
+           * copy of a nested clip carries its instance's mute too.
+           */
+          const isMuted = clip.muted === true || clipData?.muted === true;
 
           schedules.push({
             clipId: clip.id,
@@ -1509,7 +1518,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             startTime: clip.startTime,
             endTime: clipEnd,
             mediaOffset: clip.inPoint || 0,
-            volume: clip.volume ?? 1,
+            volume: isMuted ? 0 : (clip.volume ?? 1),
             pan: 0,
             effects: audioEffects,
             speed: clip.speed ?? 1,
@@ -1519,7 +1528,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             // Keyframes panel and the timeline VOL overlay edit. Do NOT read
             // a separate clip.automation.volume here; that parallel store was
             // removed to keep timeline / inspector / agent in sync.
-            automationVolume: (clipData?.keyframes ?? [])
+            automationVolume: isMuted ? [] : (clipData?.keyframes ?? [])
               .filter((k) => k.property === "volume")
               .map((k) => ({
                 time: k.time,

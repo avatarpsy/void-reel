@@ -343,6 +343,10 @@ export class AudioEngine {
     endTime: number,
   ): Clip[] {
     return track.clips.filter((clip) => {
+      // A muted clip is silent — and not decoded at all. `muted` used to be
+      // stored (audio/setMuted, the clip menu, the agent's audio-mix tool)
+      // and then ignored here, so a muted clip still played at its volume.
+      if (clip.muted) return false;
       const clipEnd = clip.startTime + clip.duration;
       return clip.startTime < endTime && clipEnd > startTime;
     });

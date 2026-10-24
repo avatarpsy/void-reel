@@ -430,12 +430,28 @@ export class ExportEngine {
         }
       }
 
-      try {
-        await this.encodeTimelineAudioToSource(project, audioSource);
-      } finally {
-        this.audioEngine?.clearCache();
-      }
-      audioSource.close();
+      /**
+       * THE MIX RUNS BESIDE THE PICTURE, NOT BEFORE IT.
+       *
+       * Audio and video are independent tracks into one file, and the MP4
+       * muxer (non-fragmented) takes their samples in any order. Mixing the
+       * whole soundtrack first held every frame back: 75 s of a 4-minute
+       * export of the 24-minute workshop master. The mix is mostly off the
+       * main thread (decodeAudioData, OfflineAudioContext), so it now runs
+       * while frames render, and the file is finalised once both are done.
+       * A failure is held here and rethrown after the frame loop.
+       */
+      let audioError: unknown = null;
+      const audioDone = (async () => {
+        try {
+          await this.encodeTimelineAudioToSource(project, audioSource);
+        } catch (err) {
+          audioError = err;
+        } finally {
+          this.audioEngine?.clearCache();
+          try { audioSource.close(); } catch { /* output already torn down */ }
+        }
+      })();
 
       const mediaEngine = getMediaEngine();
       const videoMediaIds: string[] = [];
@@ -558,6 +574,8 @@ export class ExportEngine {
       }
 
       videoSource.close();
+      await audioDone;
+      if (audioError) throw audioError;
       mediaEngine.disposeAllExportDecoders();
       mediaEngine.clearFrameCache();
       this.videoEngine?.clearVideoElementCache();
@@ -587,6 +605,8 @@ export class ExportEngine {
         stats: this.calculateStats(totalFrames, bytesWritten),
       };
     } catch (error) {
+      // Stop the soundtrack mix that runs beside the frame loop.
+      try { this.abortController?.abort(); } catch {}
       try { await writableStream.abort(); } catch {}
       if (error && typeof error === "object" && "code" in error) {
         return { success: false, error: error as ExportError };

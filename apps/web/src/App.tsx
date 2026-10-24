@@ -3877,7 +3877,10 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                     const curve = (clip.keyframes ?? [])
                       .filter((k: any) => k.property === "volume" && Number.isFinite(k.value))
                       .map((k: any) => k.value as number);
-                    const currentGain = curve.length ? Math.max(...curve) : (clip.volume ?? 1);
+                    // A muted clip (or one on a muted track) plays at nothing,
+                    // whatever its volume says — muted means silent.
+                    const silenced = clip.muted === true || track.muted === true;
+                    const currentGain = silenced ? 0 : curve.length ? Math.max(...curve) : (clip.volume ?? 1);
 
                     const offset = OFFSETS[role] ?? -12;
                     const targetLufs = anchorLufs + offset;
@@ -3893,6 +3896,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                       targetLufs: Number(targetLufs.toFixed(1)),
                       suggestedGain: Number(suggestedGain.toFixed(3)),
                       hasCurve: curve.length > 0,
+                      ...(silenced ? { muted: true } : {}),
                     });
                   }
                 }

@@ -201,3 +201,44 @@ describe("the export folds the channel fader into the clip", () => {
     expect(renderInfo(withClip({ pan: -3 })).pan).toBe(-1);
   });
 });
+
+/**
+ * ── MUTED MEANS SILENT ──────────────────────────────────────────────────────
+ * `clip.muted` (audio/setMuted, the agent's audio-mix tool) was stored and
+ * then ignored by the mixer, so a muted clip still played at its volume. The
+ * export now drops it before it is even decoded.
+ */
+describe("the export leaves a muted clip out of the mix", () => {
+  const project = (muted: boolean | undefined) => ({
+    timeline: {
+      tracks: [
+        {
+          id: "t1", type: "audio", name: "Voice", transitions: [], locked: false,
+          hidden: false, muted: false, solo: false,
+          clips: [
+            { id: "loud", mediaId: "m1", trackId: "t1", startTime: 0, duration: 10, inPoint: 0, outPoint: 10,
+              effects: [], audioEffects: [], transform: {}, volume: 1, keyframes: [] },
+            { id: "quiet", mediaId: "m2", trackId: "t1", startTime: 0, duration: 10, inPoint: 0, outPoint: 10,
+              effects: [], audioEffects: [], transform: {}, volume: 1, keyframes: [],
+              ...(muted === undefined ? {} : { muted }) },
+          ],
+        },
+      ],
+      subtitles: [], duration: 10, markers: [],
+    },
+  });
+  const clipsAt = (p: { timeline: unknown }) => {
+    const eng = new AudioEngine();
+    return (eng as never as {
+      getAudioTracksAtTime: (t: unknown, s: number, d: number) => Array<{ clips: Array<{ clipId: string }> }>;
+    }).getAudioTracksAtTime(p.timeline, 0, 10)[0].clips.map((c) => c.clipId);
+  };
+
+  it("drops the muted clip and keeps the other", () => {
+    expect(clipsAt(project(true))).toEqual(["loud"]);
+  });
+  it("keeps both when nothing is muted (absent or false)", () => {
+    expect(clipsAt(project(undefined))).toEqual(["loud", "quiet"]);
+    expect(clipsAt(project(false))).toEqual(["loud", "quiet"]);
+  });
+});
