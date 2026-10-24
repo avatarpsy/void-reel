@@ -710,7 +710,10 @@ describe("local auto-save recovery heals the blend as well", () => {
     expect(app).toContain("healGraphicBlends");
     // And it must act on what is IN THE STORE after recovery — healing a
     // freshly loaded project here would be healing the copy that loses.
-    const block = /healGraphicBlends[\s\S]{0,600}/.exec(app)![0];
+    // The recovery branch imports the heal by name; `voidspace:load-project`
+    // (background export) calls it as `loader.healGraphicBlends` on a JSON it
+    // was handed, which is not a recovery and is not what this pins.
+    const block = /const \{ healGraphicBlends \}[\s\S]{0,600}/.exec(app)![0];
     expect(block).toContain("useProjectStore.getState().project");
     expect(block).toContain("useProjectStore.setState");
   });
