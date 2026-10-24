@@ -39,6 +39,8 @@ interface Job extends JobHint {
 let playhead = 0;
 let playing = false;
 let active = 0;
+/** Running jobs by kind: background work yields bandwidth to the playhead. */
+const activeKinds = { play: 0, prefetch: 0, thumb: 0 };
 const queue = new Map<string, Job>();
 const inFlight = new Map<string, Promise<unknown>>();
 
@@ -66,8 +68,14 @@ function priority(r: JobHint): number {
 function pickNext(limit: number): Job | null {
   let best: Job | null = null;
   let bestP = Infinity;
+  // Bandwidth is shared: every background read running beside a playhead
+  // read slows it down. While anything the playhead needs is waiting or
+  // running, thumbnails do not start and prefetch runs one at a time.
+  let urgent = activeKinds.play > 0;
+  if (!urgent) for (const r of queue.values()) if (r.kind === "play") { urgent = true; break; }
   for (const r of queue.values()) {
-    if (r.kind === "thumb" && playing) continue;
+    if (r.kind === "thumb" && (playing || urgent || activeKinds.thumb > 0)) continue;
+    if (r.kind === "prefetch" && urgent && activeKinds.prefetch > 0) continue;
     const p = priority(r);
     if (active >= limit && p >= 0) continue; // the spare slot is for urgent sound only
     if (p < bestP) { bestP = p; best = r; }
@@ -81,8 +89,10 @@ function pump(): void {
     if (!r) return;
     queue.delete(r.key);
     active++;
+    const kind = r.kind;
+    activeKinds[kind]++;
     const job = (async () => {
-      try { return await r.run(); } catch { return null; } finally { active--; }
+      try { return await r.run(); } catch { return null; } finally { active--; activeKinds[kind]--; }
     })();
     inFlight.set(r.key, job);
     void job.then((v) => {
@@ -137,7 +147,7 @@ export function _schedulerState() {
 }
 
 export function _resetScheduler(): void {
-  queue.clear(); inFlight.clear(); active = 0; playhead = 0; playing = false;
+  queue.clear(); inFlight.clear(); active = 0; activeKinds.play = activeKinds.prefetch = activeKinds.thumb = 0; playhead = 0; playing = false;
 }
 
 // Core's own loaders (the frame engine, the audio graph) read through here too.

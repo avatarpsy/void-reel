@@ -13,8 +13,8 @@ import type { JobHint } from "./media-fetch-scheduler";
  * Segments are cut on exact sample positions, so playing them back to back is
  * gapless; Preview schedules them as consecutive pieces of the clip.
  */
-export const SEG = 6;
-const MAX_SEGMENTS = 48; // ≈ 5 min of stereo at 48 kHz
+export const SEG = 2;
+const MAX_SEGMENTS = 150; // ≈ 5 min of stereo at 48 kHz
 
 interface Opened {
   input: { [Symbol.dispose]?: () => void };

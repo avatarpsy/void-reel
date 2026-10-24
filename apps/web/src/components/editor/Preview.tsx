@@ -1416,6 +1416,18 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     ]);
   }, [preDecodeAudioWindow]);
 
+  // WARM WHILE PAUSED. Wherever the playhead rests (project opened, a seek,
+  // a click on the ruler), decode the first seconds of sound under it in the
+  // background, so pressing play starts the sound at once instead of after
+  // the first network round trips. Streamed media makes this a few small
+  // range reads, not file downloads.
+  const restingAt = useTimelineStore((s) => (s.playbackState === "playing" ? -1 : Math.round(s.playheadPosition * 4) / 4));
+  useEffect(() => {
+    if (restingAt < 0) return;
+    const t = setTimeout(() => { void preDecodeAudioWindow(restingAt - 0.5, restingAt + 4); }, 120);
+    return () => clearTimeout(t);
+  }, [restingAt, project.timeline, preDecodeAudioWindow]);
+
   /**
    * What can make a sound, with nested sequences expanded (offset, trimmed,
    * group volume applied). Memoised per (tracks, compounds) so the scheduler,
