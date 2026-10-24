@@ -71,7 +71,13 @@ export function ensureMediaFilmstrip(
   const job = (async (): Promise<FilmstripThumbnail[] | null> => {
     await acquireSlot();
     try {
-      const blob = await resolveBlob(item, projectId);
+      // A remote video is read by range: a strip needs only the frames it
+      // shows, not the whole file (which would hold the network for seconds
+      // a seek may need).
+      const streamed = !(item.blob instanceof Blob) && item.originalUrl
+        ? await (await import("./media-ranges")).streamSourceFor(item, () => ({ kind: "thumb" }))
+        : null;
+      const blob = (streamed as Blob | null) ?? await resolveBlob(item, projectId);
       if (!blob) {
         failedAt.set(item.id, Date.now());
         return null;

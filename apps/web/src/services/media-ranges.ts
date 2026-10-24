@@ -104,6 +104,8 @@ export async function readBlock(url: string, b: number, hint: JobHint): Promise<
   const hit = recall(key);
   if (hit) return hit;
   return scheduleJob(key, hint, async () => {
+    const t0 = performance.now();
+    const dbg = (globalThis as { __rangeLog?: unknown[] }).__rangeLog;
     const again = recall(key);
     if (again) return again;
     let bytes = await fromDevice(key);
@@ -112,6 +114,7 @@ export async function readBlock(url: string, b: number, hint: JobHint): Promise<
       if (bytes) persist(key, bytes);
     }
     if (bytes) remember(key, bytes);
+    if (dbg) dbg.push([url.slice(-6), b, Math.round(t0), Math.round(performance.now()), hint.kind, hint.at, hint.audible ? 1 : 0]);
     return bytes;
   });
 }

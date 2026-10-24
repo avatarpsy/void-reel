@@ -41,6 +41,7 @@ let playing = false;
 let active = 0;
 /** Running jobs by kind: background work yields bandwidth to the playhead. */
 const activeKinds = { play: 0, prefetch: 0, thumb: 0 };
+let urgentWaits = 0;
 const queue = new Map<string, Job>();
 const inFlight = new Map<string, Promise<unknown>>();
 
@@ -71,7 +72,7 @@ function pickNext(limit: number): Job | null {
   // Bandwidth is shared: every background read running beside a playhead
   // read slows it down. While anything the playhead needs is waiting or
   // running, thumbnails do not start and prefetch runs one at a time.
-  let urgent = activeKinds.play > 0;
+  let urgent = activeKinds.play > 0 || urgentWaits > 0;
   if (!urgent) for (const r of queue.values()) if (r.kind === "play") { urgent = true; break; }
   for (const r of queue.values()) {
     if (r.kind === "thumb" && (playing || urgent || activeKinds.thumb > 0)) continue;
@@ -110,7 +111,15 @@ function pump(): void {
  */
 export function scheduleJob<T>(key: string, hint: JobHint, run: () => Promise<T>): Promise<T | null> {
   const running = inFlight.get(key);
-  if (running) return running as Promise<T | null>;
+  if (running) {
+    // The playhead now waits on a read that started as background work:
+    // count it as urgent until it lands, so nothing else crowds the network.
+    if (hint.kind === "play") {
+      urgentWaits++;
+      void running.finally(() => { urgentWaits--; pump(); });
+    }
+    return running as Promise<T | null>;
+  }
   return new Promise((resolve) => {
     const existing = queue.get(key);
     if (existing) {
@@ -147,7 +156,7 @@ export function _schedulerState() {
 }
 
 export function _resetScheduler(): void {
-  queue.clear(); inFlight.clear(); active = 0; activeKinds.play = activeKinds.prefetch = activeKinds.thumb = 0; playhead = 0; playing = false;
+  queue.clear(); inFlight.clear(); active = 0; activeKinds.play = activeKinds.prefetch = activeKinds.thumb = 0; urgentWaits = 0; playhead = 0; playing = false;
 }
 
 // Core's own loaders (the frame engine, the audio graph) read through here too.

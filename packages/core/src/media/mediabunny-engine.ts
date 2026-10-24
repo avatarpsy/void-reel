@@ -298,12 +298,16 @@ export class MediaBunnyEngine {
     }
   }
 
+  /**
+   * `file` may also be a ready mediabunny Source (the host's ranged reader
+   * for remote media), so thumbnails read only the bytes they decode.
+   */
   async createInput(file: File | Blob): Promise<MediaBunnyInput> {
     this.ensureInitialized();
     const { Input, ALL_FORMATS, BlobSource } = this.mediabunny!;
 
     return new Input({
-      source: new BlobSource(file),
+      source: file instanceof Blob ? new BlobSource(file) : (file as never),
       formats: ALL_FORMATS,
     });
   }
