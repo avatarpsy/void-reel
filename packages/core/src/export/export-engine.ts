@@ -532,12 +532,18 @@ export class ExportEngine {
 
         this.currentExport!.framesRendered = frame + 1;
 
-        if ((frame + 1) % 5 === 0) {
+        // Caches are bounded on their own (frame cache by entry count, video
+        // decoding by the export cursors); the periodic clear only stops slow
+        // growth on very long timelines. Clearing every 5 frames threw away
+        // decoded GIF frames six times a second and re-decoded them.
+        if ((frame + 1) % 150 === 0) {
           this.videoEngine?.clearVideoElementCache();
           this.videoEngine?.clearCache();
           try {
             mediaEngine.clearFrameCache();
           } catch {}
+        }
+        if ((frame + 1) % 5 === 0) {
           // Not setTimeout: a hidden tab throttles timers to ~1/min (utils/yield.ts).
           await yieldToEventLoop();
         }

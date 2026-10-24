@@ -237,6 +237,24 @@ export class TitleEngine {
 
     ctx.clearRect(0, 0, width, height);
 
+    const textMetrics = this.drawText(ctx, clip, width, height, time);
+    return { canvas, width, height, textMetrics };
+  }
+
+  /**
+   * Draws a text clip straight into an existing context, laid out for a
+   * `width` x `height` frame. `renderText` is this onto a fresh transparent
+   * canvas; export calls it on its compositing canvas instead, so a frame with
+   * a caption no longer allocates, clears and copies a full-frame canvas per
+   * caption (8 MB per caption per frame at 1080p).
+   */
+  drawText(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    clip: TextClip,
+    width: number,
+    height: number,
+    time: number = 0,
+  ): TextMetrics {
     const animatedState = textAnimationEngine.getAnimatedState(clip, time);
     let { opacity, transform, style, visibleText, characterStates } =
       animatedState;
@@ -262,12 +280,7 @@ export class TitleEngine {
     }
 
     if (opacity <= 0 || visibleText.length === 0) {
-      return {
-        canvas,
-        width,
-        height,
-        textMetrics: this.measureText("", clip.style, width),
-      };
+      return this.measureText("", clip.style, width);
     }
 
     const metrics = this.measureText(visibleText, style, width);
@@ -403,12 +416,7 @@ export class TitleEngine {
 
     ctx.restore();
 
-    return {
-      canvas,
-      width,
-      height,
-      textMetrics: metrics,
-    };
+    return metrics;
   }
 
   measureText(text: string, style: TextStyle, maxWidth?: number): TextMetrics {

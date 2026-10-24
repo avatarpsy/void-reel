@@ -1033,18 +1033,20 @@ export class VideoEngine {
      * project size, then scaled) was right. Lay out at project size, then
      * scale — exactly as the picture is.
      */
-    const result = titleEngine.renderText(
-      textClip,
-      projectWidth,
-      projectHeight,
-      clipLocalTime,
-    );
-
-    if (projectWidth === width && projectHeight === height) {
-      ctx.drawImage(result.canvas, 0, 0);
-    } else {
-      ctx.drawImage(result.canvas, 0, 0, width, height);
+    // Drawn straight onto the frame (vector, so scaling the context is the
+    // same picture as scaling a project-size bitmap, only sharper) — no
+    // full-frame scratch canvas per caption per frame.
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.filter = "none";
+    ctx.shadowColor = "transparent";
+    ctx.shadowBlur = 0;
+    if (projectWidth !== width || projectHeight !== height) {
+      ctx.scale(width / projectWidth, height / projectHeight);
     }
+    titleEngine.drawText(ctx, textClip, projectWidth, projectHeight, clipLocalTime);
+    ctx.restore();
   }
 
   private async renderShapeClipToCanvasCtx(
