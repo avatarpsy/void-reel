@@ -1,4 +1,4 @@
-import { expandCompoundPictures, flattenCompoundAudio, rewriteToProxy, type Project } from "@openreel/core";
+import { expandCompoundPictures, flattenCompoundAudio, type Project } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
 
 /**
@@ -15,11 +15,7 @@ import { useProjectStore } from "../stores/project-store";
 const WINDOW_BEHIND = 5;
 const WINDOW_AHEAD = 90;
 const MAX_PER_RUN = 8;
-const CONCURRENCY = 3;
 
-const inFlight = new Set<string>();
-const failed = new Map<string, number>();
-const RETRY_MS = 30_000;
 
 /** Media ids used by nested clips near `playhead`, nearest first. Pure. */
 export function nestedMediaNear(project: Project, playhead: number): string[] {
@@ -41,35 +37,44 @@ export function nestedMediaNear(project: Project, playhead: number): string[] {
   return [...dist.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id);
 }
 
+/**
+ * Warm the opening bytes of the pictures about to play (the container header
+ * and the range around each clip's in-point), at "prefetch" priority so it
+ * never jumps ahead of what is playing. Sound is kept ahead by Preview's
+ * segment decoder; whole files are never fetched here.
+ */
 export async function prefetchNestedMedia(playhead: number): Promise<number> {
-  const store = useProjectStore.getState();
-  const project = store.project;
+  const project = useProjectStore.getState().project;
   const byId = new Map(project.mediaLibrary.items.map((m) => [m.id, m] as const));
-  const now = Date.now();
-  const todo = nestedMediaNear(project, playhead)
-    .map((id) => byId.get(id))
-    .filter((m): m is NonNullable<typeof m> =>
-      !!m && !(m.blob instanceof Blob) && !!m.originalUrl && !inFlight.has(m.id)
-      && (now - (failed.get(m.id) ?? 0)) > RETRY_MS)
+  const ids = nestedMediaNear(project, playhead)
+    .filter((id) => { const m = byId.get(id); return !!m && m.type === "video" && !(m.blob instanceof Blob) && !!m.originalUrl; })
     .slice(0, MAX_PER_RUN);
-  let done = 0;
-  const queue = [...todo];
-  const worker = async () => {
-    while (queue.length) {
-      const m = queue.shift()!;
-      inFlight.add(m.id);
-      try {
-        const res = await fetch(rewriteToProxy(m.originalUrl!), { mode: "cors" });
-        if (!res.ok) throw new Error(String(res.status));
-        const blob = await res.blob();
-        if (blob.size > 0) { useProjectStore.getState().setMediaBlob(m.id, blob); done++; }
-      } catch {
-        failed.set(m.id, Date.now());
-      } finally {
-        inFlight.delete(m.id);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
-  return done;
+  const at = nestedClipTimes(project);
+  const { mediaSize, readBlock, BLOCK } = await import("./media-ranges");
+  const results = await Promise.all(ids.map(async (id) => {
+    const m = byId.get(id)!;
+    const hint = { kind: "prefetch" as const, at: at.get(id)?.time ?? playhead };
+    const size = await mediaSize(m.originalUrl!, hint);
+    if (!size) return false;
+    const dur = m.metadata?.duration || 0;
+    const inPoint = at.get(id)?.inPoint ?? 0;
+    const b = dur > 0 ? Math.floor(((inPoint / dur) * size) / BLOCK) : 0;
+    await readBlock(m.originalUrl!, Math.max(0, b), hint);
+    return true;
+  }));
+  return results.filter(Boolean).length;
+}
+
+/** First time (and in-point) each nested media item is needed on the master clock. */
+function nestedClipTimes(project: Project): Map<string, { time: number; inPoint: number }> {
+  const out = new Map<string, { time: number; inPoint: number }>();
+  for (const c of [
+    ...expandCompoundPictures(project).flatMap((t) => t.clips),
+    ...flattenCompoundAudio(project).tracks.flatMap((t) => t.clips),
+  ]) {
+    if (!c.id.includes("::")) continue;
+    const prev = out.get(c.mediaId);
+    if (prev === undefined || c.startTime < prev.time) out.set(c.mediaId, { time: c.startTime, inPoint: c.inPoint || 0 });
+  }
+  return out;
 }

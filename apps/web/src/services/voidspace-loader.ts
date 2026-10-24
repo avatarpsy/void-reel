@@ -889,7 +889,7 @@ import { isAuthedMediaUrl } from "./authed-media";
  * their query strings untouched — isAuthedMediaUrl refuses any url whose
  * origin is not ours (parsed.origin !== window.location.origin).
  */
-async function maybeAuthStamp(url: string): Promise<string> {
+export async function maybeAuthStamp(url: string): Promise<string> {
   if (!isAuthedMediaUrl(url)) return url;
 
   const u = auth.currentUser;

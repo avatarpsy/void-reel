@@ -22,7 +22,7 @@ import {
   initializeRealtimeAudioGraph,
   type AudioClipSchedule,
 } from "../audio/realtime-audio-graph";
-import { rewriteToProxy } from "../utils/cors-proxy";
+import { getHostMediaFetcher, getHostMediaSource, rewriteToProxy } from "../utils/cors-proxy";
 import { flattenCompoundAudio } from "../timeline/flatten-compounds";
 
 export class PlaybackController {
@@ -712,6 +712,10 @@ export class PlaybackController {
         // Remotion-rendered clips, which arrive blob-less after
         // autosave recovery or when the loader couldn't fetch the
         // bytes inline).
+        // A host that streams remote media (the web editor) decodes its
+        // sound by range as the playhead reaches it; preloading here would
+        // download every remote file in the project at once.
+        if (!mediaItem.blob && getHostMediaSource()) continue;
         if (
           !this.audioBufferCache.has(mediaItem.id) &&
           (mediaItem.blob || mediaItem.originalUrl)
@@ -835,6 +839,14 @@ export class PlaybackController {
               `[playback] No originalUrl to hydrate ${label}; cannot play.`,
             );
             return null;
+          }
+          const host = getHostMediaFetcher();
+          if (host) {
+            const got = await host(mediaItem, { audible: true }).catch(() => null);
+            if (got && got.size > 0) {
+              (mediaItem as { blob: Blob | null }).blob = got;
+              return got;
+            }
           }
           try {
             // `cache: "no-store"` sidesteps stale 0-byte responses that
