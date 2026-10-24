@@ -9,8 +9,12 @@ import {
   Volume2,
   Film,
   Image,
+  FolderOpen,
+  Boxes,
 } from "lucide-react";
 import type { Clip, Track } from "@openreel/core";
+import { compoundIdOfClip } from "@openreel/core";
+import { useUIStore } from "../../../stores/ui-store";
 import { useProjectStore } from "../../../stores/project-store";
 import { useTimelineStore } from "../../../stores/timeline-store";
 import {
@@ -48,6 +52,18 @@ export const ClipContextMenu: React.FC<ClipContextMenuProps> = ({
     copiedEffects,
   } = useProjectStore();
   const { playheadPosition } = useTimelineStore();
+  const openSequence = useProjectStore((s) => s.openSequence);
+  const nestClipsAsSequence = useProjectStore((s) => s.nestClipsAsSequence);
+  const nestId = compoundIdOfClip(clip);
+
+  /** Premiere's "Nest…": the selection if this clip is in it, else this clip. */
+  const handleNest = () => {
+    const selected = useUIStore.getState().getSelectedClipIds();
+    const ids = selected.includes(clip.id) ? selected : [clip.id];
+    const id = nestClipsAsSequence(ids);
+    if (id) useUIStore.getState().clearSelection();
+    onClose?.();
+  };
 
   const isPlayheadOnClip =
     playheadPosition >= clip.startTime &&
@@ -109,6 +125,7 @@ export const ClipContextMenu: React.FC<ClipContextMenuProps> = ({
   };
 
   const getClipTypeLabel = () => {
+    if (nestId) return "Nested Sequence";
     if (isVideo) return "Video Clip";
     if (isAudio) return "Audio Clip";
     if (isImage) return "Image Clip";
@@ -130,6 +147,16 @@ export const ClipContextMenu: React.FC<ClipContextMenuProps> = ({
       </ContextMenuLabel>
       <ContextMenuSeparator />
 
+      {nestId && (
+        <>
+          <ContextMenuItem onClick={() => { openSequence(nestId); onClose?.(); }}>
+            <FolderOpen className="mr-2 h-4 w-4" />
+            Open in Timeline
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+        </>
+      )}
+
       <ContextMenuItem onClick={handleCopy}>
         <Copy className="mr-2 h-4 w-4" />
         Copy Clip
@@ -139,6 +166,11 @@ export const ClipContextMenu: React.FC<ClipContextMenuProps> = ({
         <Layers className="mr-2 h-4 w-4" />
         Duplicate to New Track
         <ContextMenuShortcut>⌘D</ContextMenuShortcut>
+      </ContextMenuItem>
+
+      <ContextMenuItem onClick={handleNest}>
+        <Boxes className="mr-2 h-4 w-4" />
+        Nest…
       </ContextMenuItem>
 
       <ContextMenuSeparator />

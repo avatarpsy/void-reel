@@ -261,6 +261,7 @@ export function useKeyboardShortcuts() {
         if (end > maxEnd) maxEnd = end;
       }
     }
+    // The timeline on screen: the master, or the open sequence's own tracks.
     zoomToFit(maxEnd || 60);
   }, [zoomToFit, project.timeline.tracks]);
 

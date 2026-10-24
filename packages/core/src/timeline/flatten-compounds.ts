@@ -113,6 +113,24 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
             // The instance acts as a group fader over everything inside it.
             volume: (piece.volume ?? 1) * (instance.volume ?? 1),
             muted: piece.muted || instance.muted,
+            /**
+             * Envelopes are in CLIP-LOCAL seconds, so a head trim shifts them
+             * with the audio — otherwise a volume dip drawn on a line plays
+             * `head` seconds late. A fade belongs to the clip edge it was drawn
+             * on: cut that edge off and the fade goes with it.
+             */
+            keyframes: head > 0
+              ? (piece.keyframes ?? []).map((k) => ({ ...k, time: k.time - head }))
+              : piece.keyframes,
+            ...(piece.fade
+              ? {
+                  fade: {
+                    ...piece.fade,
+                    fadeIn: head > 0 ? 0 : piece.fade.fadeIn,
+                    fadeOut: tail > 0 ? 0 : piece.fade.fadeOut,
+                  },
+                }
+              : {}),
           });
         }
       }
@@ -137,4 +155,214 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
   });
 
   return { ...project.timeline, tracks };
+}
+
+/**
+ * A nested sequence's PICTURE as ordinary clips, for the realtime preview.
+ *
+ * ── WHY ─────────────────────────────────────────────────────────────────────
+ * The preview's playback loop decodes one media file per active clip, with a
+ * decoder opened shortly before a clip starts and closed when it ends. A
+ * compound instance names no file, so during PLAYBACK a nest drew nothing and
+ * the picture froze on the last paused frame. Expanding instances into their
+ * inner clips — offset to where the instance sits, clipped to its in/out —
+ * lets that same loop play them: only the clips at and just after the playhead
+ * hold decoders, exactly as on a flat timeline, however long the film is.
+ *
+ * ── SHAPE ───────────────────────────────────────────────────────────────────
+ * Each inner picture track becomes its own track, placed directly before
+ * (above) the host track, so layering inside the sequence is kept. Inner clip
+ * ids are `${instanceId}::${innerId}` — stable across rebuilds, so a decoder
+ * survives an unrelated edit.
+ *
+ * An instance whose OWN look changes the picture (a transform other than
+ * identity, opacity, keyframes, effects, blend) is left as an instance: the
+ * caller renders those frames through the full engine instead.
+ *
+ * MEMOISED on the (tracks, compoundClips) pair: called every frame, it does the
+ * work once per edit.
+ */
+const pictureCache = new WeakMap<object, { compounds: unknown; result: Track[] }>();
+
+export function isPlainInstance(clip: Clip): boolean {
+  const t = clip.transform;
+  const identity = !t || (
+    (t.position?.x ?? 0) === 0 && (t.position?.y ?? 0) === 0
+    && (t.scale?.x ?? 1) === 1 && (t.scale?.y ?? 1) === 1
+    && (t.rotation ?? 0) === 0 && (t.opacity ?? 1) === 1
+  );
+  return identity
+    && !(clip.keyframes?.length)
+    && !(clip.effects?.length)
+    && !((clip as { blendMode?: string }).blendMode && (clip as { blendMode?: string }).blendMode !== "normal")
+    && !((clip as { emphasisAnimation?: { type?: string } }).emphasisAnimation?.type && (clip as { emphasisAnimation?: { type?: string } }).emphasisAnimation!.type !== "none");
+}
+
+export function expandCompoundPictures(project: Project, depthLimit = 8): Track[] {
+  const tracks = project.timeline.tracks;
+  const compounds = project.compoundClips ?? [];
+  if (!compounds.length) return tracks;
+  const hit = pictureCache.get(tracks);
+  if (hit && hit.compounds === compounds) return hit.result;
+
+  const byId = new Map(compounds.map((c) => [c.id, c]));
+  const isPicture = (t: Track) => t.type === "video" || t.type === "image";
+
+  /** Inner picture tracks of one instance, already offset/clipped, by inner track id. */
+  const expand = (instance: Clip, depth: number, seen: ReadonlySet<string>, out: Map<string, { track: Track; clips: Clip[]; transitions: Track["transitions"] }>, prefix: string) => {
+    const cid = compoundIdOfClip(instance);
+    const comp = cid ? byId.get(cid) : undefined;
+    if (!comp || depth >= depthLimit || seen.has(comp.id)) return;
+    const nextSeen = new Set(seen).add(comp.id);
+    const winStart = instance.inPoint ?? 0;
+    const winEnd = winStart + instance.duration;
+    for (const t of comp.content.tracks) {
+      if (!isPicture(t) || t.hidden) continue;
+      const key = `${prefix}${t.id}`;
+      for (const c of t.clips) {
+        const s = c.startTime, e = c.startTime + c.duration;
+        if (e <= winStart || s >= winEnd) continue;
+        const head = Math.max(0, winStart - s);
+        const tail = Math.max(0, e - winEnd);
+        const placed: Clip = {
+          ...c,
+          id: `${instance.id}::${c.id}`,
+          startTime: instance.startTime + (s + head - winStart),
+          duration: c.duration - head - tail,
+          inPoint: (c.inPoint ?? 0) + head,
+          outPoint: (c.inPoint ?? 0) + head + (c.duration - head - tail),
+        };
+        if (compoundIdOfClip(c) && isPlainInstance(c)) {
+          expand(placed, depth + 1, nextSeen, out, `${key}::`);
+          continue;
+        }
+        const slot = out.get(key) ?? { track: t, clips: [], transitions: [] };
+        slot.clips.push(placed);
+        out.set(key, slot);
+      }
+      // Cuts inside the sequence keep their transitions, re-pointed at the
+      // expanded clip ids (both ends must have made it into the window).
+      const slot = out.get(key);
+      if (slot) {
+        const have = new Set(slot.clips.map((x) => x.id));
+        for (const tr of t.transitions) {
+          const a = `${instance.id}::${tr.clipAId}`;
+          const b = tr.clipBId ? `${instance.id}::${tr.clipBId}` : undefined;
+          if (have.has(a) && (!b || have.has(b))) {
+            slot.transitions.push({ ...tr, id: `${instance.id}::${tr.id}`, clipAId: a, ...(b ? { clipBId: b } : {}) });
+          }
+        }
+      }
+    }
+  };
+
+  const result: Track[] = [];
+  let changed = false;
+  for (const track of tracks) {
+    if (!isPicture(track) || !track.clips.some((c) => compoundIdOfClip(c) && byId.has(compoundIdOfClip(c)!))) {
+      result.push(track);
+      continue;
+    }
+    const inner = new Map<string, { track: Track; clips: Clip[]; transitions: Track["transitions"] }>();
+    const kept: Clip[] = [];
+    // A nest that a transition blends into or out of stays whole: the blend
+    // needs its full picture, which the engine path provides.
+    const inTransition = new Set(track.transitions.flatMap((x) => [x.clipAId, x.clipBId ?? ""]));
+    for (const c of track.clips) {
+      if (compoundIdOfClip(c) && byId.has(compoundIdOfClip(c)!) && isPlainInstance(c) && !inTransition.has(c.id)) {
+        expand(c, 0, new Set(), inner, `${track.id}::`);
+      } else {
+        kept.push(c);
+      }
+    }
+    changed = true;
+    for (const [key, { track: t, clips, transitions }] of inner) {
+      result.push({
+        ...t,
+        id: key,
+        hidden: track.hidden,
+        clips: clips.sort((a, b) => a.startTime - b.startTime),
+        transitions,
+      });
+    }
+    result.push({ ...track, clips: kept });
+  }
+  const out = changed ? result : tracks;
+  pictureCache.set(tracks, { compounds, result: out });
+  return out;
+}
+
+/**
+ * Titles, captions and graphics INSIDE nested sequences, placed on the master
+ * clock (offset to the instance, clipped to its in/out) — the realtime
+ * preview's counterpart of `expandCompoundPictures`. Word timings and
+ * keyframes are clip-relative, so a head trim shifts them with the clip.
+ * Only plain instances (see `isPlainInstance`); others render through the
+ * engine, which draws their overlays itself. Memoised per (tracks, compounds).
+ */
+type OverlayLists = { textClips: any[]; shapeClips: any[]; svgClips: any[]; stickerClips: any[] };
+const overlayCache = new WeakMap<object, { compounds: unknown; result: OverlayLists }>();
+
+export function expandCompoundOverlays(project: Project, depthLimit = 8): OverlayLists {
+  const empty: OverlayLists = { textClips: [], shapeClips: [], svgClips: [], stickerClips: [] };
+  const compounds = project.compoundClips ?? [];
+  if (!compounds.length) return empty;
+  const tracks = project.timeline.tracks;
+  const hit = overlayCache.get(tracks);
+  if (hit && hit.compounds === compounds) return hit.result;
+  const byId = new Map(compounds.map((c) => [c.id, c]));
+  const out: OverlayLists = { textClips: [], shapeClips: [], svgClips: [], stickerClips: [] };
+
+  const place = (o: any, inst: Clip, winStart: number, winEnd: number) => {
+    const s = o.startTime, e = o.startTime + o.duration;
+    if (e <= winStart || s >= winEnd) return null;
+    const head = Math.max(0, winStart - s), tail = Math.max(0, e - winEnd);
+    return {
+      ...o,
+      id: `${inst.id}::${o.id}`,
+      startTime: inst.startTime + (s + head - winStart),
+      duration: o.duration - head - tail,
+      ...(head > 0 && Array.isArray(o.words)
+        ? { words: o.words.map((w: any) => ({ ...w, start: w.start - head, end: w.end - head })) }
+        : {}),
+      ...(head > 0 && Array.isArray(o.keyframes)
+        ? { keyframes: o.keyframes.map((k: any) => ({ ...k, time: k.time - head })) }
+        : {}),
+    };
+  };
+
+  const visit = (inst: Clip, depth: number, seen: ReadonlySet<string>) => {
+    const cid = compoundIdOfClip(inst);
+    const comp = cid ? byId.get(cid) : undefined;
+    if (!comp || depth >= depthLimit || seen.has(comp.id) || !isPlainInstance(inst)) return;
+    const next = new Set(seen).add(comp.id);
+    const winStart = inst.inPoint ?? 0;
+    const winEnd = winStart + inst.duration;
+    const visibleTracks = new Set(comp.content.tracks.filter((t) => !t.hidden).map((t) => t.id));
+    for (const key of ["textClips", "shapeClips", "svgClips", "stickerClips"] as const) {
+      for (const o of (comp.content[key] ?? []) as any[]) {
+        if (o.trackId && !visibleTracks.has(o.trackId)) continue;
+        const p = place(o, inst, winStart, winEnd);
+        if (p) out[key].push(p);
+      }
+    }
+    for (const t of comp.content.tracks) {
+      for (const c of t.clips) {
+        if (!compoundIdOfClip(c)) continue;
+        const s = c.startTime, e = c.startTime + c.duration;
+        if (e <= winStart || s >= winEnd) continue;
+        const head = Math.max(0, winStart - s), tail = Math.max(0, e - winEnd);
+        visit({
+          ...c,
+          id: `${inst.id}::${c.id}`,
+          startTime: inst.startTime + (s + head - winStart),
+          duration: c.duration - head - tail,
+          inPoint: (c.inPoint ?? 0) + head,
+        }, depth + 1, next);
+      }
+    }
+  };
+  for (const t of tracks) if (!t.hidden) for (const c of t.clips) visit(c, 0, new Set());
+  overlayCache.set(tracks, { compounds, result: out });
+  return out;
 }

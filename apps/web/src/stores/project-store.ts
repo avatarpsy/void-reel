@@ -31,6 +31,14 @@ import {
   ActionHistory,
   getSpeedEngine,
   textAnimationEngine,
+  openSequenceView,
+  foldSequenceView,
+  nestClips,
+  OWNS_OVERLAYS,
+  sequenceFromProject,
+  compoundInstanceClip,
+  type SequenceFrame,
+  type SequenceOverlays,
 } from "@openreel/core";
 import { v4 as uuidv4 } from "uuid";
 import type {
@@ -46,6 +54,8 @@ import {
   type AutoSaveMetadata,
 } from "../services/auto-save";
 import { useEngineStore } from "./engine-store";
+import { useTimelineStore } from "./timeline-store";
+import { useUIStore } from "./ui-store";
 import { getMediaBridge, initializeMediaBridge } from "../bridges/media-bridge";
 import {
   createEmptyProject,
@@ -507,6 +517,36 @@ export interface ProjectState {
   checkForRecovery: () => Promise<AutoSaveMetadata[]>;
   recoverFromAutoSave: (saveId: string) => Promise<boolean>;
   forceSave: () => Promise<void>;
+
+  // ── Nested sequences open as timeline tabs (see sequence-view.ts) ──
+  /** Set while a sequence is open: its tracks are `project.timeline`. */
+  sequenceFrame: SequenceFrame | null;
+  /** Open sequence tabs, in the order they were opened. Master is implicit. */
+  sequenceTabs: string[];
+  /** Switch the timeline to a sequence (`null` = master). Opens a tab. */
+  openSequence: (compoundId: string | null, opts?: { silent?: boolean }) => boolean;
+  /** Close a sequence tab; if it was active, return to where you were. */
+  closeSequenceTab: (compoundId: string) => void;
+  /** Premiere's "Nest…": wrap these clips in a new sequence, in place. */
+  nestClipsAsSequence: (clipIds: string[], name?: string) => string | null;
+  renameSequence: (compoundId: string, name: string) => void;
+  /**
+   * Put a whole other project in as a nested sequence (a copy, Premiere-style).
+   * `startTime` "end" appends after the track's last clip. Returns the new
+   * sequence id. One undo step.
+   */
+  insertProjectAsSequence: (
+    source: Project,
+    at?: { trackId?: string; startTime?: number | "end"; name?: string },
+  ) => Promise<string | null>;
+  /** The project as it is saved and exported: any open sequence folded in. */
+  getCanonicalProject: () => Project;
+  /**
+   * What an export renders: the canonical project, and — while a sequence tab
+   * is open — marked as carrying its own overlays, because the title/graphics
+   * engines hold the SEQUENCE's captions at that moment, not the master's.
+   */
+  getExportProject: () => Project;
 }
 
 /**
@@ -570,9 +610,86 @@ function mirrorClipEffectsToProject(
   });
 }
 
+// ── Sequence tabs: helpers shared by the store actions above ────────────────
+
+/** The overlays the title/graphics engines currently hold. */
+function readEngineOverlays(): SequenceOverlays {
+  const eng = useEngineStore.getState();
+  const te = eng.getTitleEngine();
+  const ge = eng.getGraphicsEngine();
+  const p = useProjectStore.getState().project;
+  return {
+    textClips: te ? te.getAllTextClips() : (p.textClips ?? []),
+    shapeClips: ge ? ge.getAllShapeClips() : (p.shapeClips ?? []),
+    svgClips: ge ? ge.getAllSVGClips() : (p.svgClips ?? []),
+    stickerClips: ge ? ge.getAllStickerClips() : (p.stickerClips ?? []),
+  };
+}
+
+function loadEngineOverlays(o: SequenceOverlays): void {
+  const eng = useEngineStore.getState();
+  eng.getTitleEngine()?.loadTextClips((o.textClips ?? []) as TextClip[]);
+  const ge = eng.getGraphicsEngine();
+  if (ge) {
+    ge.loadShapeClips((o.shapeClips ?? []) as ShapeClip[]);
+    ge.loadSVGClips((o.svgClips ?? []) as SVGClip[]);
+    ge.loadStickerClips((o.stickerClips ?? []) as StickerClip[]);
+  }
+}
+
+/** Which tab was active before each switch, so closing a tab goes back. */
+const tabHistory: Array<string | null> = [];
+/** Each tab keeps its own playhead and scroll, like Premiere's sequences. */
+const tabViews = new Map<string, { playhead: number; scrollX: number; zoom: number }>();
+const MASTER_KEY = "__master__";
+
+function rememberTabView(id: string | null): void {
+  try {
+    const t = useTimelineStore.getState();
+    tabViews.set(id ?? MASTER_KEY, { playhead: t.playheadPosition, scrollX: t.scrollX, zoom: t.pixelsPerSecond });
+  } catch { /* timeline store not ready */ }
+}
+
+function restoreTabView(id: string | null): void {
+  try {
+    const saved = tabViews.get(id ?? MASTER_KEY);
+    const t = useTimelineStore.getState();
+    if (t.playbackState === "playing") t.pause();
+    // Each tab keeps its own zoom; a sequence opened for the first time is
+    // shown whole (zoom to fit), the way Premiere opens a sequence.
+    const tracks = useProjectStore.getState().project.timeline.tracks;
+    const end = tracks.reduce((m, tr) => tr.clips.reduce((n, c) => Math.max(n, c.startTime + c.duration), m), 0);
+    t.setContentDuration(Math.max(end, 10));
+    if (saved) {
+      t.setZoom(saved.zoom);
+      t.setPlayheadPosition(saved.playhead);
+      t.setScrollX(saved.scrollX);
+    } else {
+      t.zoomToFit(Math.max(end, 1));
+      t.setPlayheadPosition(0);
+      t.setScrollX(0);
+    }
+    // A selection names clips of the timeline you just left.
+    useUIStore.getState().clearSelection();
+  } catch { /* timeline store not ready */ }
+}
+
+/** Tag every history entry with the sequence that was open when it was made. */
+function withSequenceContext(h: ActionHistory): ActionHistory {
+  h.setContextProvider(() => useProjectStore.getState().sequenceFrame?.compoundId);
+  return h;
+}
+
+/** Open the sequence a history entry was made in, before replaying it. */
+function alignSequenceContext(context: string | undefined): void {
+  const state = useProjectStore.getState();
+  const want = context ?? null;
+  if ((state.sequenceFrame?.compoundId ?? null) !== want) state.openSequence(want);
+}
+
 export const useProjectStore = create<ProjectState>()(
   subscribeWithSelector((set, get) => {
-    const actionHistory = new ActionHistory();
+    const actionHistory = withSequenceContext(new ActionHistory());
     // Inject the live TitleEngine accessor so text/* actions
     // (caption add / remove / update) route through ActionExecutor
     // and enter ActionHistory — without this, caption mutations were
@@ -593,12 +710,162 @@ export const useProjectStore = create<ProjectState>()(
       error: null,
       clipboard: [] as Clip[],
       copiedEffects: [] as Effect[],
+      sequenceFrame: null,
+      sequenceTabs: [] as string[],
+
+      openSequence: (compoundId: string | null, opts?: { silent?: boolean }) => {
+        const state = get();
+        const active = state.sequenceFrame?.compoundId ?? null;
+        if (active === compoundId) return true;
+        if (compoundId && !state.getCanonicalProject().compoundClips?.some((c) => c.id === compoundId)) {
+          return false;
+        }
+        // `silent`: an internal round trip (a merge, an agent edit) — the
+        // person's tab, playhead and scroll are not theirs to move.
+        if (!opts?.silent) rememberTabView(active);
+        // Fold whatever is open back into its compound first.
+        let project = state.project;
+        if (state.sequenceFrame) {
+          const folded = foldSequenceView(project, state.sequenceFrame, readEngineOverlays());
+          project = folded.project;
+          loadEngineOverlays(folded.masterOverlays);
+        }
+        let frame: SequenceFrame | null = null;
+        if (compoundId) {
+          const opened = openSequenceView(project, compoundId, readEngineOverlays());
+          if (!opened) return false;
+          project = opened.project;
+          frame = opened.frame;
+          loadEngineOverlays(opened.overlays);
+        }
+        if (!opts?.silent) tabHistory.push(active);
+        const tabs = compoundId && !state.sequenceTabs.includes(compoundId)
+          ? [...state.sequenceTabs, compoundId]
+          : state.sequenceTabs;
+        set({ project: { ...project, modifiedAt: Date.now() }, sequenceFrame: frame, sequenceTabs: tabs });
+        if (!opts?.silent) restoreTabView(compoundId);
+        return true;
+      },
+
+      closeSequenceTab: (compoundId: string) => {
+        const state = get();
+        const tabs = state.sequenceTabs.filter((id) => id !== compoundId);
+        if (state.sequenceFrame?.compoundId === compoundId) {
+          // Back to where you were: the most recent tab still open.
+          let back: string | null = null;
+          while (tabHistory.length) {
+            const prev = tabHistory.pop()!;
+            if (prev === null || tabs.includes(prev)) { back = prev; break; }
+          }
+          set({ sequenceTabs: tabs });
+          get().openSequence(back);
+          set({ sequenceTabs: tabs });
+        } else {
+          set({ sequenceTabs: tabs });
+        }
+      },
+
+      nestClipsAsSequence: (clipIds: string[], name?: string) => {
+        const { project } = get();
+        const count = (get().getCanonicalProject().compoundClips ?? []).length;
+        const id = `seq-${uuidv4().slice(0, 8)}`;
+        const nested = nestClips(project, clipIds, { id, name: name?.trim() || `Nested Sequence ${count + 1}` });
+        if (!nested) return null;
+        // One undoable step, before/after of the whole structure.
+        const snap = (p: Project) => ({
+          tracks: JSON.parse(JSON.stringify(p.timeline.tracks)),
+          compoundClips: JSON.parse(JSON.stringify(p.compoundClips ?? [])),
+        });
+        const now = Date.now();
+        const mk = (params: object) =>
+          ({ type: "sequence/state", id: uuidv4(), timestamp: now, params: { label: "Nest", ...params } }) as unknown as Action;
+        get().actionHistory.push(mk(snap(nested.project)), mk(snap(project)));
+        set({ project: nested.project });
+        return id;
+      },
+
+      insertProjectAsSequence: async (source, at = {}) => {
+        // A picture track to sit on: the one asked for, else the first video
+        // track, else a new one.
+        let project = get().project;
+        let track = at.trackId
+          ? project.timeline.tracks.find((t) => t.id === at.trackId)
+          : project.timeline.tracks.find((t) => t.type === "video");
+        if (!track || (track.type !== "video" && track.type !== "image")) {
+          if (at.trackId && track) return null;
+          await get().addTrack("video");
+          project = get().project;
+          track = project.timeline.tracks.find((t) => t.type === "video");
+          if (!track) return null;
+        }
+        const id = `seq-${uuidv4().slice(0, 8)}`;
+        const built = sequenceFromProject(source, project, {
+          id,
+          name: (at.name ?? source.name ?? "Project").trim() || "Project",
+          prefix: `${id}-`,
+        });
+        if (built.compound.content.duration <= 0) return null;
+        const trackEnd = track.clips.reduce((m, c) => Math.max(m, c.startTime + c.duration), 0);
+        let start = at.startTime === "end" || at.startTime === undefined ? trackEnd : Math.max(0, at.startTime);
+        const len = built.compound.content.duration;
+        // Never on top of what is already there: a busy spot appends instead.
+        if (track.clips.some((c) => start < c.startTime + c.duration - 1e-3 && start + len > c.startTime + 1e-3)) {
+          start = trackEnd;
+        }
+        const instance = compoundInstanceClip(built.compound, track.id, start);
+        const next: Project = {
+          ...project,
+          mediaLibrary: { ...project.mediaLibrary, items: [...project.mediaLibrary.items, ...built.media] },
+          timeline: {
+            ...project.timeline,
+            duration: Math.max(project.timeline.duration, start + len),
+            tracks: project.timeline.tracks.map((t) =>
+              t.id === track!.id ? { ...t, clips: [...t.clips, instance].sort((a, b) => a.startTime - b.startTime) } : t),
+          },
+          compoundClips: [...(project.compoundClips ?? []), ...built.extraCompounds, built.compound],
+          modifiedAt: Date.now(),
+        };
+        const snap = (p: Project) => ({
+          tracks: JSON.parse(JSON.stringify(p.timeline.tracks)),
+          compoundClips: JSON.parse(JSON.stringify(p.compoundClips ?? [])),
+        });
+        const mk = (params: object) =>
+          ({ type: "sequence/state", id: uuidv4(), timestamp: Date.now(), params: { label: "Insert project", ...params } }) as unknown as Action;
+        get().actionHistory.push(mk(snap(next)), mk(snap(project)));
+        set({ project: next });
+        return id;
+      },
+
+      renameSequence: (compoundId: string, name: string) => {
+        const { project } = get();
+        const clean = name.trim();
+        if (!clean) return;
+        set({
+          project: {
+            ...project,
+            compoundClips: (project.compoundClips ?? []).map((c) =>
+              c.id === compoundId ? { ...c, name: clean, modifiedAt: Date.now() } : c),
+            modifiedAt: Date.now(),
+          },
+        });
+      },
+
+      getExportProject: () => {
+        const p = get().getCanonicalProject();
+        return get().sequenceFrame ? ({ ...p, [OWNS_OVERLAYS]: true } as Project) : p;
+      },
+
+      getCanonicalProject: () => {
+        const { project, sequenceFrame } = get();
+        if (!sequenceFrame) return project;
+        return foldSequenceView(project, sequenceFrame, readEngineOverlays()).project;
+      },
 
       createNewProject: (
         name?: string,
         settings?: Partial<ProjectSettings>,
       ) => {
-        const newHistory = new ActionHistory();
+        const newHistory = withSequenceContext(new ActionHistory());
         const newExecutor = new ActionExecutor(newHistory, {
           getTitleEngine: () => useEngineStore.getState().getTitleEngine() ?? null,
         });
@@ -609,6 +876,8 @@ export const useProjectStore = create<ProjectState>()(
           clipUndoStack: [],
           clipRedoStack: [],
           error: null,
+          sequenceFrame: null,
+          sequenceTabs: [],
         });
       },
 
@@ -672,7 +941,7 @@ export const useProjectStore = create<ProjectState>()(
           }
         }
 
-        const newHistory = new ActionHistory();
+        const newHistory = withSequenceContext(new ActionHistory());
         const newExecutor = new ActionExecutor(newHistory, {
           getTitleEngine: () => useEngineStore.getState().getTitleEngine() ?? null,
         });
@@ -691,6 +960,8 @@ export const useProjectStore = create<ProjectState>()(
           clipUndoStack: [],
           clipRedoStack: [],
           error: null,
+          sequenceFrame: null,
+          sequenceTabs: [],
         });
 
         // Auto-restore placeholder assets from saved FileSystemFileHandles
@@ -2952,18 +3223,20 @@ export const useProjectStore = create<ProjectState>()(
         }
 
         // Fall back to action executor for timeline operations, track changes, media operations, etc.
-        const result = await actionExecutor.undo(project);
+        // An edit made inside a sequence is undone inside it: open it first.
+        alignSequenceContext(actionHistory.peekUndo()?.context);
+        const result = await actionExecutor.undo(get().project);
         if (result.success) {
           // Bump modifiedAt so the hash-gated autosave persists the undone
           // state — previously an undo that changed no clip/track COUNT
           // (moves, effect tweaks, clip/applyState) was never written.
-          set({ project: { ...project, modifiedAt: Date.now() } });
+          set({ project: { ...get().project, modifiedAt: Date.now() } });
         }
         return result;
       },
 
       redo: async () => {
-        const { project, actionExecutor, actionHistory, clipUndoStack, clipRedoStack } = get();
+        const { actionExecutor, actionHistory, clipUndoStack, clipRedoStack } = get();
 
         // Inverse of undo: restore clip from redo stack by recreating it with saved clipData.
         // TEMPORAL INTERLEAVE (mirror of undo): redo re-applies undone actions
@@ -3079,10 +3352,11 @@ export const useProjectStore = create<ProjectState>()(
         }
 
         // Fall back to action executor for timeline operations
-        const result = await actionExecutor.redo(project);
+        alignSequenceContext(actionHistory.peekRedo()?.context);
+        const result = await actionExecutor.redo(get().project);
         if (result.success) {
           // Same rationale as undo(): make the redone state autosave-eligible.
-          set({ project: { ...project, modifiedAt: Date.now() } });
+          set({ project: { ...get().project, modifiedAt: Date.now() } });
         }
         return result;
       },
@@ -3112,11 +3386,13 @@ export const useProjectStore = create<ProjectState>()(
         // undoGroup() may pop multiple entries when an auto-grouped sequence
         // exists, so re-read the size after each step instead of decrementing.
         while (actionHistory.getUndoStackSize() > target && guard++ < MAX_STEPS) {
+          alignSequenceContext(actionHistory.peekUndo()?.context);
           const r = await actionExecutor.undo(get().project);
           if (!r.success) break;
         }
         // Walk forward (when restoring to a snapshot ahead of current).
         while (actionHistory.getUndoStackSize() < target && guard++ < MAX_STEPS) {
+          alignSequenceContext(actionHistory.peekRedo()?.context);
           const r = await actionExecutor.redo(get().project);
           if (!r.success) break;
         }
@@ -3247,7 +3523,7 @@ export const useProjectStore = create<ProjectState>()(
             }
           }
 
-          const newHistory = new ActionHistory();
+          const newHistory = withSequenceContext(new ActionHistory());
           // Rehydrate undo/redo + named snapshots from the autosave
           // record. Older autosaves (no historyData) leave history
           // empty — same behaviour as before this change.
@@ -3268,6 +3544,8 @@ export const useProjectStore = create<ProjectState>()(
             clipUndoStack: [],
             clipRedoStack: [],
             error: null,
+            sequenceFrame: null,
+            sequenceTabs: [],
           });
 
           await projectManager.addToRecent(projectWithMedia);
@@ -4973,9 +5251,13 @@ export const useProjectStore = create<ProjectState>()(
 
 /** The same engine snapshot feeds autosave and shared editing. */
 export function projectSnapshotForSave(): Project {
-            const { project } = useProjectStore.getState();
-            const titleEngine = useEngineStore.getState().getTitleEngine();
-            const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
+            // An open sequence is folded back in: the save is always the
+            // master timeline with every sequence's content in its compound.
+            const state = useProjectStore.getState();
+            const project = state.getCanonicalProject();
+            const overlays: SequenceOverlays = state.sequenceFrame
+              ? state.sequenceFrame.masterOverlays
+              : readEngineOverlays();
 
             // Video effects + color grading live in the EffectsBridge's
             // in-memory maps, NOT on the clips — without embedding them
@@ -5001,10 +5283,10 @@ export function projectSnapshotForSave(): Project {
 
             return {
               ...project,
-              textClips: titleEngine?.getAllTextClips() || [],
-              shapeClips: graphicsEngine?.getAllShapeClips() || [],
-              svgClips: graphicsEngine?.getAllSVGClips() || [],
-              stickerClips: graphicsEngine?.getAllStickerClips() || [],
+              textClips: (overlays.textClips ?? []) as TextClip[],
+              shapeClips: (overlays.shapeClips ?? []) as ShapeClip[],
+              svgClips: (overlays.svgClips ?? []) as SVGClip[],
+              stickerClips: (overlays.stickerClips ?? []) as StickerClip[],
               ...(effectsState ? { effectsState } : {}),
               ...(speedState ? { speedState } : {}),
             } as Project;

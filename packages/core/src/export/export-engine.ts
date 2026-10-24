@@ -439,7 +439,16 @@ export class ExportEngine {
 
       const mediaEngine = getMediaEngine();
       const videoMediaIds: string[] = [];
-      for (const track of project.timeline.tracks) {
+      // INCLUDING what is inside nested sequences. Media used only inside a
+      // nest got no export decoder, so each of its frames went through the
+      // one-off `getFrameAtTime` path: a fresh decode per frame that grew a
+      // 25-minute nested export past 20 GB. Every sequence's own tracks are
+      // walked too, so its media gets the same sequential
+      // decoder a flat clip gets.
+      for (const track of [
+        ...project.timeline.tracks,
+        ...(project.compoundClips ?? []).flatMap((c) => c.content.tracks),
+      ]) {
         if (track.type !== "video" && track.type !== "image") continue;
         for (const clip of track.clips) {
           const mediaItem = project.mediaLibrary.items.find(

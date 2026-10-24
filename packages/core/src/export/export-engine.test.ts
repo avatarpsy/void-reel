@@ -445,7 +445,81 @@ describe("ExportEngine", () => {
       expect(mockAudioSourceAdd).toHaveBeenCalledTimes(3);
       expect(mockAudioEngine.clearCache).toHaveBeenCalled();
     });
+
+    it("exports a film with nested sequences: the master's full length, the sequences handed to both renderers", async () => {
+      // The master holds a 6s nest (a scene: picture + narration inside) and a
+      // 3s flat shot. Export must cover all 9s, and give the frame and audio
+      // renderers the project WITH its sequences — they resolve the nest
+      // (video-engine renderCompoundFrame; audio flattenCompoundAudio).
+      const nestInstance = createMockClip({
+        id: "inst-seq-A", mediaId: "compound:seq-A", metadata: { compoundClipId: "seq-A" },
+        startTime: 0, duration: 6, inPoint: 0, outPoint: 6,
+      });
+      const after = createMockClip({ id: "v3", startTime: 6, duration: 3, outPoint: 3 });
+      const project = createMockProject({
+        timeline: createMockTimeline({
+          tracks: [createMockTrack({ clips: [nestInstance, after] })],
+          duration: 9,
+        }),
+        compoundClips: [{
+          id: "seq-A", name: "3. Your creative engine", color: "#8b5cf6", createdAt: 0, modifiedAt: 0,
+          content: {
+            duration: 6,
+            clips: [],
+            tracks: [
+              createMockTrack({ id: "track-video", clips: [createMockClip({ id: "v1", duration: 6, outPoint: 6 })] }),
+              createMockTrack({ id: "track-narration", type: "audio", clips: [createMockClip({ id: "n1", mediaId: "nar", duration: 4, outPoint: 4 })] }),
+            ],
+          },
+        }],
+      });
+      mockRenderAudio.mockResolvedValue({ buffer: { duration: 9 } });
+      await exportEngine.initialize();
+      const writableStream = {
+        seek: vi.fn().mockResolvedValue(undefined),
+        write: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+        abort: vi.fn().mockResolvedValue(undefined),
+      } as unknown as FileSystemWritableFileStream;
+
+      const generator = exportEngine.exportVideo(
+        project,
+        { ...DEFAULT_VIDEO_SETTINGS, frameRate: 1, width: 640, height: 360 },
+        writableStream,
+      );
+      while (true) {
+        const { done } = await generator.next();
+        if (done) break;
+      }
+
+      const times = mockRenderFrame.mock.calls.map((c) => c[1] as number);
+      expect(Math.max(...times)).toBeGreaterThanOrEqual(8);
+      for (const call of mockRenderFrame.mock.calls) {
+        expect((call[0] as Project).compoundClips?.[0]?.id).toBe("seq-A");
+      }
+      expect(mockRenderAudio).toHaveBeenCalled();
+      expect((mockRenderAudio.mock.calls[0]![0] as Project).compoundClips?.[0]?.id).toBe("seq-A");
+    });
+    it("opens a sequential export decoder for media used only INSIDE a nested sequence", async () => {
+      // Without one, each nested frame took the one-off decode path; a long
+      // nested export grew past 20 GB.
+      const project = createMockProject({
+        mediaLibrary: { items: [{ id: "inner-vid", name: "v", type: "video", blob: new Blob([new Uint8Array(4)]), metadata: { duration: 6 } } as any] },
+        timeline: createMockTimeline({
+          tracks: [createMockTrack({ clips: [createMockClip({ id: "inst", mediaId: "compound:S", metadata: { compoundClipId: "S" }, duration: 6, outPoint: 6 })] })],
+          duration: 6,
+        }),
+        compoundClips: [{ id: "S", name: "S", color: "#000", createdAt: 0, modifiedAt: 0, content: { duration: 6, clips: [], tracks: [createMockTrack({ clips: [createMockClip({ id: "a", mediaId: "inner-vid", duration: 6, outPoint: 6 })] })] } }],
+      });
+      (mockMediaEngine as any).createExportDecoder.mockClear();
+      await exportEngine.initialize();
+      const writableStream = { seek: vi.fn().mockResolvedValue(undefined), write: vi.fn().mockResolvedValue(undefined), close: vi.fn().mockResolvedValue(undefined), abort: vi.fn().mockResolvedValue(undefined) } as unknown as FileSystemWritableFileStream;
+      const gen = exportEngine.exportVideo(project, { ...DEFAULT_VIDEO_SETTINGS, frameRate: 1, width: 640, height: 360 }, writableStream);
+      while (!(await gen.next()).done) { /* drain */ }
+      expect((mockMediaEngine as any).createExportDecoder.mock.calls.map((c: any[]) => c[0])).toContain("inner-vid");
+    });
   });
+
 
   describe("dispose", () => {
     it("should reset state on dispose", () => {

@@ -112,6 +112,12 @@ export class AudioEngine {
   private config: AudioEngineConfig;
   private trackNodes: Map<string, AudioTrackNodes> = new Map();
   private mediaBuffers: Map<string, AudioBuffer> = new Map();
+  /**
+   * Media known to have no decodable audio (a silent screen recording, a
+   * video with no audio track). Without this, every audio chunk of an export
+   * re-read and re-demuxed every such video it overlapped, only to fail again.
+   */
+  private silentMedia: Set<string> = new Set();
   private segmentedAudioDecoders: Map<string, SegmentedAudioDecoder> = new Map();
 
   /**
@@ -532,6 +538,15 @@ export class AudioEngine {
         audioTracks[0] ??
         null;
 
+      // A video with NO audio track: this used to throw on `null.canDecode()`
+      // past the dispose, leaking a whole demuxer (and its reads of the file)
+      // on every call — and a long export calls this once per audio chunk per
+      // silent video. 25 minutes of nested sequences grew the tab past 6 GB.
+      if (!audioTrack) {
+        input[Symbol.dispose]?.();
+        return null;
+      }
+
       const canDecode = await audioTrack.canDecode();
       if (!canDecode) {
         input[Symbol.dispose]?.();
@@ -616,6 +631,8 @@ export class AudioEngine {
     clipInfo: AudioClipRenderInfo,
     renderStartTime: number,
   ): Promise<void> {
+    const silentKey = `${mediaItem.id}:${clipInfo.audioTrackIndex ?? 0}`;
+    if (this.silentMedia.has(silentKey)) return;
     if (this.shouldUseSegmentedAudioDecoding(mediaItem, clipInfo)) {
       const renderedSegment = await this.renderClipToContextFromSegments(
         context,
@@ -630,6 +647,7 @@ export class AudioEngine {
 
     const decoded = await this.getAudioBuffer(mediaItem, context, clipInfo.audioTrackIndex ?? 0);
     if (!decoded) {
+      if (mediaItem.blob) this.silentMedia.add(silentKey);
       return;
     }
     const audioBuffer = await this.withAudioEffects(decoded, clipInfo);
@@ -762,6 +780,8 @@ export class AudioEngine {
     const decoder = new SegmentedAudioDecoder(mediaItem.blob, audioTrackIndex);
     const initialized = await decoder.initialize();
     if (!initialized) {
+      // Release what initialize opened before deciding there was no audio.
+      try { decoder.dispose(); } catch { /* nothing to release */ }
       return null;
     }
 
@@ -1065,6 +1085,7 @@ export class AudioEngine {
 
   clearCache(): void {
     this.mediaBuffers.clear();
+    this.silentMedia.clear();
 
     for (const decoder of this.segmentedAudioDecoders.values()) {
       decoder.dispose();
