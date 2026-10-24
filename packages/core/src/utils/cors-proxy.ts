@@ -42,3 +42,21 @@ export function setHostMediaFetcher(f: HostMediaFetcher | null): void {
 export function getHostMediaFetcher(): HostMediaFetcher | null {
   return hostMediaFetcher;
 }
+
+/**
+ * The host app's streaming reader: a mediabunny `Source` that reads a remote
+ * media file by byte ranges, in playhead order, cached on the device. Core
+ * decoders use it for media that has no local blob, so a frame or a second of
+ * sound needs only the bytes that hold it — never the whole file first.
+ */
+export type HostMediaSource = (
+  item: { id: string; originalUrl?: string | null; blob?: Blob | null },
+  hint: { at?: number; audible?: boolean },
+) => Promise<unknown | null> | null;
+let hostMediaSource: HostMediaSource | null = null;
+export function setHostMediaSource(f: HostMediaSource | null): void {
+  hostMediaSource = f;
+}
+export function getHostMediaSource(): HostMediaSource | null {
+  return hostMediaSource;
+}

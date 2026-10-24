@@ -14,7 +14,7 @@ import { titleEngine } from "../text/title-engine";
 import { graphicsEngine } from "../graphics/graphics-engine";
 import { VideoEffectsEngine } from "./video-effects-engine";
 import { getMediaEngine } from "../media/mediabunny-engine";
-import { getHostMediaFetcher, rewriteToProxy } from "../utils/cors-proxy";
+import { getHostMediaFetcher, getHostMediaSource, rewriteToProxy } from "../utils/cors-proxy";
 import type {
   RenderedFrame,
   CompositeLayer,
@@ -1231,6 +1231,19 @@ export class VideoEngine {
           (m) => m.id === clipInfo.mediaId,
         );
         if (!mediaItem) return null;
+        // A remote video with no local copy is STREAMED by range (host
+        // reader) — a paused frame or the first frame after a seek needs only
+        // the bytes of that frame, not the whole file.
+        if (!mediaItem.blob && mediaItem.type === "video" && getHostMediaSource()) {
+          const streamed = await this.decodeStreamedFrame(
+            mediaItem,
+            clipInfo.sourceTime,
+            settings.width,
+            settings.height,
+            clip.startTime,
+          );
+          if (streamed) return { bitmap: streamed, fromCache: false };
+        }
         if (!mediaItem.blob) {
           const hydrated = await this.hydrateMediaBlob(mediaItem);
           if (!hydrated) return null;
@@ -2129,6 +2142,45 @@ export class VideoEngine {
       return imageBitmap;
     } finally {
       input[Symbol.dispose]?.();
+    }
+  }
+
+  private streamedSinks = new Map<string, Promise<{ sink: { getCanvas(t: number): Promise<{ canvas: OffscreenCanvas | HTMLCanvasElement } | null> }; width: number; height: number } | null>>();
+
+  /** One frame of a remote video, decoded from the byte ranges that hold it. */
+  private async decodeStreamedFrame(
+    mediaItem: MediaItem,
+    time: number,
+    width: number,
+    height: number,
+    at: number,
+  ): Promise<ImageBitmap | null> {
+    const key = `${mediaItem.id}@${width}x${height}`;
+    let p = this.streamedSinks.get(key);
+    if (!p) {
+      p = (async () => {
+        const host = getHostMediaSource();
+        const source = host ? await host(mediaItem, { at }) : null;
+        if (!source) return null;
+        this.ensureInitialized();
+        const { Input, ALL_FORMATS, CanvasSink } = this.mediabunny!;
+        const input = new Input({ source: source as never, formats: ALL_FORMATS });
+        const track = await input.getPrimaryVideoTrack();
+        if (!track || !(await track.canDecode())) return null;
+        const sink = new CanvasSink(track, { width, height, fit: "contain", poolSize: 1 });
+        return { sink: sink as never, width, height };
+      })().catch(() => null);
+      this.streamedSinks.set(key, p);
+      // Keep a handful of open streamed files, oldest dropped first.
+      if (this.streamedSinks.size > 12) this.streamedSinks.delete(this.streamedSinks.keys().next().value as string);
+    }
+    const s = await p;
+    if (!s) { this.streamedSinks.delete(key); return null; }
+    try {
+      const wrapped = await s.sink.getCanvas(Math.max(0, time));
+      return wrapped ? await createImageBitmap(wrapped.canvas) : null;
+    } catch {
+      return null;
     }
   }
 

@@ -1,87 +1,83 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+vi.mock("@openreel/core", () => ({ setHostMediaFetcher: () => {}, setHostMediaSource: () => {} }));
+
+import { scheduleJob, setPlaybackHint, _resetScheduler, _schedulerState, type JobHint } from "./media-fetch-scheduler";
+
 const started: string[] = [];
-const resolvers = new Map<string, (b: Blob) => void>();
-vi.mock("./voidspace-loader", () => ({
-  fetchMediaBlob: (url: string) => { started.push(url); return new Promise<Blob>((r) => resolvers.set(url, r)); },
-}));
-vi.mock("./media-storage", () => ({ loadMediaBlobForProject: async () => null, saveMediaBlob: async () => {} }));
-vi.mock("../stores/project-store", () => ({ useProjectStore: { getState: () => ({ project: { id: "p" }, setMediaBlob: () => {} }) } }));
-
-import { fetchMediaBytes, setPlaybackHint, _resetScheduler, _schedulerState } from "./media-fetch-scheduler";
-
-const item = (id: string) => ({ id, originalUrl: `u/${id}` });
+const resolvers = new Map<string, () => void>();
+const job = (key: string, hint: JobHint) =>
+  void scheduleJob(key, hint, () => { started.push(key); return new Promise<string>((r) => resolvers.set(key, () => r(key))); });
 const flush = () => new Promise((r) => setTimeout(r, 0));
-const finish = async (id: string) => { resolvers.get(`u/${id}`)!(new Blob(["x"])); await flush(); await flush(); };
+const finish = async (key: string) => { resolvers.get(key)!(); await flush(); await flush(); };
 
-describe("media fetch scheduler · nearest the playhead first", () => {
+describe("media read queue · nearest the playhead first", () => {
   beforeEach(() => { _resetScheduler(); started.length = 0; resolvers.clear(); });
 
-  it("runs at most 2 downloads and picks the nearest next", async () => {
+  it("runs at most 3 reads and picks the nearest next", async () => {
     setPlaybackHint(100, true);
-    for (const [id, at] of [["a", 500], ["b", 300], ["c", 110], ["d", 105], ["e", 200]] as const) void fetchMediaBytes(item(id), { kind: "play", at });
-    await flush(); await flush();
-    expect(started).toEqual(["u/a", "u/b"]); // the first two take the free slots
+    for (const [k, at] of [["a", 500], ["b", 300], ["c", 400], ["d", 105], ["e", 110], ["f", 200]] as const) job(k, { kind: "play", at });
+    await flush();
+    expect(started).toEqual(["a", "b", "c"]); // first three take the free slots
     await finish("a");
-    expect(started[2]).toBe("u/d");
+    expect(started[3]).toBe("d");
     await finish("b");
-    expect(started[3]).toBe("u/c");
+    expect(started[4]).toBe("e");
   });
 
   it("re-ranks after a seek", async () => {
     setPlaybackHint(0, true);
-    void fetchMediaBytes(item("x1"), { kind: "play", at: 1 });
-    void fetchMediaBytes(item("x2"), { kind: "play", at: 2 });
-    for (const [id, at] of [["near0", 5], ["near900", 905]] as const) void fetchMediaBytes(item(id), { kind: "play", at });
-    await flush(); await flush();
+    for (const k of ["x1", "x2", "x3"]) job(k, { kind: "play", at: 1 });
+    job("near0", { kind: "play", at: 5 });
+    job("near900", { kind: "play", at: 905 });
+    await flush();
     setPlaybackHint(900, true);
     await finish("x1");
-    expect(started[2]).toBe("u/near900");
+    expect(started[3]).toBe("near900");
   });
 
   it("does not start thumbnails while playing, and resumes on pause", async () => {
     setPlaybackHint(0, true);
-    void fetchMediaBytes(item("t"), { kind: "thumb", at: 0 });
+    job("t", { kind: "thumb", at: 0 });
     await flush();
     expect(started).toEqual([]);
     setPlaybackHint(0, false);
     await flush();
-    expect(started).toEqual(["u/t"]);
+    expect(started).toEqual(["t"]);
   });
 
-  it("downloads each item once and upgrades a queued thumb to play", async () => {
+  it("runs each key once and upgrades a queued thumb to play", async () => {
     setPlaybackHint(0, true);
-    void fetchMediaBytes(item("b1"), { kind: "play", at: 0 });
-    void fetchMediaBytes(item("b2"), { kind: "play", at: 0 });
-    void fetchMediaBytes(item("q"), { kind: "thumb", at: 50 });
-    void fetchMediaBytes(item("q"), { kind: "play", at: 50 });
-    void fetchMediaBytes(item("r"), { kind: "prefetch", at: 40 });
+    for (const k of ["b1", "b2", "b3"]) job(k, { kind: "play", at: 0 });
+    job("q", { kind: "thumb", at: 50 });
+    job("q", { kind: "play", at: 50 });
+    job("r", { kind: "prefetch", at: 40 });
     await flush();
-    expect(_schedulerState().queued.find((r) => r.id === "q")!.kind).toBe("play");
+    expect(_schedulerState().queued.find((r) => r.key === "q")!.kind).toBe("play");
     await finish("b1");
-    expect(started.filter((u) => u === "u/q").length).toBeLessThanOrEqual(1);
-    expect(started[2]).toBe("u/r"); // prefetch at 40 (40.5) beats play at 50
+    expect(started[3]).toBe("r"); // prefetch at 40 (40.5) beats play at 50
+    await finish("b2");
+    expect(started.filter((k) => k === "q").length).toBe(1);
   });
 });
 
-describe("media fetch scheduler · sound first", () => {
+describe("media read queue · sound first", () => {
   beforeEach(() => { _resetScheduler(); started.length = 0; resolvers.clear(); });
-  it("audio at the playhead jumps ahead of pictures and uses the spare slot", async () => {
+
+  it("sound at the playhead jumps ahead of pictures and uses the spare slot", async () => {
     setPlaybackHint(0, true);
-    void fetchMediaBytes(item("v1"), { kind: "play", at: 0 });
-    void fetchMediaBytes(item("v2"), { kind: "play", at: 0.1 });
-    void fetchMediaBytes(item("v3"), { kind: "play", at: 0.2 });
-    void fetchMediaBytes(item("n1"), { kind: "play", at: 0.3, audible: true });
+    for (const k of ["v1", "v2", "v3", "v4"]) job(k, { kind: "play", at: 0.1 });
+    job("n1", { kind: "play", at: 0.3, audible: true });
     await flush();
-    expect(started).toEqual(["u/v1", "u/v2", "u/n1"]);
-    expect(_schedulerState().active).toBe(3);
+    expect(started).toEqual(["v1", "v2", "v3", "n1"]);
+    expect(_schedulerState().active).toBe(4);
   });
-  it("far-off audio does not take the spare slot", async () => {
+
+  it("far-off sound does not take the spare slot", async () => {
     setPlaybackHint(0, true);
-    void fetchMediaBytes(item("v1"), { kind: "play", at: 0 });
-    void fetchMediaBytes(item("v2"), { kind: "play", at: 0 });
-    void fetchMediaBytes(item("far"), { kind: "play", at: 60, audible: true });
+    for (const k of ["v1", "v2", "v3"]) job(k, { kind: "play", at: 0 });
+    job("far", { kind: "play", at: 60, audible: true });
     await flush();
-    expect(started).toEqual(["u/v1", "u/v2"]);
+    expect(started).toEqual(["v1", "v2", "v3"]);
   });
 });

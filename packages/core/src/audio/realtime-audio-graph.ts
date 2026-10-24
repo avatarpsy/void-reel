@@ -22,6 +22,14 @@ export interface AudioClipSchedule {
   /** Fade-in / fade-out length in seconds (clip-relative). */
   fadeIn?: number;
   fadeOut?: number;
+  /**
+   * A streamed clip is played as consecutive pieces (one per decoded segment).
+   * Each piece carries where it starts inside its clip and the clip's full
+   * length, so fades and the volume line are applied once across the clip,
+   * not restarted on every piece.
+   */
+  envelopeOffset?: number;
+  envelopeDuration?: number;
 }
 
 export interface TrackConfig {
@@ -706,19 +714,22 @@ export class RealtimeAudioGraph {
       }
       return base;
     };
+    // Envelope time is CLIP time; a streamed piece starts `off` into its clip.
+    const off = Number.isFinite(schedule.envelopeOffset) ? (schedule.envelopeOffset as number) : 0;
+    const full = Number.isFinite(schedule.envelopeDuration) ? (schedule.envelopeDuration as number) : duration;
     const fadeAt = (t: number): number => {
       let g = 1;
       if (fadeIn > 0 && t < fadeIn) g *= t / fadeIn;
-      if (fadeOut > 0 && t > duration - fadeOut)
-        g *= Math.max(0, (duration - t) / fadeOut);
+      if (fadeOut > 0 && t > full - fadeOut)
+        g *= Math.max(0, (full - t) / fadeOut);
       return g;
     };
-    const gainAt = (t: number) => clamp(autoAt(t) * fadeAt(t));
+    const gainAt = (t: number) => clamp(autoAt(t + off) * fadeAt(t + off));
 
     const bset = new Set<number>([0, duration]);
-    if (fadeIn > 0) bset.add(Math.min(duration, fadeIn));
-    if (fadeOut > 0) bset.add(Math.max(0, duration - fadeOut));
-    for (const p of points) bset.add(Math.max(0, Math.min(duration, p.time)));
+    if (fadeIn > 0) bset.add(fadeIn - off);
+    if (fadeOut > 0) bset.add(full - fadeOut - off);
+    for (const p of points) bset.add(p.time - off);
     const breaks = Array.from(bset)
       .filter((t) => t >= 0 && t <= duration)
       .sort((a, b) => a - b);

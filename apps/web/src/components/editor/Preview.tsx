@@ -5,7 +5,37 @@ import React, {
   useState,
   useMemo,
 } from "react";
-import { fetchMediaBytes, setPlaybackHint } from "../../services/media-fetch-scheduler";
+import { fetchMediaBytes, getPlaybackHint, setPlaybackHint } from "../../services/media-fetch-scheduler";
+import { streamSourceFor } from "../../services/media-ranges";
+import { SEG, isSilentMedia, loadSegment, peekSegment } from "../../services/audio-segments";
+
+/**
+ * The audio segments (services/audio-segments.ts) a clip plays during the
+ * timeline window [from, to): for each, when it starts and ends on the
+ * timeline and where in the segment's buffer playback begins.
+ */
+function segmentSpans(
+  clip: { startTime: number; duration: number; inPoint?: number; speed?: number },
+  from: number,
+  to: number,
+): Array<{ k: number; tStart: number; tEnd: number; mOff: number }> {
+  const speed = clip.speed && clip.speed > 0 ? clip.speed : 1;
+  const inP = clip.inPoint || 0;
+  const end = clip.startTime + clip.duration;
+  const a = Math.max(from, clip.startTime);
+  const b = Math.min(to, end);
+  if (b <= a) return [];
+  const m0 = inP + (a - clip.startTime) * speed;
+  const m1 = inP + (b - clip.startTime) * speed;
+  const out: Array<{ k: number; tStart: number; tEnd: number; mOff: number }> = [];
+  for (let k = Math.floor(m0 / SEG); k * SEG < m1; k++) {
+    const tStart = Math.max(clip.startTime, clip.startTime + (k * SEG - inP) / speed);
+    const tEnd = Math.min(end, clip.startTime + ((k + 1) * SEG - inP) / speed);
+    if (tEnd <= tStart) continue;
+    out.push({ k, tStart, tEnd, mOff: inP + (tStart - clip.startTime) * speed - k * SEG });
+  }
+  return out;
+}
 import { LiveGraphicLayer } from "./preview/LiveGraphicLayer";
 import { useLiveGraphicStore } from "../../stores/live-graphic-store";
 import {
@@ -1307,6 +1337,21 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
    */
   const audioDecodeInFlightRef = useRef(new Map<string, Promise<void>>());
   const audioUndecodableRef = useRef(new Set<string>());
+  /**
+   * Remote media is STREAMED: its sound is decoded in short segments from
+   * the byte ranges that hold them (services/audio-segments.ts), never from a
+   * whole downloaded file. Once a media key streams it keeps streaming for the
+   * session, so a whole copy arriving later (a thumbnail read) can never be
+   * scheduled on top of the segments already playing.
+   */
+  const streamedKeysRef = useRef(new Set<string>());
+  const isStreamedAudio = useCallback((mediaItem: { blob?: Blob | null; originalUrl?: string | null } | null | undefined, cacheKey: string): boolean => {
+    if (streamedKeysRef.current.has(cacheKey)) return true;
+    if (!mediaItem || audioBufferCacheRef.current.has(cacheKey)) return false;
+    if (mediaItem.blob instanceof Blob || !mediaItem.originalUrl) return false;
+    streamedKeysRef.current.add(cacheKey);
+    return true;
+  }, []);
   const preDecodeAudioWindow = useCallback((from: number, to: number): Promise<void> => {
     // FLATTENED: narration inside a nested sequence must be decoded too, or
     // the scheduler finds no buffer and the sequence plays silent.
@@ -1331,6 +1376,15 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         const mediaItem = getMediaItem(clip.mediaId);
         if (!mediaItem || mediaItem.type === "image") continue; // images carry no audio
 
+        if (isStreamedAudio(mediaItem, cacheKey)) {
+          const ti = clip.audioTrackIndex ?? 0;
+          if (isSilentMedia(mediaItem.id, ti)) continue;
+          for (const sp of segmentSpans(clip, from, to)) {
+            jobs.push(loadSegment(mediaItem, ti, sp.k, { kind: "play", at: sp.tStart, audible: true }).then(() => undefined));
+          }
+          continue;
+        }
+
         const job = (async () => {
           const mediaBlob = await resolveMediaBlob(mediaItem, clip.startTime, true);
           if (!mediaBlob) return;
@@ -1351,7 +1405,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       }
     }
     return Promise.all(jobs).then(() => undefined);
-  }, [getMediaItem, resolveMediaBlob]);
+  }, [getMediaItem, resolveMediaBlob, isStreamedAudio]);
 
   /** Start-of-play: decode just ahead of the playhead, never wait long. */
   const preDecodeAllAudioBuffers = useCallback(async (): Promise<void> => {
@@ -1419,10 +1473,10 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             continue;
           }
 
-          const audioBuffer = audioBufferCacheRef.current.get(
-            getAudioBufferCacheKey(clip.mediaId, clip.audioTrackIndex),
-          );
-          if (!audioBuffer) {
+          const cacheKey = getAudioBufferCacheKey(clip.mediaId, clip.audioTrackIndex);
+          const streamed = isStreamedAudio(getMediaItem(clip.mediaId), cacheKey);
+          const audioBuffer = streamed ? null : audioBufferCacheRef.current.get(cacheKey);
+          if (!audioBuffer && !streamed) {
             continue;
           }
 
@@ -1438,7 +1492,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           schedules.push({
             clipId: clip.id,
             trackId: track.id,
-            audioBuffer,
+            audioBuffer: audioBuffer!,
             startTime: clip.startTime,
             endTime: clipEnd,
             mediaOffset: clip.inPoint || 0,
@@ -1461,7 +1515,30 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
               .sort((a, b) => a.time - b.time),
             fadeIn: clipData?.fade?.fadeIn,
             fadeOut: clipData?.fade?.fadeOut,
-          });
+          } as AudioClipSchedule);
+          if (streamed) {
+            // Replace the whole-clip entry with its decoded pieces.
+            const whole = schedules.pop()!;
+            const mediaItem = getMediaItem(clip.mediaId);
+            const ti = clip.audioTrackIndex ?? 0;
+            for (const sp of segmentSpans(clip, time, time + 1)) {
+              const seg = peekSegment(clip.mediaId, ti, sp.k);
+              if (!seg) {
+                if (mediaItem) void loadSegment(mediaItem, ti, sp.k, { kind: "play", at: sp.tStart, audible: true });
+                continue;
+              }
+              schedules.push({
+                ...whole,
+                clipId: `${clip.id}~${sp.k}`,
+                audioBuffer: seg,
+                startTime: sp.tStart,
+                endTime: sp.tEnd,
+                mediaOffset: sp.mOff,
+                envelopeOffset: sp.tStart - clip.startTime,
+                envelopeDuration: clip.duration,
+              });
+            }
+          }
         }
       }
 
@@ -1504,10 +1581,14 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     ): Promise<ImageBitmap | null> => {
       const mediaItem = getMediaItem(clip.mediaId);
       if (!mediaItem) return null;
-      const mediaBlob = await resolveMediaBlob(mediaItem);
-      if (!mediaBlob) return null;
+      // A remote VIDEO is not downloaded first: the element below streams
+      // it by range from the proxy and seeks on the first bytes it needs.
+      const streamVideo = mediaItem.type === "video" && !(mediaItem.blob instanceof Blob)
+        && !remoteBlobCacheRef.current.has(mediaItem.id) && !!mediaItem.originalUrl;
+      const mediaBlob = streamVideo ? null : await resolveMediaBlob(mediaItem);
+      if (!mediaBlob && !streamVideo) return null;
 
-      if (mediaItem.type === "image") {
+      if (mediaItem.type === "image" && mediaBlob) {
         try {
           return await decodeImageFittedToCanvas(mediaBlob, canvasWidth, canvasHeight);
         } catch {
@@ -1528,7 +1609,9 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         let cached = videoElementCacheRef.current.get(cacheKey);
 
         if (!cached) {
-          const url = URL.createObjectURL(mediaBlob);
+          const url = mediaBlob
+            ? URL.createObjectURL(mediaBlob)
+            : rewriteToProxy(mediaItem.originalUrl || "");
           const video = document.createElement("video");
           video.src = url;
           video.muted = true;
@@ -2185,7 +2268,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
 
       for (const { clip, mediaItem } of clips) {
         if (!videoCache.has(clip.mediaId)) {
-          const mediaBlob = await resolveMediaBlob(mediaItem);
+          // A remote file is NOT downloaded first: the element streams it
+          // (HTTP Range through the proxy) and starts on the first bytes.
+          const mediaBlob = mediaItem.blob instanceof Blob
+            ? mediaItem.blob
+            : remoteBlobCacheRef.current.get(mediaItem.id) ?? null;
           // Fallback to a proxy-routed remote URL when the blob fetch
           // returned null (CORS / 404 / 0 bytes). The element decoder
           // will at least play the audio; without the rewrite the
@@ -2708,8 +2795,15 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         return null;
       }
 
-      const blob = await resolveMediaBlob(mediaItem, clip.startTime);
-      if (!blob) {
+      // Remote media streams: the decoder reads only the byte ranges of the
+      // frames it needs (nearest the playhead first), so the first frame is
+      // up after a few hundred KB instead of after the whole file.
+      const local = mediaItem.blob instanceof Blob ? mediaItem.blob : remoteBlobCacheRef.current.get(mediaItem.id) ?? null;
+      const streamed = !local && mediaItem.originalUrl
+        ? await streamSourceFor(mediaItem, () => ({ kind: "play", at: Math.min(clip.startTime + clip.duration, Math.max(clip.startTime, getPlaybackHint().time)) }))
+        : null;
+      const blob = local ?? (streamed ? null : await resolveMediaBlob(mediaItem, clip.startTime));
+      if (!blob && !streamed) {
         return null;
       }
 
@@ -2718,7 +2812,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         const { Input, ALL_FORMATS, BlobSource, CanvasSink } = mediabunny;
 
         const input = new Input({
-          source: new BlobSource(blob),
+          source: streamed ? (streamed as InstanceType<typeof BlobSource>) : new BlobSource(blob!),
           formats: ALL_FORMATS,
         });
 

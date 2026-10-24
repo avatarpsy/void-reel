@@ -1,5 +1,4 @@
 import { expandCompoundPictures, flattenCompoundAudio, type Project } from "@openreel/core";
-import { fetchMediaBytes } from "./media-fetch-scheduler";
 import { useProjectStore } from "../stores/project-store";
 
 /**
@@ -38,30 +37,44 @@ export function nestedMediaNear(project: Project, playhead: number): string[] {
   return [...dist.entries()].sort((a, b) => a[1] - b[1]).map(([id]) => id);
 }
 
+/**
+ * Warm the opening bytes of the pictures about to play (the container header
+ * and the range around each clip's in-point), at "prefetch" priority so it
+ * never jumps ahead of what is playing. Sound is kept ahead by Preview's
+ * segment decoder; whole files are never fetched here.
+ */
 export async function prefetchNestedMedia(playhead: number): Promise<number> {
   const project = useProjectStore.getState().project;
   const byId = new Map(project.mediaLibrary.items.map((m) => [m.id, m] as const));
   const ids = nestedMediaNear(project, playhead)
-    .filter((id) => { const m = byId.get(id); return !!m && !(m.blob instanceof Blob) && !!m.originalUrl; })
+    .filter((id) => { const m = byId.get(id); return !!m && m.type === "video" && !(m.blob instanceof Blob) && !!m.originalUrl; })
     .slice(0, MAX_PER_RUN);
-  // Queued in the shared download queue at "prefetch" priority, ranked by the
-  // time each clip is needed — so they never jump ahead of what is playing.
   const at = nestedClipTimes(project);
-  const results = await Promise.all(ids.map((id) =>
-    fetchMediaBytes(byId.get(id), { kind: "prefetch", at: at.get(id) ?? playhead })));
+  const { mediaSize, readBlock, BLOCK } = await import("./media-ranges");
+  const results = await Promise.all(ids.map(async (id) => {
+    const m = byId.get(id)!;
+    const hint = { kind: "prefetch" as const, at: at.get(id)?.time ?? playhead };
+    const size = await mediaSize(m.originalUrl!, hint);
+    if (!size) return false;
+    const dur = m.metadata?.duration || 0;
+    const inPoint = at.get(id)?.inPoint ?? 0;
+    const b = dur > 0 ? Math.floor(((inPoint / dur) * size) / BLOCK) : 0;
+    await readBlock(m.originalUrl!, Math.max(0, b), hint);
+    return true;
+  }));
   return results.filter(Boolean).length;
 }
 
-/** First time each nested media item is needed on the master clock. */
-function nestedClipTimes(project: Project): Map<string, number> {
-  const out = new Map<string, number>();
+/** First time (and in-point) each nested media item is needed on the master clock. */
+function nestedClipTimes(project: Project): Map<string, { time: number; inPoint: number }> {
+  const out = new Map<string, { time: number; inPoint: number }>();
   for (const c of [
     ...expandCompoundPictures(project).flatMap((t) => t.clips),
     ...flattenCompoundAudio(project).tracks.flatMap((t) => t.clips),
   ]) {
     if (!c.id.includes("::")) continue;
     const prev = out.get(c.mediaId);
-    if (prev === undefined || c.startTime < prev) out.set(c.mediaId, c.startTime);
+    if (prev === undefined || c.startTime < prev.time) out.set(c.mediaId, { time: c.startTime, inPoint: c.inPoint || 0 });
   }
   return out;
 }
