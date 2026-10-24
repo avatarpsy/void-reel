@@ -724,7 +724,7 @@ const RPC_WHERE_YOU_ARE = new Set([
   "voidspace:force-save", "voidspace:reload", "voidspace:export",
   "voidspace:export-audio", "voidspace:measure-audio",
   "voidspace:snapshot", "voidspace:restore-snapshot",
-  "voidspace:apply-board-update",
+  "voidspace:apply-board-update", "voidspace:load-project",
 ]);
 
 function rpcSequenceTarget(type: string, msg: any): string | null | undefined {
@@ -3367,6 +3367,55 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             }
             break;
           }
+          case "voidspace:load-project": {
+            /**
+             * OPEN A SAVED PROJECT FROM ITS JSON — for background export.
+             *
+             * `project` is the editor's own save (the `project_state` blob the
+             * loader reads from /timeline-state), so this is the loader's
+             * "use the blob" branch without Firebase: the same two heals, then
+             * the store's `loadProject`. No sign-in, no Firestore subscription,
+             * nothing to race — a headless export (tools/headless-export) opens
+             * `#/new`, loads this, and calls `voidspace:export`.
+             */
+            let raw: any = msg.project;
+            try {
+              if (typeof raw === "string") raw = JSON.parse(raw);
+            } catch {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: "project is not valid JSON" });
+              break;
+            }
+            if (!raw || typeof raw !== "object" || !raw.timeline || !Array.isArray(raw.timeline.tracks)) {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: "project has no timeline" });
+              break;
+            }
+            // A saved Blob comes back from JSON as `{}`. In the person's
+            // editor IndexedDB hydration replaces it; a fresh headless profile
+            // has none, and `{}` is truthy — so the export's preflight skipped
+            // the download and the transition path got an object it could not
+            // decode. Null means "fetch me", which is what it is.
+            for (const m of (raw.mediaLibrary?.items ?? []) as any[]) {
+              if (m && !(m.blob instanceof Blob)) m.blob = null;
+            }
+            const loader = await import("./services/voidspace-loader");
+            const healed = loader.migrateLegacyFallbackMediaIds(loader.healGraphicBlends(raw));
+            if (typeof msg.name === "string" && msg.name) (healed as any).name = msg.name;
+            loadProject(healed);
+            const loaded = useProjectStore.getState().project;
+            const clipCount = (loaded?.timeline?.tracks ?? []).reduce((n: number, t: any) => n + (t?.clips?.length ?? 0), 0);
+            reply({
+              type: "voidspace:load-project",
+              requestId: msg.requestId,
+              ok: true,
+              name: loaded?.name,
+              tracks: loaded?.timeline?.tracks?.length ?? 0,
+              clips: clipCount,
+              media: loaded?.mediaLibrary?.items?.length ?? 0,
+              textClips: ((loaded as any)?.textClips ?? []).length,
+              durationSec: loaded?.timeline?.duration ?? 0,
+            });
+            break;
+          }
           case "voidspace:snapshot": {
             // Bookmark the current ActionHistory undoStack index. The
             // chat uses this to mark "state before this agent turn"
@@ -3504,10 +3553,17 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 if (missing.length > 0) {
                   postPhase(`Loading ${missing.length} media file${missing.length === 1 ? "" : "s"}…`);
                   for (let attempt = 0; attempt < 3 && missing.length > 0; attempt++) {
+                    // Six at a time. All at once (a long master has ~180) queues
+                    // most of them behind the browser's per-host connection
+                    // limit, and fetchMediaBlob's 15 s stall timer runs while a
+                    // request waits for a slot — so the queue itself timed out.
+                    const queue = [...missing];
                     await Promise.all(
-                      missing.map(async (m) => {
-                        const blob = await fetchMediaBlob(urlOf(m));
-                        if (blob) m.blob = blob;
+                      Array.from({ length: Math.min(6, queue.length) }, async () => {
+                        for (let m = queue.shift(); m; m = queue.shift()) {
+                          const blob = await fetchMediaBlob(urlOf(m));
+                          if (blob) m.blob = blob;
+                        }
                       }),
                     );
                     missing = items.filter((m) => neededIds.has(m.id) && !m.blob && urlOf(m));
@@ -3573,7 +3629,58 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
                 return null;
               };
-              const writable = {
+              /**
+               * STREAM THE FILE OUT INSTEAD OF HOLDING IT (`sink`).
+               *
+               * The memory shim below keeps the whole MP4 in one growable
+               * buffer that doubles as it fills — fine for a short cut, but a
+               * 25-minute 1080p master is ~2 GB, which doubles past 4 GB and
+               * takes the tab down. A background export (tools/headless-export)
+               * passes `sink: { url }`, a SAME-ORIGIN path that accepts
+               * `PUT ?pos=<byte offset>` (the muxer seeks back to patch headers,
+               * so writes carry their offset) and `POST ?done=1` at the end.
+               * Same-origin only: a sink is somewhere this page's own server
+               * keeps the file, never a third party.
+               */
+              const sinkUrl =
+                typeof msg.sink?.url === "string" && msg.sink.url.startsWith("/") && !msg.sink.url.startsWith("//")
+                  ? (msg.sink.url as string)
+                  : null;
+              let sinkBytes = 0;
+              const sinkSend = async (bytes: Uint8Array, position: number) => {
+                const sep = sinkUrl!.includes("?") ? "&" : "?";
+                const res = await fetch(`${sinkUrl}${sep}pos=${position}`, {
+                  method: "PUT",
+                  body: bytes.slice() as BlobPart,
+                });
+                if (!res.ok) throw new Error(`export sink refused a chunk (HTTP ${res.status})`);
+                sinkBytes = Math.max(sinkBytes, position + bytes.byteLength);
+              };
+              const sinkWritable = sinkUrl ? ({
+                seek(position: number) { cursor = position; return Promise.resolve(); },
+                async write(data: unknown) {
+                  let bytes: Uint8Array | null;
+                  if (data && typeof data === "object" && (data as any).type === "write") {
+                    const d = data as any;
+                    if (typeof d.position === "number") cursor = d.position;
+                    bytes = toBytes(d.data);
+                  } else {
+                    bytes = toBytes(data);
+                  }
+                  if (!bytes) return;
+                  await sinkSend(bytes, cursor);
+                  cursor += bytes.byteLength;
+                },
+                async close() {
+                  const sep = sinkUrl.includes("?") ? "&" : "?";
+                  const res = await fetch(`${sinkUrl}${sep}done=1&size=${sinkBytes}`, { method: "POST" });
+                  if (!res.ok) throw new Error(`export sink did not accept the finished file (HTTP ${res.status})`);
+                },
+                abort() { return Promise.resolve(); },
+                truncate() { return Promise.resolve(); },
+              } as unknown as FileSystemWritableFileStream) : null;
+
+              const writable = sinkWritable ?? {
                 seek(position: number) { cursor = position; return Promise.resolve(); },
                 write(data: unknown) {
                   // Some writers pass `{ type: 'write', data, position }`;
@@ -3627,6 +3734,19 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
 
               if (!result?.success) {
                 throw new Error(result?.error?.message || "Export failed");
+              }
+              if (sinkWritable) {
+                reply({
+                  type: "voidspace:export-done",
+                  requestId: msg.requestId,
+                  sink: sinkUrl,
+                  durationSec: proj.timeline?.duration ?? 0,
+                  width: settings.width,
+                  height: settings.height,
+                  bytes: sinkBytes,
+                  mimeType,
+                });
+                break;
               }
               if (!closedBlob) {
                 throw new Error("Export finished but no MP4 bytes were captured.");
