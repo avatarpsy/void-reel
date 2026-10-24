@@ -4231,9 +4231,16 @@ function LocalApp() {
             const titleEngine = useEngineStore.getState().getTitleEngine();
             try {
               const cur = useProjectStore.getState().project;
-              const isBrokenCaption = (tc: import("@openreel/core").TextClip) =>
-                tc.trackId === "track-captions" &&
-                (tc.transform?.position?.y ?? 0) < 0.1;
+              // Broken = the legacy {x:0,y:0} corner transform (or none at all).
+              // NOT "near the top": captions deliberately placed at the top
+              // (y ~0.075, over shots that burn in their own bottom captions)
+              // were being stripped on every recovery load (24 Oct, 724 of 786
+              // captions vanished from the timeline + preview).
+              const isBrokenCaption = (tc: import("@openreel/core").TextClip) => {
+                if (tc.trackId !== "track-captions") return false;
+                const pos = tc.transform?.position;
+                return !pos || ((pos.x ?? 0) === 0 && (pos.y ?? 0) === 0);
+              };
               const cleanTextClips = (cur.textClips ?? []).filter(
                 (tc) => !isBrokenCaption(tc),
               );

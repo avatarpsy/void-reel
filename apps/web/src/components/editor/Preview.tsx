@@ -522,7 +522,8 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const allTextClips = useMemo(() => {
     const titleEngine = getTitleEngine();
     return titleEngine?.getAllTextClips() || [];
-  }, [getTitleEngine, project.modifiedAt]);
+    // project.textClips: see Timeline.tsx (engine reloads without a new modifiedAt).
+  }, [getTitleEngine, project.modifiedAt, project.textClips]);
 
   const getGraphicsEngine = useEngineStore((state) => state.getGraphicsEngine);
   const allShapeClips = useMemo(() => {

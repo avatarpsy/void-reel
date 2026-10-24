@@ -167,7 +167,10 @@ export const Timeline: React.FC = () => {
   const titleEngine = getTitleEngine();
   const allTextClips = useMemo(() => {
     return titleEngine?.getAllTextClips() ?? [];
-  }, [titleEngine, project.modifiedAt]);
+    // project.textClips: every engine reload (recovery, live merge) also writes the
+    // store's textClips, often WITHOUT a new modifiedAt; keyed on modifiedAt alone
+    // the timeline kept showing a stale caption set (24 Oct).
+  }, [titleEngine, project.modifiedAt, project.textClips]);
 
   const getTextClipsForTrack = useCallback(
     (trackId: string) => {
