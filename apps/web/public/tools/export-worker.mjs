@@ -32,6 +32,12 @@
  *     `voidspace:export` with `sink`, and the bytes are written to disk as they
  *     are muxed. A 25-minute master never sits in memory.
  *
+ * MEDIA, ONCE
+ *  Files are downloaded whole into a disk cache (`--cache-dir`, default the
+ *  temp dir; bounded to 20 GB / 14 days) and reused while storage reports the
+ *  same ETag, so a re-export after a small edit downloads nothing.
+ *  `--max-download-mbps N` paces downloads on a machine that shares its line.
+ *
  * PARALLEL, LOW PRIORITY
  * `--concurrency auto` (default) runs up to min(4, cores/6, free GB/3) jobs at
  * once. The worker lowers its own priority before launching Chrome, so every
@@ -74,6 +80,25 @@ const TOKEN = process.env[opt('token-env', 'VOIDSPACE_TOKEN')] || '';
 const HEADED = flag('headed');
 const RES = (() => { const m = /^(\d+)x(\d+)$/.exec(opt('res', '') || ''); return m ? { width: +m[1], height: +m[2] } : null; })();
 const STALL_MS = Number(opt('stall-minutes', '5')) * 60_000;
+/**
+ * Media is cached on disk by URL (storage URLs here are content-addressed, so
+ * a URL never changes its bytes): re-exporting after a small edit, or several
+ * cuts of one project at once, downloads each file once. `--cache-dir off`
+ * disables it.
+ */
+const CACHE_DIR = (() => {
+  const v = opt('cache-dir', path.join(os.tmpdir(), 'voidspace-export-cache'));
+  return v === 'off' ? null : path.resolve(v);
+})();
+/**
+ * Optional ceiling on download speed, shared by every job. A machine that
+ * also serves something over the same line (our own production box) keeps
+ * its latency; a person's laptop needs no limit.
+ */
+const MAX_BYTES_PER_SEC = (() => {
+  const mbps = Number(opt('max-download-mbps', '0'));
+  return mbps > 0 ? (mbps * 1e6) / 8 : 0;
+})();
 const jobsIn = [
   ...opts('project').map((id) => ({ kind: 'id', id })),
   ...opts('project-file').map((file) => ({ kind: 'file', file: path.resolve(file) })),
@@ -244,6 +269,27 @@ function hasCookie(req) {
   return (req.headers.cookie || '').split(/;\s*/).includes(`vsx=${SECRET}`);
 }
 
+/** One token bucket for every download in this process (see --max-download-mbps). */
+let bucketAt = Date.now();
+let bucketBytes = 0;
+async function throttle(n) {
+  if (!MAX_BYTES_PER_SEC) return;
+  const now = Date.now();
+  bucketBytes = Math.max(0, bucketBytes - ((now - bucketAt) / 1000) * MAX_BYTES_PER_SEC);
+  bucketAt = now;
+  bucketBytes += n;
+  const waitMs = (bucketBytes / MAX_BYTES_PER_SEC) * 1000 - 250; // allow a 250 ms burst
+  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+}
+
+/** Upstream body → Node stream, paced by the shared bucket. */
+function paced(body) {
+  const src = Readable.fromWeb(body);
+  return Readable.from((async function* () {
+    for await (const chunk of src) { await throttle(chunk.length); yield chunk; }
+  })());
+}
+
 async function proxyTo(url, req, res, headers = {}) {
   const h = { ...headers };
   if (req.headers.range) h.range = req.headers.range;
@@ -255,8 +301,120 @@ async function proxyTo(url, req, res, headers = {}) {
   res.writeHead(up.status, out);
   if (!up.body) return res.end();
   const t0 = Date.now();
-  Readable.fromWeb(up.body).on('error', () => res.destroy()).pipe(res)
+  paced(up.body).on('error', () => res.destroy()).pipe(res)
     .on('finish', () => log(`proxied ${up.status} ${out['content-length'] ?? '?'}B in ${Date.now() - t0}ms ${url.slice(0, 90)}`));
+}
+
+// ── the media cache ─────────────────────────────────────────────────────────
+const inflight = new Map(); // key -> Promise<{ file, type } | null>
+const cacheKey = (url) => crypto.createHash('sha256').update(url).digest('hex').slice(0, 40);
+
+/** URLs already checked against storage during this run. */
+const validated = new Map(); // key -> { file, type }
+
+/**
+ * Download `url` whole into the cache once, however many requests ask.
+ *
+ * A cached copy is used only while storage still reports the same ETag
+ * (one HEAD per file per run): some media is overwritten in place at the same
+ * URL, and an export must never ship yesterday's picture.
+ */
+function fillCache(url) {
+  const key = cacheKey(url);
+  if (validated.has(key)) return Promise.resolve(validated.get(key));
+  if (inflight.has(key)) return inflight.get(key);
+  const p = (async () => {
+    const file = path.join(CACHE_DIR, key);
+    const metaFile = `${file}.json`;
+    const meta = await fsp.readFile(metaFile, 'utf8').then(JSON.parse).catch(() => null);
+    if (meta?.etag) {
+      const head = await fetch(url, { method: 'HEAD', redirect: 'follow' }).catch(() => null);
+      if (head?.ok && head.headers.get('etag') === meta.etag && await fsp.access(file).then(() => true, () => false)) {
+        const now = new Date();
+        await fsp.utimes(file, now, now).catch(() => {});
+        const hit = { file, type: meta.type || 'application/octet-stream' };
+        validated.set(key, hit);
+        return hit;
+      }
+    }
+    await fsp.mkdir(CACHE_DIR, { recursive: true });
+    const up = await fetch(url, { redirect: 'follow' });
+    if (!up.ok || !up.body) return null;
+    const etag = up.headers.get('etag');
+    const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.part`;
+    const t0 = Date.now();
+    await new Promise((ok, bad) => {
+      const w = fs.createWriteStream(tmp);
+      paced(up.body).on('error', bad).pipe(w).on('finish', ok).on('error', bad);
+    });
+    const type = up.headers.get('content-type') || 'application/octet-stream';
+    await fsp.rm(file, { force: true }).catch(() => {});
+    await fsp.rename(tmp, file);
+    // No ETag, no reuse next run (it is still served whole for this one).
+    if (etag) await fsp.writeFile(metaFile, JSON.stringify({ etag, type, url: url.slice(0, 300) }));
+    else await fsp.rm(metaFile, { force: true }).catch(() => {});
+    log(`downloaded ${(await fsp.stat(file)).size}B in ${Date.now() - t0}ms ${url.slice(0, 90)}`);
+    const entry = { file, type };
+    validated.set(key, entry);
+    return entry;
+  })().catch((e) => { log('cache fill failed', e?.message); return null; })
+    .finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+/** Keep the cache bounded: drop files unused for 14 days, then oldest past 20 GB. */
+async function pruneCache() {
+  if (!CACHE_DIR) return;
+  let names;
+  try { names = await fsp.readdir(CACHE_DIR); } catch { return; }
+  const files = [];
+  for (const n of names) {
+    if (n.endsWith('.json')) continue;
+    const f = path.join(CACHE_DIR, n);
+    try { const s = await fsp.stat(f); files.push({ f, size: s.size, at: s.mtimeMs }); } catch { /* raced */ }
+  }
+  files.sort((a, b) => b.at - a.at);
+  let total = 0;
+  const cutoff = Date.now() - 14 * 86400_000;
+  for (const x of files) {
+    total += x.size;
+    const stalePart = x.f.endsWith('.part') && x.at < Date.now() - 86400_000;
+    if (x.at < cutoff || total > 20 * 2 ** 30 || stalePart) {
+      await fsp.rm(x.f, { force: true }).catch(() => {});
+      await fsp.rm(`${x.f}.json`, { force: true }).catch(() => {});
+    }
+  }
+}
+
+/** Serve a cached file, honouring a single `bytes=a-b` range. */
+async function serveFile(entry, req, res) {
+  const { size } = await fsp.stat(entry.file);
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? Number(m[1]) : size - Number(m[2]);
+    let end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+    if (start < 0) start = 0;
+    if (start > end || start >= size) {
+      res.writeHead(416, { 'content-range': `bytes */${size}` }); return res.end();
+    }
+    res.writeHead(206, { 'content-type': entry.type, 'content-length': end - start + 1,
+      'content-range': `bytes ${start}-${end}/${size}`, 'accept-ranges': 'bytes' });
+    return fs.createReadStream(entry.file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { 'content-type': entry.type, 'content-length': size, 'accept-ranges': 'bytes' });
+  fs.createReadStream(entry.file).pipe(res);
+}
+
+async function serveMedia(url, req, res, headers) {
+  if (CACHE_DIR && !headers.authorization) {
+    // A range read of a file not yet cached starts the whole download and
+    // waits for it: the editor reads files in 512 KB ranges, and range by
+    // range over the network is what made "Loading media" take minutes.
+    const entry = await fillCache(url);
+    if (entry) return serveFile(entry, req, res);
+  }
+  return proxyTo(url, req, res, headers);
 }
 
 async function serveStudio(p, req, res) {
@@ -340,7 +498,7 @@ const server = http.createServer(async (req, res) => {
       try { t = new URL(target); } catch { res.writeHead(400); return res.end(); }
       if (t.protocol !== 'https:' || !mediaHostAllowed(t.hostname)) { res.writeHead(403); return res.end(); }
       const auth = t.hostname === siteHost && TOKEN ? { authorization: `Bearer ${TOKEN}` } : {};
-      return await proxyTo(t.toString(), req, res, auth);
+      return await serveMedia(t.toString(), req, res, auth);
     }
     if (u.pathname.startsWith('/api/')) {
       // Reads only. A background export must never write to the account
@@ -490,6 +648,7 @@ async function main() {
   // background export never competes with what the person is doing.
   try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* not permitted */ }
 
+  await pruneCache();
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const { port } = server.address();
   log(`serving on 127.0.0.1:${port}, chrome ${chrome}, concurrency ${CONCURRENCY}`);
