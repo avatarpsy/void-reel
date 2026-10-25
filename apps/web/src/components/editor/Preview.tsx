@@ -5,7 +5,7 @@ import React, {
   useState,
   useMemo,
 } from "react";
-import { fetchMediaBytes, getPlaybackHint, setPlaybackHint } from "../../services/media-fetch-scheduler";
+import { fetchMediaBytes, getPlaybackHint, holdForPlayhead, setPlaybackHint } from "../../services/media-fetch-scheduler";
 import { streamSourceFor } from "../../services/media-ranges";
 import { SEG, isSilentMedia, loadSegment, peekSegment } from "../../services/audio-segments";
 
@@ -167,6 +167,10 @@ interface ClipWithPlaceholder {
   isPlaceholder?: boolean;
 }
 
+/** A paused frame waits this long for its media before painting without it
+ *  (the download carries on; the watchdog paints again when it lands). */
+const PAUSED_READ_TIMEOUT_MS = 6000;
+
 export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -248,6 +252,23 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const offscreenCtxRef = useRef<OffscreenCanvasRenderingContext2D | null>(
     null,
   );
+  /**
+   * The PAUSED render's own offscreen canvas, never shared.
+   *
+   * It used to draw into `offscreenCanvasRef`, which the ResizeObserver
+   * replaced with a display-sized canvas whenever the preview box settled.
+   * That always happens during the first paint after opening a project (the
+   * layout settles while the first frame decodes), so the frame was drawn into
+   * the OLD canvas and the NEW, empty one was blitted: the preview stayed
+   * blank until something forced another paint, and the paint was recorded as
+   * done, so nothing did (Scene 9 never painted on its own; the master stayed
+   * black at 0:00, 25 Oct 2026).
+   */
+  const pausedOffscreenRef = useRef<OffscreenCanvas | null>(null);
+  /** Active clips whose frame the last paused paint could not decode yet. */
+  const pausedMissingRef = useRef<number>(0);
+  /** Decodes that drew a frame while their seek was still running. */
+  const staleDecodeRef = useRef<number>(0);
 
   // Native video element for hardware-accelerated playback (much faster for 4K)
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
@@ -466,11 +487,10 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
+        // Size only. It used to swap the shared offscreen canvas for a
+        // display-sized one here, under renders that were mid-frame (see
+        // pausedOffscreenRef); every render path sizes its own canvas.
         setCanvasSize({ width, height });
-        if (width > 0 && height > 0) {
-          offscreenCanvasRef.current = new OffscreenCanvas(width, height);
-          offscreenCtxRef.current = offscreenCanvasRef.current.getContext("2d");
-        }
       }
     });
 
@@ -1607,7 +1627,12 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       // it by range from the proxy and seeks on the first bytes it needs.
       const streamVideo = mediaItem.type === "video" && !(mediaItem.blob instanceof Blob)
         && !remoteBlobCacheRef.current.has(mediaItem.id) && !!mediaItem.originalUrl;
-      const mediaBlob = streamVideo ? null : await resolveMediaBlob(mediaItem);
+      const mediaBlob = streamVideo
+        ? null
+        : await Promise.race([
+            resolveMediaBlob(mediaItem),
+            new Promise<null>((r) => setTimeout(() => r(null), PAUSED_READ_TIMEOUT_MS)),
+          ]);
       if (!mediaBlob && !streamVideo) return null;
 
       if (mediaItem.type === "image" && mediaBlob) {
@@ -1641,21 +1666,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           video.preload = "auto";
           video.crossOrigin = "anonymous";
 
-          await new Promise<void>((resolve, reject) => {
-            const timeoutId = setTimeout(
-              () => reject(new Error("Video load timeout")),
-              10000,
-            );
-            video.onloadedmetadata = () => {
-              clearTimeout(timeoutId);
-              resolve();
-            };
-            video.onerror = () => {
-              clearTimeout(timeoutId);
-              reject(new Error("Video load failed"));
-            };
-          });
-
+          // Cached BEFORE it has loaded. A load slower than one paint's wait
+          // used to throw the element away and start the download again on
+          // the next paint, so on a busy line the first frame of a big
+          // project never arrived (master, 25 Oct 2026). Now every paint
+          // waits on the same element until it is ready.
           cached = { video, url, lastUsed: Date.now() };
           videoElementCacheRef.current.set(cacheKey, cached);
 
@@ -1682,6 +1697,18 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         cached.lastUsed = Date.now();
         const { video } = cached;
 
+        if (video.readyState < 1) {
+          const loaded = await holdForPlayhead(new Promise<boolean>((resolve) => {
+            const timeoutId = setTimeout(() => resolve(false), PAUSED_READ_TIMEOUT_MS);
+            video.addEventListener("loadedmetadata", () => { clearTimeout(timeoutId); resolve(true); }, { once: true });
+            video.addEventListener("error", () => { clearTimeout(timeoutId); resolve(false); }, { once: true });
+          }));
+          // A real failure drops the element (catch below); a slow one keeps
+          // loading and the watchdog paints again when it is ready.
+          if (video.error) throw new Error("Video load failed");
+          if (!loaded || video.readyState < 1) return null;
+        }
+
         const clampedTime = Math.max(
           0,
           Math.min(mediaTime, video.duration - 0.001),
@@ -1697,6 +1724,34 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             setTimeout(resolve, 500);
           });
         }
+
+        // ── A FRAME, NOT JUST METADATA ──────────────────────────────────
+        // `loadedmetadata` says how big the video is, not that a picture has
+        // arrived. At 0:00 a fresh element needs no seek, so this went
+        // straight to drawImage with readyState 1 and drew NOTHING: the
+        // first paint of every project was a black frame that the watchdog
+        // counted as done (Scene 9 stayed black, 25 Oct 2026). Wait for the
+        // first frame's data; if it does not come, report "not yet" (null)
+        // and the paused watchdog paints again when it has.
+        if (video.readyState < 2) {
+          await holdForPlayhead(new Promise<void>((resolve) => {
+            const done = () => {
+              video.removeEventListener("loadeddata", done);
+              video.removeEventListener("seeked", done);
+              video.removeEventListener("canplay", done);
+              resolve();
+            };
+            video.addEventListener("loadeddata", done);
+            video.addEventListener("seeked", done);
+            video.addEventListener("canplay", done);
+            setTimeout(done, PAUSED_READ_TIMEOUT_MS);
+          }));
+          if (video.readyState < 2) return null;
+        }
+        // A seek still running shows the PREVIOUS picture: draw it (a near
+        // frame beats a black one while scrubbing) but have the watchdog
+        // paint again once the seek lands.
+        if (video.seeking) staleDecodeRef.current++;
 
         const tempCanvas = document.createElement("canvas");
         tempCanvas.width = canvasWidth;
@@ -1797,22 +1852,23 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       }
 
       if (
-        !offscreenCanvasRef.current ||
-        offscreenCanvasRef.current.width !== canvas.width ||
-        offscreenCanvasRef.current.height !== canvas.height
+        !pausedOffscreenRef.current ||
+        pausedOffscreenRef.current.width !== canvas.width ||
+        pausedOffscreenRef.current.height !== canvas.height
       ) {
-        offscreenCanvasRef.current = new OffscreenCanvas(
+        pausedOffscreenRef.current = new OffscreenCanvas(
           canvas.width,
           canvas.height,
         );
-        offscreenCtxRef.current = offscreenCanvasRef.current.getContext(
-          "2d",
-        ) as OffscreenCanvasRenderingContext2D;
       }
-
-      const ctx =
-        offscreenCtxRef.current as unknown as CanvasRenderingContext2D;
+      // Bound for the whole render: what we draw into is what we blit.
+      const offscreen = pausedOffscreenRef.current;
+      const ctx = offscreen.getContext(
+        "2d",
+      ) as unknown as CanvasRenderingContext2D;
       if (!ctx) return false;
+      let missing = 0;
+      const staleBefore = staleDecodeRef.current;
 
       const videoTracks = timelineTracks.filter(
         (t) => (t.type === "video" || t.type === "image") && !t.hidden,
@@ -1859,7 +1915,12 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             if (!(time >= clip.startTime && time < clip.startTime + clip.duration)) continue;
             if (clip.id === liveGraphicClipIdRef.current) continue;
             const frame = await decodeClipFrame(clip, time, canvas.width, canvas.height);
-            if (!frame) continue;
+            if (!frame) {
+              // Not decodable YET (still downloading, or the read timed out).
+              // The paused watchdog paints again until it is; see below.
+              if (!compoundIdOfClip(clip)) missing++;
+              continue;
+            }
             try {
               const processed = await applyEffectsToFrame(clip.id, frame, {
                 keyframes: [...(clip.keyframes ?? [])],
@@ -1889,10 +1950,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       // caption with no decodable video at the playhead still appears paused.
       const drewOverlays =
         activeTextClips.length > 0 || activeShapeClips.length > 0;
-      if ((hasRenderedFrame || drewOverlays) && offscreenCanvasRef.current) {
+      if (hasRenderedFrame || drewOverlays) {
         mainCtx.clearRect(0, 0, canvas.width, canvas.height);
-        mainCtx.drawImage(offscreenCanvasRef.current, 0, 0);
+        mainCtx.drawImage(offscreen, 0, 0);
       }
+      pausedMissingRef.current = missing + (staleDecodeRef.current - staleBefore);
 
       return hasRenderedFrame || drewOverlays;
     },
@@ -3836,6 +3898,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const lastPausedPaintKeyRef = useRef<string>("");
   const pausedRenderInFlightRef = useRef<boolean>(false);
   const stuckInteractionTicksRef = useRef<number>(0);
+  const missingRetriesRef = useRef<number>(0);
 
   useEffect(() => {
     if (isPlaying) return;
@@ -3852,6 +3915,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
 
     const renderFrame = async () => {
       pausedRenderInFlightRef.current = true;
+      pausedMissingRef.current = 0;
       try {
         const rendered = await renderFrameDirectly(paintTime);
         if (!rendered) {
@@ -3867,7 +3931,13 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         } catch { /* keep the last frame — never leave a half-drawn canvas */ }
       } finally {
         pausedRenderInFlightRef.current = false;
-        lastPausedPaintKeyRef.current = renderKey;
+        // Done only when every clip under the playhead was drawn. A frame
+        // that was still downloading (or whose read timed out) keeps the
+        // watchdog painting, so the picture appears the moment it lands:
+        // every 2 s for the first 30 s, then every 10 s.
+        if (pausedMissingRef.current === 0 || ++missingRetriesRef.current > 60) {
+          lastPausedPaintKeyRef.current = renderKey;
+        }
       }
     };
 
@@ -3884,12 +3954,16 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     // stuck flag otherwise blocks EVERY future paused repaint → the preview
     // freezes on the last frame forever (black, if that frame was a playback
     // gap). Cleared on every effect re-run; never runs during playback.
+    missingRetriesRef.current = 0;
+    let ticks = 0;
     const watchdog = window.setInterval(() => {
       if (lastPausedPaintKeyRef.current === renderKey) {
         stuckInteractionTicksRef.current = 0;
         return; // painted — nothing to heal
       }
       if (pausedRenderInFlightRef.current) return; // render still running
+      ticks++;
+      if (missingRetriesRef.current > 15 && ticks % 5 !== 0) return; // slow down after 30 s
       if (isInteractingRef.current) {
         stuckInteractionTicksRef.current += 1;
         // No real drag goes this long without a pointer release; the flag is
