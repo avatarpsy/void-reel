@@ -170,6 +170,29 @@ interface ClipWithPlaceholder {
 /** A paused frame waits this long for its media before painting without it
  *  (the download carries on; the watchdog paints again when it lands). */
 const PAUSED_READ_TIMEOUT_MS = 6000;
+/** A paused render still running after this is treated as wedged: the
+ *  watchdog starts a fresh one instead of waiting on it for ever. */
+const PAUSED_RENDER_WEDGED_MS = 15000;
+
+/**
+ * WHAT THE LAST PAUSED PAINTS DID — always on, last 30, in
+ * `window.__vsPreviewPaints` (read it from the console or a test harness).
+ * Measuring the first frame on open (25 Oct 2026) took a special build to find
+ * out why a preview stayed blank; this makes the next such question a
+ * one-line read on the live site.
+ */
+type PausedPaintNote = {
+  at: number; time: number; ms: number; rendered: boolean; missing: number;
+  notes: string[]; outcome: "painted" | "retry" | "failed";
+};
+function notePausedPaint(n: PausedPaintNote): void {
+  try {
+    const w = window as unknown as { __vsPreviewPaints?: PausedPaintNote[] };
+    const list = (w.__vsPreviewPaints ||= []);
+    list.push(n);
+    if (list.length > 30) list.splice(0, list.length - 30);
+  } catch { /* diagnostics only */ }
+}
 
 export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -269,6 +292,8 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const pausedMissingRef = useRef<number>(0);
   /** Decodes that drew a frame while their seek was still running. */
   const staleDecodeRef = useRef<number>(0);
+  /** Why decodes in the current paint returned no frame (see notePausedPaint). */
+  const decodeNotesRef = useRef<string[]>([]);
 
   // Native video element for hardware-accelerated playback (much faster for 4K)
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
@@ -1633,7 +1658,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             resolveMediaBlob(mediaItem),
             new Promise<null>((r) => setTimeout(() => r(null), PAUSED_READ_TIMEOUT_MS)),
           ]);
-      if (!mediaBlob && !streamVideo) return null;
+      if (!mediaBlob && !streamVideo) { decodeNotesRef.current.push(`${clip.id}:bytes-not-ready`); return null; }
 
       if (mediaItem.type === "image" && mediaBlob) {
         try {
@@ -1706,7 +1731,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           // A real failure drops the element (catch below); a slow one keeps
           // loading and the watchdog paints again when it is ready.
           if (video.error) throw new Error("Video load failed");
-          if (!loaded || video.readyState < 1) return null;
+          if (!loaded || video.readyState < 1) { decodeNotesRef.current.push(`${clip.id}:metadata-timeout`); return null; }
         }
 
         const clampedTime = Math.max(
@@ -1746,7 +1771,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             video.addEventListener("canplay", done);
             setTimeout(done, PAUSED_READ_TIMEOUT_MS);
           }));
-          if (video.readyState < 2) return null;
+          if (video.readyState < 2) { decodeNotesRef.current.push(`${clip.id}:data-timeout`); return null; }
         }
         // A seek still running shows the PREVIOUS picture: draw it (a near
         // frame beats a black one while scrubbing) but have the watchdog
@@ -3897,6 +3922,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   // and how long the interaction flag has been observed stuck.
   const lastPausedPaintKeyRef = useRef<string>("");
   const pausedRenderInFlightRef = useRef<boolean>(false);
+  const pausedRenderStartedAtRef = useRef<number>(0);
   const stuckInteractionTicksRef = useRef<number>(0);
   const missingRetriesRef = useRef<number>(0);
 
@@ -3915,13 +3941,19 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
 
     const renderFrame = async () => {
       pausedRenderInFlightRef.current = true;
+      pausedRenderStartedAtRef.current = Date.now();
       pausedMissingRef.current = 0;
+      decodeNotesRef.current = [];
+      const started = performance.now();
+      let rendered = false;
+      let failed = false;
       try {
-        const rendered = await renderFrameDirectly(paintTime);
+        rendered = await renderFrameDirectly(paintTime);
         if (!rendered) {
           renderFallbackFrame(paintTime);
         }
       } catch (e) {
+        failed = true;
         // A rejected direct render used to skip the fallback entirely
         // (unhandled rejection), leaving whatever was on the canvas — black
         // after a playback gap. Always land on SOME deliberate frame.
@@ -3935,9 +3967,13 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         // that was still downloading (or whose read timed out) keeps the
         // watchdog painting, so the picture appears the moment it lands:
         // every 2 s for the first 30 s, then every 10 s.
-        if (pausedMissingRef.current === 0 || ++missingRetriesRef.current > 60) {
-          lastPausedPaintKeyRef.current = renderKey;
-        }
+        const done = pausedMissingRef.current === 0 || ++missingRetriesRef.current > 60;
+        if (done) lastPausedPaintKeyRef.current = renderKey;
+        notePausedPaint({
+          at: Math.round(performance.now()), time: paintTime, ms: Math.round(performance.now() - started),
+          rendered, missing: pausedMissingRef.current, notes: decodeNotesRef.current.slice(0, 6),
+          outcome: failed ? "failed" : done ? "painted" : "retry",
+        });
       }
     };
 
@@ -3961,7 +3997,14 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         stuckInteractionTicksRef.current = 0;
         return; // painted — nothing to heal
       }
-      if (pausedRenderInFlightRef.current) return; // render still running
+      if (pausedRenderInFlightRef.current) {
+        // Still running — unless it has been running so long that something
+        // under it never answered (a decode, an effect, a nested render).
+        // Then start a fresh one rather than wait on it for ever.
+        if (Date.now() - pausedRenderStartedAtRef.current < PAUSED_RENDER_WEDGED_MS) return;
+        notePausedPaint({ at: Math.round(performance.now()), time: paintTime, ms: Date.now() - pausedRenderStartedAtRef.current, rendered: false, missing: -1, notes: ["wedged"], outcome: "failed" });
+        pausedRenderInFlightRef.current = false;
+      }
       ticks++;
       if (missingRetriesRef.current > 15 && ticks % 5 !== 0) return; // slow down after 30 s
       if (isInteractingRef.current) {
