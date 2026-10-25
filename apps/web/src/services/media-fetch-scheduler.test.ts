@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("@openreel/core", () => ({ setHostMediaFetcher: () => {}, setHostMediaSource: () => {} }));
 
-import { scheduleJob, setPlaybackHint, _resetScheduler, _schedulerState, type JobHint } from "./media-fetch-scheduler";
+import { holdForPlayhead, scheduleJob, setPlaybackHint, _resetScheduler, _schedulerState, type JobHint } from "./media-fetch-scheduler";
 
 const started: string[] = [];
 const resolvers = new Map<string, () => void>();
@@ -79,5 +79,24 @@ describe("media read queue · sound first", () => {
     job("far", { kind: "play", at: 60, audible: true });
     await flush();
     expect(started).toEqual(["v1", "v2", "v3"]);
+  });
+});
+
+describe("the frame under a paused playhead comes first", () => {
+  beforeEach(() => { _resetScheduler(); started.length = 0; resolvers.clear(); });
+
+  it("holds thumbnails back while a paused frame streams outside the queue", async () => {
+    setPlaybackHint(0, false);
+    let release!: () => void;
+    const held = holdForPlayhead(new Promise<void>((r) => { release = r; }));
+    job("thumb1", { kind: "thumb", at: 0 });
+    job("pre1", { kind: "prefetch", at: 3 });
+    job("pre2", { kind: "prefetch", at: 4 });
+    await flush();
+    expect(started).toEqual(["pre1"]); // one prefetch at a time, no thumbnails
+    release();
+    await held;
+    await flush();
+    expect(started).toContain("thumb1");
   });
 });

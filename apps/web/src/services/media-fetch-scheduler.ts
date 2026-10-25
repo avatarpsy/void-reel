@@ -136,6 +136,21 @@ export function scheduleJob<T>(key: string, hint: JobHint, run: () => Promise<T>
 }
 
 /**
+ * Hold background work back while the playhead waits on a read that does NOT
+ * go through this queue: the <video> element streaming the frame under a
+ * paused playhead. Counted exactly like a playhead read that is already in
+ * flight (thumbnails wait, prefetch runs one at a time), so the first frame
+ * of a project is not fighting filmstrips and waveforms for the line.
+ */
+export function holdForPlayhead<T>(p: Promise<T>): Promise<T> {
+  urgentWaits++;
+  return p.finally(() => {
+    urgentWaits--;
+    pump();
+  });
+}
+
+/**
  * The whole bytes of a media item (thumbnails, waveforms, images, export) —
  * read through the same ranges playback uses, so nothing is downloaded twice
  * and a long download never blocks the playhead.

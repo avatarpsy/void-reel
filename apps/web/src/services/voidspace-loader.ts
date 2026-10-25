@@ -3826,10 +3826,25 @@ export function subscribeSceneListAsProject(
 
   const unsubscribers: Unsubscribe[] = [];
 
+  // ── EACH LISTENER'S FIRST SNAPSHOT IS THE STATE WE ARE ALREADY LOADING ──
+  // Firestore delivers every listener's current state once on attach. The
+  // immediate first load below already reads that state, so those first
+  // snapshots only queued a SECOND full load of the project (the master's
+  // timeline is 18 MB: it was fetched twice on every open, the second time
+  // while the first frame's media waited behind it — 25 Oct 2026). A
+  // listener's later snapshots are real changes and still rebuild.
+  const afterFirst = (fn: () => void) => {
+    let first = true;
+    return () => {
+      if (first) { first = false; return; }
+      fn();
+    };
+  };
+
   // 1. Top-level scene_list doc — captures aspect_ratio / music_url /
   //    title / video_url / status changes.
   unsubscribers.push(
-    onSnapshot(slRef, () => schedule(), (err) => onError?.(err))
+    onSnapshot(slRef, afterFirst(() => schedule()), (err) => onError?.(err))
   );
 
   // 2. Scenes collection — every per-scene field write (first_frame_url,
@@ -3838,6 +3853,7 @@ export function subscribeSceneListAsProject(
   //    / narration doc; the per-scene listener registered below on
   //    demand catches those.
   let sceneAssetUnsubs: Unsubscribe[] = [];
+  let firstScenes = true;
   unsubscribers.push(
     onSnapshot(
       query(scenesCol, orderBy("scene_number")),
@@ -3856,10 +3872,11 @@ export function subscribeSceneListAsProject(
               "scenes", sceneId, kind,
             );
             sceneAssetUnsubs.push(
-              onSnapshot(sub, () => schedule(), (err) => onError?.(err))
+              onSnapshot(sub, afterFirst(() => schedule()), (err) => onError?.(err))
             );
           }
         }
+        if (firstScenes) { firstScenes = false; return; }
         schedule();
       },
       (err) => onError?.(err),

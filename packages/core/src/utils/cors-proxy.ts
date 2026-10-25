@@ -22,7 +22,33 @@ export function rewriteToProxy(rawUrl: string | null | undefined): string {
     return rawUrl;
   }
   if (parsed.origin === window.location.origin) return rawUrl;
+  if (readsDirect(parsed)) return rawUrl;
   return `${window.location.origin}/api/studio/media-proxy?url=${encodeURIComponent(parsed.toString())}`;
+}
+
+/**
+ * OUR OWN BUCKET IS READ STRAIGHT FROM GOOGLE on the website.
+ *
+ * Its objects are public and it answers CORS itself
+ * (`Access-Control-Allow-Origin: *`, Range headers exposed), so the media
+ * proxy added nothing for it except a detour: every byte went Google -> the
+ * one server that runs voidspace.ai -> that server's home line -> the viewer.
+ * The first frame of a project waited behind that line (a 4.7 MB scene clip
+ * took 9 s through the proxy, 25 Oct 2026), and a big download through it can
+ * take the whole site down. The proxy stays for third-party hosts without CORS.
+ *
+ * Only on voidspace.ai itself: the export worker serves the studio from
+ * 127.0.0.1 and answers this same proxy path from its own disk cache.
+ */
+const DIRECT_PREFIXES = [
+  "https://storage.googleapis.com/voidspace-v1.appspot.com/",
+  "https://firebasestorage.googleapis.com/v0/b/voidspace-v1.appspot.com/",
+];
+export function readsDirect(url: URL): boolean {
+  const host = window.location.hostname;
+  if (host !== "voidspace.ai" && !host.endsWith(".voidspace.ai")) return false;
+  const s = url.toString();
+  return DIRECT_PREFIXES.some((p) => s.startsWith(p));
 }
 
 /**
