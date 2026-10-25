@@ -254,12 +254,19 @@ export class ExportEngine {
       fullSettings.codec === "h265";
     const isLongVideo = timelineDuration > 120;
 
-    let maxW = isMemoryIntensiveCodec ? 1920 : 3840;
-    let maxH = isMemoryIntensiveCodec ? 1080 : 2160;
+    // Caps on the frame's LONG and SHORT edges, not on width and height: a
+    // landscape-shaped box (1920x1080) squeezed every vertical cut over two
+    // minutes to 608x1080 (25 Oct 2026). 1080x1920 is the same pixel budget
+    // as 1920x1080 and now passes unchanged.
+    let maxLong = isMemoryIntensiveCodec ? 1920 : 3840;
+    let maxShort = isMemoryIntensiveCodec ? 1080 : 2160;
     if (isLongVideo) {
-      maxW = Math.min(maxW, 1920);
-      maxH = Math.min(maxH, 1080);
+      maxLong = Math.min(maxLong, 1920);
+      maxShort = Math.min(maxShort, 1080);
     }
+    const portrait = fullSettings.height > fullSettings.width;
+    const maxW = portrait ? maxShort : maxLong;
+    const maxH = portrait ? maxLong : maxShort;
     if (fullSettings.width > maxW || fullSettings.height > maxH) {
       const scale = Math.min(maxW / fullSettings.width, maxH / fullSettings.height, 1);
       fullSettings.width = Math.round(fullSettings.width * scale / 2) * 2;
