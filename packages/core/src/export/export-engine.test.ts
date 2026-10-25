@@ -521,6 +521,39 @@ describe("ExportEngine", () => {
   });
 
 
+  describe("frame size cap", () => {
+    // The size the export actually renders at: the first thing it does with it.
+    const sizeFor = async (seconds: number, width: number, height: number) => {
+      const project = createMockProject({
+        timeline: createMockTimeline({
+          tracks: [createMockTrack({ clips: [createMockClip({ id: "v", duration: seconds, outPoint: seconds })] })],
+          duration: seconds,
+        }),
+      });
+      await exportEngine.initialize();
+      const gpu = vi.spyOn(exportEngine as any, "initializeGPUForExport").mockResolvedValue(undefined);
+      const stream = { seek: vi.fn(), write: vi.fn(), close: vi.fn(), abort: vi.fn() } as unknown as FileSystemWritableFileStream;
+      const gen = exportEngine.exportVideo(project, { ...DEFAULT_VIDEO_SETTINGS, frameRate: 1, width, height }, stream);
+      await gen.next();
+      await gen.return(undefined as any);
+      const [w, h] = gpu.mock.calls[0] as [number, number];
+      gpu.mockRestore();
+      return `${w}x${h}`;
+    };
+
+    it("keeps a long vertical cut at 1080x1920 (it was squeezed to 608x1080)", async () => {
+      expect(await sizeFor(150, 1080, 1920)).toBe("1080x1920");
+    });
+    it("still caps a long export to 1080p on either orientation", async () => {
+      expect(await sizeFor(150, 3840, 2160)).toBe("1920x1080");
+      expect(await sizeFor(150, 2160, 3840)).toBe("1080x1920");
+    });
+    it("leaves a short 4K export alone, landscape or portrait", async () => {
+      expect(await sizeFor(30, 3840, 2160)).toBe("3840x2160");
+      expect(await sizeFor(30, 2160, 3840)).toBe("2160x3840");
+    });
+  });
+
   describe("dispose", () => {
     it("should reset state on dispose", () => {
       exportEngine.dispose();
