@@ -1,4 +1,5 @@
 import React, { useCallback, useMemo, useState } from "react";
+import { imageThumbnailOf } from "../../services/media-thumbs";
 import { ProjectsTab } from "./ProjectsTab";
 import {
   Search,
@@ -203,7 +204,8 @@ const MediaThumbnail: React.FC<{
   // remote thumbnail (only when we can't poster from a blob) → placeholder. A
   // video with a blob never shows the flaky remote URL; it uses the poster
   // drawn from the clip itself.
-  const remoteThumb = item.thumbnailUrl && !localThumb ? item.thumbnailUrl : null;
+  // Only something an <img> can draw: a video's own .mp4 is not a thumbnail.
+  const remoteThumb = !localThumb ? imageThumbnailOf(item) : null;
   let effectiveThumb: string | null = null;
   if (localThumb && !thumbFailed) effectiveThumb = localThumb;
   else if (blobPoster) effectiveThumb = blobPoster;

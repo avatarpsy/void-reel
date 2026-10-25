@@ -1,4 +1,5 @@
 import type { Project } from "@openreel/core";
+import { slimForSave } from "./project-slim";
 
 export interface AutoSaveConfig {
   interval: number;
@@ -270,7 +271,8 @@ class AutoSaveManager {
       projectName: project.name,
       timestamp: Date.now(),
       slot: this.currentSlot,
-      data: JSON.stringify(project),
+      // Without the waveform peaks the editor regenerates (project-slim.ts).
+      data: JSON.stringify(slimForSave(project)),
       ...(historyData ? { historyData } : {}),
     };
 
@@ -536,7 +538,7 @@ class AutoSaveManager {
             ...item,
             blob: needsBlobFix ? null : item.blob,
             thumbnailUrl: needsThumbFix
-              ? item.originalUrl ?? null
+              ? (item.type === "video" ? null : item.originalUrl ?? null)
               : item.thumbnailUrl,
             // Drop the entire filmstrip rather than partial-strip — the
             // editor regenerates it lazily from the source asset.

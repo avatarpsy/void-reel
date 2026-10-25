@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useRef, lazy, Suspense, useState } from "react";
+import { slimForSave } from "./services/project-slim";
 import { ToastContainer } from "./components/Toast";
 import { ScriptViewDialog } from "./components/editor/ScriptViewDialog";
 import { SearchModal } from "./components/editor/SearchModal";
@@ -4260,7 +4261,9 @@ function LocalApp() {
             type: "voidspace:save-project",
             requestId,
             sceneListId,
-            project,
+            // Without the waveform peaks the editor regenerates on open: they
+            // were 16.4 MB of the master's 16.6 MB saved timeline.
+            project: slimForSave(project),
             history: historyPayload,
           }, "*");
           const r = await ack;
@@ -4411,7 +4414,7 @@ function LocalApp() {
                 return {
                   ...item,
                   thumbnailUrl: dirtyThumb
-                    ? item.originalUrl ?? null
+                    ? (item.type === "video" ? null : item.originalUrl ?? null)
                     : item.thumbnailUrl,
                   filmstripThumbnails: dirtyFilmstrip
                     ? undefined

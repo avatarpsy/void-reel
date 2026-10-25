@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { isVideoFileUrl } from "../../services/media-thumbs";
 import { Layers, Plus, Loader2, Film } from "lucide-react";
 import { toast } from "../../stores/notification-store";
 import { useTimelineStore } from "../../stores/timeline-store";
@@ -75,7 +76,7 @@ export const ProjectsTab: React.FC = () => {
             title={`${p.name}\nDrag onto the timeline`}
           >
             <div className="w-14 h-8 rounded bg-background-tertiary overflow-hidden shrink-0 flex items-center justify-center">
-              {p.thumbnailUrl
+              {p.thumbnailUrl && !isVideoFileUrl(p.thumbnailUrl)
                 ? <img src={p.thumbnailUrl} alt="" className="w-full h-full object-cover" draggable={false} />
                 : <Film size={14} className="text-text-muted" />}
             </div>

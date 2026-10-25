@@ -1818,6 +1818,11 @@ export async function loadSceneListAsProject(
   if (projectStateRaw && typeof projectStateRaw.json === "string" && projectStateRaw.json) {
     try {
       const parsed = JSON.parse(projectStateRaw.json) as Project;
+      // Peaks saved before project-slim.ts are a {"0":…} object no consumer
+      // reads; the editor regenerates waveforms. Free them now.
+      for (const m of ((parsed as any)?.mediaLibrary?.items ?? []) as any[]) {
+        if (m && m.waveformData != null && !Array.isArray(m.waveformData)) m.waveformData = null;
+      }
       // POISONED-BLOB SELF-HEAL. Before the cross-project save guard shipped
       // (2026-07-18), a project switch could write project A's blob into
       // project B's scene_list — B then showed A's timeline forever ("wrong
