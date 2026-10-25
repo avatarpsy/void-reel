@@ -398,6 +398,12 @@ const proxied = new WeakSet<object>();
  * at once; filing every one of them under the user's media would bury the
  * pictures they actually made.
  *
+ * OUR temp storage, never a third party's: `upload-temp` keeps it private in
+ * our bucket (`tmp/`, cleared after 14 days) behind a signed link, and
+ * `purpose: look` makes that link expire after an hour. A board can show a
+ * journal or a contact list; until 25 Oct 2026 these pictures sat on Kie's
+ * public temp host.
+ *
  * The token is retried ONCE on a 401/403, for the same reason media fetches are:
  * a board open for an hour outlives its token, and the first thing to notice is
  * a request. Failing the whole capture over a refreshable token would make
@@ -409,6 +415,7 @@ async function uploadPng(blob: Blob, name: string): Promise<string> {
     // A fresh FormData per attempt: a consumed body cannot be re-sent.
     const form = new FormData();
     form.append('file', new File([blob], name, { type: 'image/png' }));
+    form.append('purpose', 'look');
     return fetch(`${defaultApiBase()}/api/studio/upload-temp`, {
       method: 'POST',
       headers: token ? { Authorization: `Bearer ${token}` } : {},

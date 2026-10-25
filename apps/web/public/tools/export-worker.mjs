@@ -122,13 +122,15 @@ const log = (...a) => { if (flag('verbose')) console.error(`[export-worker +${((
 
 // ── media hosts the proxy may fetch (mirror of the website's
 //    server/utils/studio-media-hosts.ts — keep the two in step) ──────────────
+// `tempfile.redpandaai.co` is LEGACY read-only (Kie temp storage, which we
+// stopped uploading to on 25 Oct 2026; its copies are gone by 28 Oct).
 const MEDIA_HOSTS = new Set([
-  'tempfile.redpandaai.co', 'kieai.redpandaai.co', 'tempfile.aiquickdraw.com', 'aiquickdraw.com',
+  'tempfile.redpandaai.co', 'tempfile.aiquickdraw.com', 'aiquickdraw.com',
   'firebasestorage.googleapis.com', 'storage.googleapis.com', 'cdn.kie.ai', 'apiboxfiles.erweima.ai',
   'voidspace-media.r2.cloudflarestorage.com',
 ]);
 const MEDIA_SUFFIXES = ['.r2.cloudflarestorage.com', '.firebasestorage.app', '.aiquickdraw.com',
-  '.redpandaai.co', '.storage.googleapis.com', '.kie.ai', '.suno.ai'];
+  '.storage.googleapis.com', '.kie.ai', '.suno.ai'];
 const siteHost = new URL(SITE).hostname;
 const mediaHostAllowed = (h) => h === siteHost || MEDIA_HOSTS.has(h) || MEDIA_SUFFIXES.some((s) => h.endsWith(s));
 

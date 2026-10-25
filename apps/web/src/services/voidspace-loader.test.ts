@@ -25,6 +25,10 @@ describe("isEphemeralMediaHost", () => {
     expect(isEphemeralMediaHost(KIE_VO)).toBe(true);
     expect(isEphemeralMediaHost(GROK_VIDEO)).toBe(true);
     expect(isEphemeralMediaHost("https://apiboxfiles.erweima.ai/x.mp3")).toBe(true);
+    // OUR temp storage rots too (signed links; `tmp/` cleared after 14 days).
+    expect(isEphemeralMediaHost("https://storage.googleapis.com/voidspace-v1.appspot.com/tmp/uid/abc-vo.mp3?X-Goog-Signature=1")).toBe(true);
+    expect(isEphemeralMediaHost("https://firebasestorage.googleapis.com/v0/b/voidspace-v1.appspot.com/o/tmp%2Fuid%2Fa.png?alt=media")).toBe(true);
+    expect(isEphemeralMediaHost("https://storage.googleapis.com/voidspace-v1.appspot.com/temp_avatars/uid/a.png")).toBe(false);
   });
   it("does NOT flag durable GCS / Firebase / imports / blobs", () => {
     expect(isEphemeralMediaHost(GCS_VO)).toBe(false);

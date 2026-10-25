@@ -1679,16 +1679,23 @@ export async function fetchSceneListContext(
   setSceneListContext(sceneListId, slData);
 }
 
-/** Upstream hosts that hand out short-lived (~3-day TTL) media URLs: Kie
- *  (`tempfile.redpandaai.co`), Grok (`aiquickdraw`), Suno
- *  (`apiboxfiles.erweima.ai`). A URL on one of these WILL rot, so it must
- *  never be trusted as the durable pointer in a saved blob. */
+/** Short-lived media URLs. A URL like this WILL rot, so it must never be
+ *  trusted as the durable pointer in a saved blob:
+ *   - OUR temp storage (`tmp/` in our bucket: signed links, cleared after 14
+ *     days; storage.googleapis.com or the Firebase REST form);
+ *   - provider result hosts (~3-day TTL): Grok/Kie (`aiquickdraw`), Suno
+ *     (`apiboxfiles.erweima.ai`);
+ *   - LEGACY Kie temp storage (`tempfile.redpandaai.co`), where we uploaded
+ *     until 25 Oct 2026. Nothing goes there any more; old links still rot. */
 export function isEphemeralMediaHost(u: unknown): u is string {
   return (
     typeof u === "string" &&
-    /(tempfile\.redpandaai\.co|redpandaai\.co|tempfile\.aiquickdraw\.com|aiquickdraw\.com|apiboxfiles\.erweima\.ai)/i.test(
+    (/(tempfile\.redpandaai\.co|tempfile\.aiquickdraw\.com|aiquickdraw\.com|apiboxfiles\.erweima\.ai)/i.test(
       u,
-    )
+    ) ||
+      /^https:\/\/(storage\.googleapis\.com\/voidspace-v1\.appspot\.com\/tmp\/|firebasestorage\.googleapis\.com\/v0\/b\/voidspace-v1\.appspot\.com\/o\/tmp%2F)/i.test(
+        u,
+      ))
   );
 }
 

@@ -12,9 +12,12 @@ import { getSecret } from "../secure-storage";
 import { KieAIError } from "./types";
 import type { KieAIResponse } from "./types";
 
-/** File upload API base (kieai.redpandaai.co) */
-export const KIEAI_BASE_URL = "https://kieai.redpandaai.co";
-/** Generation API base (api.kie.ai) */
+/**
+ * Generation API base (api.kie.ai). There is deliberately no file-upload
+ * base: user files are never uploaded to Kie's temp storage. A generation
+ * that needs an input URL gets one from OUR temp storage
+ * (`/api/studio/upload-temp`, a signed link to our bucket).
+ */
 export const KIEAI_API_BASE_URL = "https://api.kie.ai";
 export const KIEAI_SECRET_ID = "kie-ai";
 
@@ -29,11 +32,11 @@ async function getApiKey(): Promise<string> {
   return key;
 }
 
-/** POST JSON — used by URL upload, Base64 upload, and task creation */
+/** POST JSON — used by task creation */
 export async function kieaiPostJson<TBody extends object, TData>(
   path: string,
   body: TBody,
-  baseUrl = KIEAI_BASE_URL,
+  baseUrl = KIEAI_API_BASE_URL,
 ): Promise<TData> {
   const apiKey = await getApiKey();
 
@@ -81,34 +84,5 @@ export async function kieaiGet<TData>(
   if (json.code !== 200) {
     throw new KieAIError(json.code, json.msg);
   }
-  return json.data;
-}
-
-/** POST multipart/form-data — used by stream upload */
-export async function kieaiPostForm<TData>(
-  path: string,
-  form: FormData,
-): Promise<TData> {
-  const apiKey = await getApiKey();
-
-  const res = await fetch(`${KIEAI_BASE_URL}${path}`, {
-    method: "POST",
-    headers: {
-      // Do NOT set Content-Type here — browser sets it with the correct boundary
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: form,
-  });
-
-  if (!res.ok) {
-    throw new KieAIError(res.status, `HTTP ${res.status}: ${res.statusText}`);
-  }
-
-  const json = (await res.json()) as KieAIResponse<TData>;
-
-  if (json.code !== 200) {
-    throw new KieAIError(json.code, json.msg);
-  }
-
   return json.data;
 }

@@ -2,31 +2,19 @@
  * KieAI service — public API
  *
  * Usage:
- *   import { uploadFile, uploadFileStream, KieAIError } from "@/services/kieai";
+ *   import { createImageTask, pollTask, KieAIError } from "@/services/kieai";
+ *
+ * No file upload: user files never go to Kie's temp storage.
  *
  * Requires the KieAI API key to be stored in secure-storage under the id
  * "kieai-api-key" and the session to be unlocked.
  */
 
-export { KIEAI_BASE_URL, KIEAI_SECRET_ID } from "./client";
+export { KIEAI_API_BASE_URL, KIEAI_SECRET_ID } from "./client";
 
-export type {
-  KieAIResponse,
-  UploadedFile,
-  FileUploadResponse,
-  UploadOptions,
-  UrlUploadOptions,
-  Base64UploadOptions,
-} from "./types";
+export type { KieAIResponse } from "./types";
 
 export { KieAIError } from "./types";
-
-export {
-  uploadFile,
-  uploadFileByUrl,
-  uploadFileStream,
-  uploadFileBase64,
-} from "./file-upload";
 
 export {
   IMAGE_MODELS,
