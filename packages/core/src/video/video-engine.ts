@@ -1358,6 +1358,12 @@ export class VideoEngine {
         : undefined;
       // A transition whose clips have been deleted is stale, not fatal.
       if (!clipA || (transition.clipBId && !clipB)) continue;
+      // So is one whose clips are no longer next to each other — a clip was put
+      // between them, or one of them moved. Blending across the gap drew the
+      // FOLLOWING shot's first frame under the end of A, then snapped back to
+      // whatever really sits between them: a ghost flash before every inserted
+      // hold (Workshop master, 25 Oct). A cut is only a cut between neighbours.
+      if (clipB && Math.abs(clipA.startTime + clipA.duration - clipB.startTime) > 0.05) continue;
       if (!this.transitionEngine.isTimeInTransition(transition, clipA, time)) continue;
 
       const progress = this.transitionEngine.calculateTransitionProgress(

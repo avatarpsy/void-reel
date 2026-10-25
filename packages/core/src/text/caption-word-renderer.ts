@@ -148,7 +148,12 @@ export function renderCaptionWordHighlight(
       ctx.save();
       ctx.globalAlpha = seg.opacity;
       ctx.translate(x + w / 2, opts.centerY + seg.offsetY);
-      if (seg.scale !== 1) ctx.scale(seg.scale, seg.scale);
+      // A popped word grows into the gaps on both sides of it. Keep that growth
+      // inside 40% of each gap so the space between words never closes, however
+      // long the word is (a 1.1x pop on a long word used to touch its neighbour).
+      const scale =
+        seg.scale > 1 ? Math.min(seg.scale, 1 + (gap * 0.8) / Math.max(w, 1)) : seg.scale;
+      if (scale !== 1) ctx.scale(scale, scale);
 
       if (opts.strokeColor && opts.strokeWidth && opts.strokeWidth > 0) {
         ctx.strokeStyle = opts.strokeColor;

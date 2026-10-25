@@ -60,9 +60,19 @@ function renderWordHighlight(
   const highlightColor = subtitle.style?.highlightColor || "#FF0000";
   const upcomingColor = subtitle.style?.upcomingColor;
 
-  const segments: WordSegment[] = subtitle.words.map((word) => {
+  const words = subtitle.words;
+  const segments: WordSegment[] = words.map((word, i) => {
+    // ONE word lights at a time. The 0.1 s tail keeps a word lit across a short
+    // pause, but it ends the moment the next word starts: with back-to-back word
+    // timings both neighbours used to be lit and popped at once, and the two
+    // enlarged words ate the space between them ("identitypeople", 25 Oct).
+    const next = words[i + 1];
+    const tailEnd = word.endTime + 0.1;
     const isActive =
-      currentTime >= word.startTime && currentTime <= word.endTime + 0.1;
+      currentTime >= word.startTime &&
+      (next && next.startTime > word.startTime
+        ? currentTime < Math.min(tailEnd, next.startTime)
+        : currentTime <= tailEnd);
     const isPast = currentTime >= word.endTime;
     const isUpcoming = currentTime < word.startTime;
 
