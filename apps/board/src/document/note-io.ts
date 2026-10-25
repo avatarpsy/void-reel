@@ -132,6 +132,11 @@ export interface PlaceOptions {
   y?: number;
   /** A comfortable measure — about 70 characters at the note's body size. */
   width?: number;
+  /**
+   * The page setup the document was made with — typeface, page size, margins.
+   * Kept beside the note so every later export uses it; see `setup.ts`.
+   */
+  setup?: import('./setup').DocSetup;
 }
 
 /** A4-ish proportions on the canvas, so it reads as a page before you open it. */
@@ -262,6 +267,10 @@ export async function placeMarkdownDocument(
     writeBlockMeta(board.workspace.doc, model.id, { docKind: opts.kind ?? 'text' });
   } catch {
     // A missing tag is a cosmetic loss; it must never cost the document.
+  }
+  if (opts.setup) {
+    const { writeDocSetup } = await import('./setup');
+    writeDocSetup(board, model.id, opts.setup);
   }
 
   /**

@@ -105,16 +105,12 @@ describe('upload, open, edit, save', () => {
       text: 'Nalamasa Dinesh', color: '#1a56db',
     });
     /**
-     * THE ONE THING THAT DOES NOT SURVIVE, asserted so it cannot change
-     * quietly in either direction.
-     *
-     * BlockSuite has no inline font size — underline, colour and highlight
-     * are real attributes it stores, and size is not one of them. So a 24pt
-     * name reaches the PDF and the Word file, and is lost the moment the
-     * document passes through the canvas. The tool guidance says this, and
-     * this is the test that keeps the guidance true.
+     * AND THE SIZE (25 Oct 2026). BlockSuite has no inline font size, and
+     * this used to assert that a 24pt name came off the canvas at body size —
+     * the loss the founder's ebook export showed. It now rides as our own
+     * `vsSize` attribute (document/inline-size.ts) and survives the trip.
      */
-    expect(runsOf(blocks).find((r) => r.color)?.size).toBeUndefined();
+    expect(runsOf(blocks).find((r) => r.color)?.size).toBe(24);
     expect(runsOf(blocks).some((r) => r.underline && r.text.includes('17 June'))).toBe(true);
     expect(runsOf(blocks).some((r) => r.bold && r.text === 'Voidspace AI')).toBe(true);
     expect(blocks.find((b) => b.runs?.[0]?.text === 'This is to certify that'))

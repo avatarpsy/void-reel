@@ -22,6 +22,7 @@
  * per document, rewritten when the canvas changes.
  */
 import { readBlockMeta } from '../board/board-meta';
+import { cleanSetup } from './setup';
 import { screenplayView } from '../shot/screenplay-view';
 import { isOnlyMarks, readMark } from './align-marks';
 import { listDocuments } from './sections';
@@ -91,6 +92,18 @@ export function installDocumentTags(board: MountedBoard, container: HTMLElement)
       const tag = id ? tagFor(board, id, docs.has(id)) : '';
       if (tag) el.dataset.vsDocTag = tag;
       else delete el.dataset.vsDocTag;
+      /**
+       * THE PAGE IN THE FACE THE FILE WILL USE. A document made in sans was
+       * drawn in Georgia here and exported in serif; now it is sans in both.
+       * Written only on change — this pass runs on every edited frame.
+       */
+      const face = tag && id && docs.has(id)
+        ? cleanSetup(readBlockMeta(board.workspace.doc, id)?.docSetup).typeface ?? ''
+        : '';
+      if (face !== (el.dataset.vsDocFace ?? '')) {
+        if (face) el.dataset.vsDocFace = face;
+        else delete el.dataset.vsDocFace;
+      }
     }
     stampAlignment(board, container);
   };

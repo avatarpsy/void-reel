@@ -148,6 +148,19 @@ function pageSetup(args: any): Record<string, unknown> {
   return out;
 }
 
+/**
+ * The two setup choices `pageSetup` leaves out — typeface and paper — as
+ * `document_save` takes them. Only what was actually named: an absent
+ * argument must not overwrite what the document already has.
+ */
+function typefaceAndPage(args: any): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (args?.typeface === 'sans' || args?.typeface === 'serif') out.typeface = args.typeface;
+  if (args?.pageSize === 'letter' || args?.pageSize === 'a4') out.pageSize = args.pageSize;
+  if (args?.orientation === 'portrait') out.orientation = 'portrait';
+  return out;
+}
+
 export function getBoardRev(): number {
   return rev;
 }
@@ -3472,7 +3485,10 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         placed = await placeMarkdownDocument(
           board,
           title ? `# ${title}${nl2}${imported.markdown}` : imported.markdown,
-          { kind: imported.kind },
+          // The file's own margins, page size and header ride with it, so
+          // saving it again keeps them — which this tool's guidance promised
+          // and nothing did until the setup was stored (document/setup.ts).
+          { kind: imported.kind, setup: imported.spec as any },
         );
       } catch (e: any) {
         return fail('failed', e?.message || 'That document could not be placed on the board.');
@@ -3523,13 +3539,24 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       const markdown = await noteToMarkdown(board, noteId);
       if (!markdown.trim()) return fail('empty', 'That document is empty.');
 
-      const title = String((args as any)?.title ?? '').trim() || documentTitle(board, noteId)
-        || 'document';
+      const copyTitle = String((args as any)?.title ?? '').trim();
+      const title = copyTitle || documentTitle(board, noteId) || 'document';
+
+      /**
+       * THE DOCUMENT'S OWN SETUP FIRST. This passed only what the call named,
+       * so a document made in sans came back in serif the moment anyone saved
+       * it again — see document/setup.ts. Named arguments still win, and are
+       * remembered unless this is a copy under a new name.
+       */
+      const { readDocSetup, writeDocSetup, cleanSetup } = await import('../document/setup');
+      const asked = cleanSetup({ ...typefaceAndPage(args), ...pageSetup(args) });
+      const setup = { ...readDocSetup(board, noteId), ...asked };
+      if (!copyTitle) writeDocSetup(board, noteId, asked);
 
       const { saveDocument, uploadDocument } = await import('../board/document-export');
       let made;
       try {
-        made = await saveDocument(markdown, title, format, pageSetup(args));
+        made = await saveDocument(markdown, title, format, setup);
       } catch (e: any) {
         return fail('failed', e?.message || 'That document could not be laid out.');
       }
@@ -3699,6 +3726,16 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
        * `place: false` is for the caller that genuinely only wants the file.
        */
       const place = (args as any)?.place !== false;
+      /**
+       * ONE setup for the file made now AND the document left on the board,
+       * so exporting it again later — by the user's button or by
+       * document_save — sets it the same way. See document/setup.ts.
+       */
+      const createSetup = {
+        pageSize: (args as any)?.pageSize === 'letter' ? 'letter' as const : 'a4' as const,
+        typeface: (args as any)?.typeface === 'sans' ? 'sans' as const : 'serif' as const,
+        ...pageSetup(args),
+      };
       let noteId: string | undefined;
       let droppedNote = '';
       if (place) {
@@ -3707,7 +3744,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
           // No coordinates. `placeMarkdownDocument` lays a document onto the
           // SHELF — beside the documents already on this board, and only then
           // pushed clear of anything standing there. See document/layout.ts.
-          const placed = await placeMarkdownDocument(board, markdown, { width: 800 });
+          const placed = await placeMarkdownDocument(board, markdown, { width: 800, setup: createSetup });
           noteId = placed.noteId;
           if (placed.dropped.length) {
             droppedNote = ` The canvas cannot hold ${placed.dropped.join(' or ')}, so `
@@ -3726,11 +3763,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
 
       let made;
       try {
-        made = await saveDocument(markdown, title, format, {
-          pageSize: (args as any)?.pageSize === 'letter' ? 'letter' : 'a4',
-          typeface: (args as any)?.typeface === 'sans' ? 'sans' : 'serif',
-          ...pageSetup(args),
-        });
+        made = await saveDocument(markdown, title, format, createSetup);
       } catch (e: any) {
         return fail('failed', e?.message || 'That document could not be laid out.');
       }

@@ -19,7 +19,7 @@
  * can tell the user exactly what was lost and offer Word, which has no such
  * limit because the reader's machine resolves the fonts.
  */
-import type { PDFFont, PDFPage } from 'pdf-lib';
+import type { PDFFont, PDFImage, PDFPage } from 'pdf-lib';
 
 import type { Block, DocAlign, DocSpec, Inline } from './blocks';
 import { headingNumbers, parseMarkdown, wantsNumbering } from './blocks';
@@ -297,6 +297,65 @@ export interface PdfResult { blob: Blob; pages: number; droppedGlyphs: number }
 
 /**
  * ══════════════════════════════════════════════════════════════════════
+ * A LINK IS AN ANNOTATION, NOT A COLOUR
+ * ══════════════════════════════════════════════════════════════════════
+ *
+ * Blue and underlined is how a link LOOKS. What makes it open is a `/Link`
+ * annotation over the words, with a URI action — and until 25 Oct 2026 this
+ * file drew the look and nothing else, so every exported link was dead.
+ *
+ * Only targets a reader will actually follow are linked: web, mail and phone,
+ * plus `#heading` jumps inside the document. A bare `voidspace.ai/x` gets
+ * `https://`, because that is what the author meant and what every browser
+ * does with it. Anything else — `javascript:`, a relative path into a site
+ * this file is not on — stays styled text, which is better than a link that
+ * does something nobody intended.
+ */
+export type LinkTarget = { uri: string } | { anchor: string } | null;
+
+export function linkTarget(raw: string | undefined): LinkTarget {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  if (s.startsWith('#')) {
+    let name = s.slice(1);
+    try { name = decodeURIComponent(name); } catch { /* keep it as written */ }
+    return name ? { anchor: headingSlug(name) } : null;
+  }
+  let uri = '';
+  if (/^(https?:\/\/|mailto:|tel:)/i.test(s)) uri = s;
+  else if (/^www\./i.test(s) || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(?=[/?#:]|$)/i.test(s)) uri = `https://${s}`;
+  else return null;
+  /**
+   * The URI in a PDF is a BYTE string, and a reader that meets a raw "₹" or
+   * space in it opens something else. `URL` percent-encodes the path and
+   * punycodes the host, which is exactly the ASCII form a browser would send.
+   */
+  try { uri = new URL(uri).href; } catch { uri = encodeURI(uri); }
+  return /^[\x21-\x7e]+$/.test(uri) ? { uri } : null;
+}
+
+/**
+ * A heading's anchor, the way GitHub and every markdown renderer spell it:
+ * lower case, punctuation gone, spaces to hyphens. So `[see below](#the-price)`
+ * written for the web reaches the same heading in the PDF.
+ */
+export function headingSlug(text: string): string {
+  return String(text ?? '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s/g, '-');
+}
+
+/** ASCII bytes as a PDF hex string, so no character in a URL needs escaping. */
+function asciiHex(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i++) out += s.charCodeAt(i).toString(16).padStart(2, '0');
+  return out;
+}
+
+/**
+ * ══════════════════════════════════════════════════════════════════════
  * A CONTENTS PAGE NEEDS THE DOCUMENT TO ALREADY EXIST
  * ══════════════════════════════════════════════════════════════════════
  *
@@ -327,7 +386,7 @@ async function renderPass(
   spec: DocSpec,
   known: Map<number, number> | null,
 ): Promise<PdfResult & { headingPages: Map<number, number> }> {
-  const { PDFDocument, rgb } = await import('pdf-lib');
+  const { PDFDocument, PDFHexString, PDFName, rgb } = await import('pdf-lib');
 
   const blocks = parseMarkdown(spec.markdown, spec.title);
   // One answer for both writers — see `wantsNumbering`.
@@ -370,6 +429,100 @@ async function renderPass(
 
   let page: PDFPage = pdf.addPage([size.w, size.h]);
   let y = size.h - MARGIN - topOffset;
+  /** Where a fresh page's first line starts. Nothing above this has been drawn. */
+  const pageTop = () => size.h - MARGIN - topOffset;
+  /** True while nothing has been set on the current page yet. */
+  const atPageTop = () => y >= pageTop() - 0.5;
+  /** The tallest thing that can ever fit: a whole empty page of body. */
+  const pageBody = () => pageTop() - floor;
+
+  /**
+   * ── EVERY CLICKABLE RECTANGLE, COLLECTED WHILE THE TEXT IS SET ──────────
+   *
+   * Turned into annotations once the document is finished, because a jump
+   * to a heading needs to know where that heading landed — which, for a
+   * contents page, is AFTER the line linking to it has been drawn.
+   */
+  const linkHits: Array<{
+    page: PDFPage; target: LinkTarget | { heading: number };
+    baseline: number; x1: number; x2: number; y1: number; y2: number; end: number;
+  }> = [];
+  /** Each heading's page and the top of its first line, by document order. */
+  const headingDest = new Map<number, { page: PDFPage; top: number }>();
+  /** `#slug` → heading index; the first heading with a name wins, like HTML. */
+  const anchors = new Map<string, number>();
+
+  /**
+   * Record that a stretch of text links somewhere.
+   *
+   * Pieces of one link that sit side by side on one line — a bold word inside
+   * it, a change of font for a rupee sign — become ONE rectangle rather than
+   * a row of touching ones, which is what a reader's hover and a screen
+   * reader both expect. A link that wraps gets one rectangle per line.
+   */
+  const markLink = (
+    target: LinkTarget | { heading: number }, x: number, baseline: number,
+    width: number, visible: number, fs: number,
+  ) => {
+    if (!target) return;
+    const y1 = baseline - fs * 0.3;
+    const y2 = baseline + fs * 0.95;
+    const last = linkHits[linkHits.length - 1];
+    const same = last && last.page === page && Math.abs(last.baseline - baseline) < 0.01
+      && Math.abs(last.end - x) < 0.5 && JSON.stringify(last.target) === JSON.stringify(target);
+    if (same) {
+      last.x2 = x + visible;
+      last.end = x + width;
+      last.y1 = Math.min(last.y1, y1);
+      last.y2 = Math.max(last.y2, y2);
+      return;
+    }
+    if (visible <= 0) return;
+    linkHits.push({ page, target, baseline, x1: x, x2: x + visible, y1, y2, end: x + width });
+  };
+
+  /** How wide a piece is without its trailing space — the part a link covers. */
+  const visibleWidth = (piece: Piece, drawnWidth: number) => {
+    const trail = piece.text.match(/\s+$/)?.[0];
+    if (!trail) return drawnWidth;
+    return Math.max(0, drawnWidth - piece.font.widthOfTextAtSize(trail, piece.size));
+  };
+
+  /**
+   * Images are embedded ONCE per URL and measured before they are drawn, so
+   * keep-with-next can ask how tall the picture after a heading will be. A
+   * logo repeated in a header block is then one image object, not ten.
+   */
+  const embeddedImages = new Map<string, PDFImage | null>();
+  const imageBox = async (b: Extract<Block, { kind: 'image' }>) => {
+    const img = images.get(b.url);
+    if (!img) return null;
+    let embedded = embeddedImages.get(b.url);
+    if (embedded === undefined) {
+      try {
+        embedded = img.png ? await pdf.embedPng(img.bytes) : await pdf.embedJpg(img.bytes);
+      } catch {
+        embedded = null;
+      }
+      embeddedImages.set(b.url, embedded);
+    }
+    if (!embedded) return null;
+    /**
+     * AN EXPLICIT WIDTH WINS, capped to the column.
+     *
+     * Without one this fell back to the column width for everything,
+     * which reads a 1024px logo as 1024 POINTS and draws it 450pt wide —
+     * a letterhead mark the size of the page. See `imageHints`.
+     */
+    const target = b.width ? Math.min(b.width, colWidth) : Math.min(embedded.width, colWidth);
+    const scale = target / Math.max(1, embedded.width);
+    const w = embedded.width * scale;
+    const h = embedded.height * scale;
+    // A picture taller than the text column is shrunk to one page rather
+    // than being cut in half.
+    const fit = Math.min(1, (size.h - MARGIN - floor) / h);
+    return { embedded, w: w * fit, h: h * fit };
+  };
 
   const numbers = headingNumbers(blocks as Block[], numbered);
 
@@ -557,23 +710,68 @@ async function renderPass(
           });
         }
         let x = MARGIN + NOTE_INDENT;
-        for (const piece of line) {
-          page.drawText(piece.text, {
-            x, y: baseline, size: piece.size, font: piece.font,
-            color: piece.run.link ? linkBlue : inkOf(piece.run.color, muted),
-          });
+        line.forEach((piece, pieceIndex) => {
+          // A citation's URL is the commonest link in a document, and it
+          // lives here, at the foot of the page.
+          const target = linkTarget(piece.run.link);
+          const color = target ? linkBlue : inkOf(piece.run.color, muted);
+          page.drawText(piece.text, { x, y: baseline, size: piece.size, font: piece.font, color });
+          if (target) {
+            const continues = line[pieceIndex + 1]?.run.link === piece.run.link;
+            const visible = continues ? piece.width : visibleWidth(piece, piece.width);
+            page.drawLine({
+              start: { x, y: baseline - piece.size * 0.13 },
+              end: { x: x + visible, y: baseline - piece.size * 0.13 },
+              thickness: Math.max(0.4, piece.size * 0.05), color,
+            });
+            markLink(target, x, baseline, piece.width, visible, piece.size);
+          }
           x += piece.width;
-        }
+        });
         ny -= NOTE_SIZE * NOTE_LEADING;
       });
       ny -= NOTE_GAP;
     }
   }
 
+  /** How tall a set line is, at this document's leading. */
+  const heightOfLine = (line: Piece[], fontSize: number) => lineSize(line, fontSize) * leading;
+
+  /**
+   * ── WIDOWS AND ORPHANS ──────────────────────────────────────────────────
+   *
+   * A paragraph's first line alone at the foot of a page (an orphan) or its
+   * last line alone at the top of the next (a widow) is the second most
+   * recognisable sign of a machine setting type, after a stranded heading.
+   * Word prevents both by default, and so does this: never fewer than two
+   * lines of a paragraph either side of a page turn. A paragraph of two or
+   * three lines therefore never splits at all.
+   *
+   * `flow` is false for headings, captions and the like, which have their
+   * own rule (keep-with-next) and would only be made worse by this one.
+   */
+  const keepLines = (lines: Piece[][], i: number, fontSize: number): number => {
+    const n = lines.length;
+    if (n < 2) return 0;
+    const sum = (from: number, to: number) => {
+      let h = 0;
+      for (let k = from; k < to; k++) h += heightOfLine(lines[k]!, fontSize);
+      return h;
+    };
+    // The opening lines: two of them, or all three of a three-line paragraph
+    // (two here and one there would just move the problem to the end).
+    if (i === 0) return sum(0, n <= 3 ? n : 2);
+    // The closing lines: the last two travel together — but only when that
+    // still leaves two behind, which the opening rule already guaranteed.
+    if (n >= 4 && i === n - 2 && i >= 2) return sum(n - 2, n);
+    return 0;
+  };
+
   const drawLines = (
     lines: Piece[][], fontSize: number, indent: number, color = ink,
     firstPrefix?: { text: string; font: PDFFont },
     align: DocAlign = 'left',
+    flow = false,
   ) => {
     lines.forEach((line, i) => {
       // The line's own height, not the block's: one big run has to push the
@@ -586,6 +784,11 @@ async function renderPass(
        * fits, the note does not, and the note is pushed to the next page.
        */
       const { add, height, chrome } = noteCost(line);
+      const together = flow ? keepLines(lines, i, fontSize) : 0;
+      if (together > lineH && together <= pageBody() && !atPageTop()
+        && y - together - height - chrome < bodyFloor()) {
+        newPage();
+      }
       need(lineH + height + chrome);
       holdNotes(add, line.filter((p) => p.run.footnote).map((p) => p.run));
       /**
@@ -622,7 +825,7 @@ async function renderPass(
           x: MARGIN + indent - w - 6, y: y - fontSize, size: fontSize, font: firstPrefix.font, color,
         });
       }
-      for (const piece of line) {
+      line.forEach((piece, pieceIndex) => {
         const fs = piece.size;
         /**
          * How wide this piece ends up once its own spaces have grown. The
@@ -631,6 +834,14 @@ async function renderPass(
          */
         const grown = perSpace * (piece.text.match(/ /g)?.length ?? 0);
         const drawnWidth = piece.width + grown;
+        const target = linkTarget(piece.run.link);
+        /**
+         * A link's underline runs under the spaces BETWEEN its words and
+         * stops at its last letter — not under the space after it, which
+         * reads as the link reaching into the next word.
+         */
+        const continues = !!target && line[pieceIndex + 1]?.run.link === piece.run.link;
+        const visible = continues ? drawnWidth : visibleWidth(piece, drawnWidth);
         // Baselines sit on the LINE's baseline, so 11pt and 28pt on one line
         // rest on the same rule rather than each floating at its own height.
         // A footnote mark is the one thing deliberately lifted off it.
@@ -646,7 +857,11 @@ async function renderPass(
             color: inkOf(piece.run.highlight, hair),
           });
         }
-        const own = piece.run.link ? linkBlue : inkOf(piece.run.color, color);
+        // An author's colour on a link wins — `[Buy](url){color=#e11d74}` is
+        // a deliberate choice — and plain link blue is the default otherwise.
+        const own = target
+          ? (piece.run.color ? inkOf(piece.run.color, linkBlue) : linkBlue)
+          : inkOf(piece.run.color, color);
         if (grown > 0) {
           // Word by word, so each space can be wider than the font says.
           let wx = x;
@@ -669,45 +884,192 @@ async function renderPass(
             thickness: Math.max(0.5, fs * 0.055), color: own,
           });
         }
-        if (piece.run.underline || piece.run.link) {
+        if (piece.run.underline || target) {
           page.drawLine({
-            start: { x, y: baseline - fs * 0.13 }, end: { x: x + drawnWidth, y: baseline - fs * 0.13 },
+            start: { x, y: baseline - fs * 0.13 },
+            end: { x: x + (piece.run.underline ? drawnWidth : visible), y: baseline - fs * 0.13 },
             thickness: Math.max(0.5, fs * 0.05), color: own,
           });
         }
+        if (target) markLink(target, x, baseline, drawnWidth, visible, fs);
         x += drawnWidth;
-      }
+      });
       y -= lineH;
     });
   };
 
-  for (const b of blocks as Block[]) {
+  const all = blocks as Block[];
+  /** Which heading (by document order) block `j` is, or would be next. */
+  const headingOrdinal: number[] = [];
+  {
+    let h = 0;
+    all.forEach((b, j) => {
+      headingOrdinal[j] = h;
+      if (b.kind === 'heading') h += 1;
+    });
+  }
+
+  /**
+   * MEASURING never counts dropped glyphs — the same text is counted when it
+   * is set. Without this a heading measured for keep-with-next and then drawn
+   * would report each missing character twice.
+   */
+  const scratch = () => ({ n: 0 });
+
+  /** A heading, laid out exactly as it will be drawn — number and all. */
+  const headingLines = (b: Extract<Block, { kind: 'heading' }>, ordinal: number, counter: { n: number }) => {
+    const fs = H_SIZE[b.level - 1]!;
+    /**
+     * The clause number, when the document asked to be numbered.
+     * Counted here rather than written into the text, so inserting a
+     * section renumbers everything after it instead of nothing.
+     */
+    const label = numbers.get(ordinal)?.number ?? '';
+    const runs = b.runs.map((r) => ({ ...r, bold: true }));
+    return layout(label ? [{ text: `${label} `, bold: true }, ...runs] : runs, f, fs, colWidth, counter);
+  };
+
+  /** The height of the first lines a paragraph may not be parted from. */
+  const openingHeight = (lines: Piece[][], fontSize: number) => {
+    const take = lines.length <= 3 ? lines.length : 2;
+    let h = 0;
+    for (let k = 0; k < take; k++) h += heightOfLine(lines[k]!, fontSize);
+    return h;
+  };
+
+  /** One table row's height, the way `drawRow` will measure it. */
+  const TABLE_FS = 9.5;
+  const TABLE_PAD = 6;
+  const tableWidths = (b: Extract<Block, { kind: 'table' }>) => {
+    const cols = Math.max(b.header.length, ...b.rows.map((r) => r.length), 1);
+    /**
+     * ── COLUMN WIDTHS ────────────────────────────────────────────────────
+     *
+     * Relative weights, normalised to the column width. A missing or short
+     * `widths` is padded with 1s rather than rejected, so `cols: 3` on a
+     * three-column table means "first one wide" and does not need the
+     * author to spell out the two that are ordinary.
+     */
+    const weights = Array.from({ length: cols }, (_, i) => {
+      const w = Number(b.widths?.[i]);
+      return Number.isFinite(w) && w > 0 ? w : 1;
+    });
+    const total = weights.reduce((n, w) => n + w, 0);
+    return weights.map((w) => (colWidth * w) / total);
+  };
+  const layRow = (cells: Inline[][], header: boolean, widths: number[], counter: { n: number }) =>
+    widths.map((w, i) =>
+      layout((cells[i] || []).map((r) => ({ ...r, bold: header || r.bold })), f, TABLE_FS,
+        Math.max(12, w - TABLE_PAD * 2), counter));
+  const rowHeight = (laid: Piece[][][]) => Math.max(...laid.map((l) => l.length)) * TABLE_FS * 1.4 + 8;
+
+  /**
+   * ══════════════════════════════════════════════════════════════════════
+   * KEEP WITH NEXT — how tall the start of block `j` is
+   * ══════════════════════════════════════════════════════════════════════
+   *
+   * A heading is a promise about what follows it, so it must never be the
+   * last thing on a page. The old rule reserved "two lines of body" after
+   * every heading, which is right when a paragraph follows and wrong for
+   * everything else: a heading over a chart reserved 31pt, the chart did
+   * not fit, and the heading sat alone at the foot of the page with its
+   * chart on the next — the stranded heading the rule existed to prevent.
+   *
+   * So the start of the next block is MEASURED, whatever it is: the first
+   * two lines of a paragraph, the whole of a picture and its caption, a
+   * table's header with its first row, and for a heading followed by a
+   * sub-heading, both of them and what follows the second.
+   */
+  const leadOf = async (j: number, depth = 0): Promise<number> => {
+    const b = all[j];
+    if (!b || depth > 3) return 0;
     switch (b.kind) {
       case 'heading': {
         const fs = H_SIZE[b.level - 1]!;
-        y -= H_BEFORE[b.level - 1]!;
+        const lines = headingLines(b, headingOrdinal[j]!, scratch());
+        const own = H_BEFORE[b.level - 1]! + lines.reduce((n, l) => n + heightOfLine(l, fs), 0)
+          + H_AFTER[b.level - 1]!;
+        return own + await leadOf(j + 1, depth + 1);
+      }
+      case 'para':
+        return openingHeight(layout(b.runs, f, BODY_SIZE, colWidth, scratch()), BODY_SIZE);
+      case 'list':
+        return openingHeight(
+          layout(b.runs, f, BODY_SIZE, colWidth - (18 + b.level * 16), scratch()), BODY_SIZE);
+      case 'quote':
+        return openingHeight(layout(b.runs.map((r) => ({ ...r, italic: true })), f, BODY_SIZE,
+          colWidth - 24, scratch()), BODY_SIZE);
+      case 'image': {
+        const box = await imageBox(b);
+        const caption = b.alt
+          ? layout([{ text: b.alt, italic: true }], f, 9, colWidth, scratch()).length * 9 * leading
+          : 0;
+        // The gap under a picture belongs to what follows it; only a caption
+        // has to fit on the same page.
+        return (box ? box.h : 0) + (caption ? 6 + caption : 0);
+      }
+      case 'table': {
+        const widths = tableWidths(b);
+        const head = b.header.length ? rowHeight(layRow(b.header, true, widths, scratch())) : 0;
+        const first = b.rows[0] ? rowHeight(layRow(b.rows[0], false, widths, scratch())) : 0;
+        return head + first;
+      }
+      case 'code':
+        return 9.5 * 1.4 * Math.min(2, b.text.split('\n').length);
+      case 'rule':
+        return 22;
+      default:
+        return 0;
+    }
+  };
+
+  /**
+   * Start a new page now if `h` — this block's start and whatever it must
+   * stay with — will not fit in what is left of this one.
+   *
+   * Never on an empty page (that would only make another empty page), and
+   * never for something taller than a whole page: it cannot fit anywhere,
+   * so moving it only leaves a gap behind it.
+   */
+  const keepTogether = (h: number) => {
+    if (h > 0 && h <= pageBody() && !atPageTop() && y - h < bodyFloor()) newPage();
+  };
+
+  /**
+   * A short paragraph that ends in a colon introduces what follows it —
+   * "The top five:" over a list, "Here is how it works:" over a diagram —
+   * and printed alone at the foot of a page it introduces nothing.
+   */
+  const introduces = (b: Block, next: Block | undefined) =>
+    b.kind === 'para' && !!next
+    && ['list', 'image', 'table', 'code', 'quote'].includes(next.kind)
+    && /:\s*$/.test(plain(b.runs));
+
+  for (let j = 0; j < all.length; j++) {
+    const b = all[j]!;
+    switch (b.kind) {
+      case 'heading': {
+        const fs = H_SIZE[b.level - 1]!;
+        // Space above a heading separates it from what came before. At the
+        // top of a page nothing came before, and the gap would only push
+        // the page's first line down.
+        if (!atPageTop()) y -= H_BEFORE[b.level - 1]!;
+        const lines = headingLines(b, headingIndex, dropped);
+        const own = lines.reduce((n, l) => n + heightOfLine(l, fs), 0) + H_AFTER[b.level - 1]!;
         /**
-         * The clause number, when the document asked to be numbered.
-         * Counted here rather than written into the text, so inserting a
-         * section renumbers everything after it instead of nothing.
+         * KEEP WITH NEXT — see `leadOf`. When what follows is taller than a
+         * page (a full-page picture), keeping it is impossible, and the old
+         * two-lines rule is still better than nothing.
          */
-        const label = numbers.get(headingIndex)?.number ?? '';
-        const runs = b.runs.map((r) => ({ ...r, bold: true }));
-        const lines = layout(
-          label ? [{ text: `${label} `, bold: true }, ...runs] : runs,
-          f, fs, colWidth, dropped,
-        );
-        /**
-         * WIDOW CONTROL — a heading alone at the foot of a page is the single
-         * most obvious sign a document was generated rather than typeset. If it
-         * and two lines of what follows will not fit, start the page here.
-         */
-        const block = lines.length * fs * leading + BODY_SIZE * leading * 2;
-        if (y - block < bodyFloor()) newPage();
-        // Recorded AFTER the widow check, so the page is the one the
+        const next = await leadOf(j + 1);
+        keepTogether(own + next <= pageBody() ? own + next : own + BODY_SIZE * leading * 2);
+        // Recorded AFTER the keep check, so the page is the one the
         // heading actually prints on rather than the one it was about to
         // overflow — which is the off-by-one a contents page shows up.
         headingPages.set(headingIndex, pdf.getPageCount());
+        headingDest.set(headingIndex, { page, top: y });
+        const slug = headingSlug(plain(b.runs));
+        if (slug && !anchors.has(slug)) anchors.set(slug, headingIndex);
         headingIndex += 1;
         // A heading is ranged or centred, never justified — see `DocAlign`.
         drawLines(lines, fs, 0, ink, undefined, ranged(b.align));
@@ -770,15 +1132,28 @@ async function renderPass(
               }
             }
           }
+          /**
+           * The whole entry is a link to its heading — what every reader of
+           * a PDF with a contents page reaches for, and what Word's own
+           * contents field does. The target is resolved once the heading has
+           * been set, which on this page it has not.
+           */
+          markLink({ heading: entry.index }, MARGIN + indent, baseline,
+            right - MARGIN - indent, right - MARGIN - indent, fs);
           y -= lineH;
           if (n === entries.length - 1) y -= 10;
         });
         break;
       }
-      case 'para':
-        drawLines(layout(b.runs, f, BODY_SIZE, colWidth, dropped), BODY_SIZE, 0, ink, undefined, b.align ?? 'left');
+      case 'para': {
+        const lines = layout(b.runs, f, BODY_SIZE, colWidth, dropped);
+        if (introduces(b, all[j + 1]) && lines.length <= 3) {
+          keepTogether(openingHeight(lines, BODY_SIZE) + 7 + await leadOf(j + 1));
+        }
+        drawLines(lines, BODY_SIZE, 0, ink, undefined, b.align ?? 'left', true);
         y -= 7;
         break;
+      }
       case 'list': {
         const indent = 18 + b.level * 16;
         const marker = b.index > 0 && b.ordered ? `${b.index}.` : b.level > 0 ? '–' : '•';
@@ -788,6 +1163,7 @@ async function renderPass(
           b.index === 0 && !b.ordered && b.level > 0
             ? undefined
             : { text: marker, font: f.base('regular') },
+          'left', true,
         );
         y -= 3;
         break;
@@ -797,7 +1173,7 @@ async function renderPass(
         const top = y;
         drawLines(
           layout(b.runs.map((r) => ({ ...r, italic: true })), f, BODY_SIZE, colWidth - indent, dropped),
-          BODY_SIZE, indent, muted,
+          BODY_SIZE, indent, muted, undefined, 'left', true,
         );
         // Only rule the part that stayed on THIS page — a bar drawn from a
         // remembered `top` across a page break runs off the bottom.
@@ -813,15 +1189,24 @@ async function renderPass(
       case 'code': {
         const fs = 9.5;
         const lineH = fs * 1.4;
+        const codeInk = rgb(0.16, 0.18, 0.22);
         for (const raw of b.text.split('\n')) {
           need(lineH);
           page.drawRectangle({
             x: MARGIN, y: y - lineH + 2, width: colWidth, height: lineH,
             color: rgb(0.965, 0.965, 0.972),
           });
-          page.drawText(winAnsi(raw, dropped), {
-            x: MARGIN + 8, y: y - fs, size: fs, font: f.base('mono'), color: rgb(0.16, 0.18, 0.22),
-          });
+          /**
+           * Through the same per-character font choice as the prose. A code
+           * line used to go straight to one face via `winAnsi`, which let a
+           * character that face lacks through as an empty box and counted
+           * nothing.
+           */
+          let x = MARGIN + 8;
+          for (const part of shapeRun(raw, 'mono', f, dropped)) {
+            page.drawText(part.text, { x, y: y - fs, size: fs, font: part.font, color: codeInk });
+            x += part.font.widthOfTextAtSize(part.text, fs);
+          }
           y -= lineH;
         }
         y -= 10;
@@ -851,65 +1236,49 @@ async function renderPass(
         y -= 14;
         break;
       case 'image': {
-        const img = images.get(b.url);
-        if (img) {
-          const embedded = img.png ? await pdf.embedPng(img.bytes) : await pdf.embedJpg(img.bytes);
-          /**
-           * AN EXPLICIT WIDTH WINS, capped to the column.
-           *
-           * Without one this fell back to the column width for everything,
-           * which reads a 1024px logo as 1024 POINTS and draws it 450pt wide —
-           * a letterhead mark the size of the page. See `imageHints`.
-           */
-          const target = b.width
-            ? Math.min(b.width, colWidth)
-            : Math.min(embedded.width, colWidth);
-          const scale = target / Math.max(1, embedded.width);
-          const w = embedded.width * scale;
-          const h = embedded.height * scale;
-          // A picture taller than the text column gets its own page rather than
-          // being cut in half.
-          if (y - h < bodyFloor()) newPage();
-          const fit = Math.min(1, (size.h - MARGIN - floor) / h);
-          const drawW = w * fit;
+        const box = await imageBox(b);
+        const caption = b.alt ? layout([{ text: b.alt, italic: true }], f, 9, colWidth, dropped) : [];
+        const captionH = caption.length * 9 * leading;
+        /**
+         * A picture and its caption stay together — a caption at the top of
+         * a page describes nothing the reader can see. And a picture right
+         * above a heading is that section's opener (a chapter's photograph,
+         * a diagram introducing it), so it keeps with the heading too rather
+         * than being left at the foot of the chapter before.
+         */
+        const own = (box ? box.h : 0) + (captionH ? 6 + captionH : 0);
+        const opener = all[j + 1]?.kind === 'heading' ? await leadOf(j + 1) : 0;
+        keepTogether(own + opener <= pageBody() ? own + opener : own);
+        if (box) {
+          // A picture taller than what is left gets the next page rather
+          // than being cut in half.
+          if (y - box.h < bodyFloor()) newPage();
           const x = b.align === 'left'
             ? MARGIN
             : b.align === 'right'
-              ? MARGIN + colWidth - drawW
-              : MARGIN + (colWidth - drawW) / 2;
-          page.drawImage(embedded, { x, y: y - h * fit, width: drawW, height: h * fit });
-          y -= h * fit + 6;
+              ? MARGIN + colWidth - box.w
+              : MARGIN + (colWidth - box.w) / 2;
+          page.drawImage(box.embedded, { x, y: y - box.h, width: box.w, height: box.h });
+          y -= box.h + 6;
         }
-        if (b.alt) drawLines(layout([{ text: b.alt, italic: true }], f, 9, colWidth, dropped), 9, 0, muted);
+        if (caption.length) drawLines(caption, 9, 0, muted);
         y -= 10;
         break;
       }
       case 'table': {
-        const cols = Math.max(b.header.length, ...b.rows.map((r) => r.length), 1);
-        /**
-         * ── COLUMN WIDTHS ────────────────────────────────────────────────────
-         *
-         * Relative weights, normalised to the column width. A missing or short
-         * `widths` is padded with 1s rather than rejected, so `cols: 3` on a
-         * three-column table means "first one wide" and does not need the
-         * author to spell out the two that are ordinary.
-         */
-        const weights = Array.from({ length: cols }, (_, i) => {
-          const w = Number(b.widths?.[i]);
-          return Number.isFinite(w) && w > 0 ? w : 1;
-        });
-        const total = weights.reduce((n, w) => n + w, 0);
-        const widths = weights.map((w) => (colWidth * w) / total);
+        const widths = tableWidths(b);
         const xs = widths.map((_, i) => MARGIN + widths.slice(0, i).reduce((n, w) => n + w, 0));
         const align = (i: number): DocAlign => b.align?.[i] ?? 'left';
-        const fs = 9.5;
-        const PAD = 6;
+        const fs = TABLE_FS;
+        const PAD = TABLE_PAD;
+
+        // The header row never sits alone at the foot of a page: it goes
+        // over with the first row it labels.
+        keepTogether(await leadOf(j));
 
         const drawRow = (cells: Inline[][], header: boolean) => {
-          const laid = Array.from({ length: cols }, (_, i) =>
-            layout((cells[i] || []).map((r) => ({ ...r, bold: header || r.bold })), f, fs,
-              Math.max(12, widths[i]! - PAD * 2), dropped));
-          const rowH = Math.max(...laid.map((l) => l.length)) * fs * 1.4 + 8;
+          const laid = layRow(cells, header, widths, dropped);
+          const rowH = rowHeight(laid);
           /**
            * ── THE HEADER FOLLOWS THE TABLE ONTO THE NEXT PAGE ───────────────
            *
@@ -946,8 +1315,19 @@ async function renderPass(
               const a = align(i);
               const offset = a === 'center' ? slack / 2 : a === 'right' ? slack : 0;
               let x = xs[i]! + PAD + offset;
-              for (const piece of line) {
-                const cellInk = inkOf(piece.run.color, ink);
+              line.forEach((piece, pieceIndex) => {
+                /**
+                 * A link in a cell is a link — blue, underlined and
+                 * clickable — exactly as it is in a paragraph. Cells drew
+                 * their own text and had simply never been told.
+                 */
+                const target = linkTarget(piece.run.link);
+                const cellInk = target
+                  ? (piece.run.color ? inkOf(piece.run.color, linkBlue) : linkBlue)
+                  : inkOf(piece.run.color, ink);
+                const baseline = ly - fs + (piece.run.footnote ? piece.size * SUP_RISE : 0);
+                const continues = !!target && line[pieceIndex + 1]?.run.link === piece.run.link;
+                const visible = continues ? piece.width : visibleWidth(piece, piece.width);
                 if (piece.run.highlight) {
                   page.drawRectangle({
                     x: x - 0.5, y: ly - fs - piece.size * 0.22,
@@ -958,18 +1338,19 @@ async function renderPass(
                 page.drawText(piece.text, {
                   x,
                   // Raised, like every other footnote mark in the document.
-                  y: ly - fs + (piece.run.footnote ? piece.size * SUP_RISE : 0),
+                  y: baseline,
                   size: piece.size, font: piece.font, color: cellInk,
                 });
-                if (piece.run.underline) {
+                if (piece.run.underline || target) {
                   page.drawLine({
                     start: { x, y: ly - fs - piece.size * 0.13 },
-                    end: { x: x + piece.width, y: ly - fs - piece.size * 0.13 },
+                    end: { x: x + (piece.run.underline ? piece.width : visible), y: ly - fs - piece.size * 0.13 },
                     thickness: 0.5, color: cellInk,
                   });
                 }
+                if (target) markLink(target, x, ly - fs, piece.width, visible, piece.size);
                 x += piece.width;
-              }
+              });
               ly -= fs * 1.4;
             }
           });
@@ -1034,6 +1415,107 @@ async function renderPass(
       p.drawText(label, { x: (size.w - w) / 2, y: MARGIN - 18, size: 9, font: pageFont, color: muted });
     }
   });
+
+  /**
+   * ── THE LINKS, MADE REAL ────────────────────────────────────────────────
+   *
+   * One `/Link` annotation per rectangle collected above. No border (the
+   * text is already blue and underlined) and no appearance stream, so there
+   * is nothing for a reader to composite — the exported file stays free of
+   * transparency, which is what keeps it rendering on iOS.
+   *
+   * A web link carries a URI action. A jump to a heading carries a `/Dest`:
+   * the heading's page, with its top at the top of the window. A `#name`
+   * that matches no heading is left as styled text, not a link to nowhere.
+   */
+  const ctx = pdf.context;
+  const destOf = (index: number | undefined) => {
+    const at = index === undefined ? undefined : headingDest.get(index);
+    if (!at) return null;
+    return ctx.obj([at.page.ref, 'XYZ', null, Math.min(size.h, at.top + 6), null]);
+  };
+  for (const hit of linkHits) {
+    const t = hit.target as any;
+    let action: Record<string, unknown> | null = null;
+    if (t?.uri) {
+      action = { A: ctx.obj({ Type: 'Action', S: 'URI', URI: PDFHexString.of(asciiHex(t.uri)) }) };
+    } else {
+      const dest = destOf(t?.heading ?? (t?.anchor ? anchors.get(t.anchor) : undefined));
+      if (dest) action = { Dest: dest };
+    }
+    if (!action) continue;
+    const annot = ctx.register(ctx.obj({
+      Type: 'Annot',
+      Subtype: 'Link',
+      Rect: [hit.x1, hit.y1, hit.x2, hit.y2].map((n) => Math.round(n * 100) / 100),
+      Border: [0, 0, 0],
+      // Printable, so a printed-to-PDF copy keeps its links.
+      F: 4,
+      ...action,
+    }));
+    hit.page.node.addAnnot(annot);
+  }
+
+  /**
+   * ── BOOKMARKS ───────────────────────────────────────────────────────────
+   *
+   * The sidebar every PDF reader shows: the headings, nested, each a jump.
+   * It is how a reader moves around a long document on a phone, where a
+   * contents page is three pages of scrolling away. Same headings and same
+   * depth as the contents page, and the title is not an entry in itself.
+   */
+  type Mark = { title: string; dest: ReturnType<typeof destOf>; level: number; children: Mark[] };
+  const roots: Mark[] = [];
+  const stack: Mark[] = [];
+  let ordinal = 0;
+  for (const b of all) {
+    if (b.kind !== 'heading') continue;
+    const index = ordinal;
+    ordinal += 1;
+    if (index === 0 && b.level === 1) continue;
+    if (b.level > TOC_DEPTH) continue;
+    const dest = destOf(index);
+    if (!dest) continue;
+    const label = numbers.get(index)?.number;
+    const mark: Mark = { title: `${label ? `${label} ` : ''}${plain(b.runs)}`, dest, level: b.level, children: [] };
+    while (stack.length && stack[stack.length - 1]!.level >= b.level) stack.pop();
+    (stack.length ? stack[stack.length - 1]!.children : roots).push(mark);
+    stack.push(mark);
+  }
+  if (roots.length) {
+    const outlineRef = ctx.nextRef();
+    /** Writes one level of siblings and returns how many items are open below it. */
+    const writeLevel = (marks: Mark[], parent: ReturnType<typeof ctx.nextRef>): {
+      first: ReturnType<typeof ctx.nextRef>; last: ReturnType<typeof ctx.nextRef>; count: number;
+    } => {
+      const refs = marks.map(() => ctx.nextRef());
+      let count = 0;
+      marks.forEach((mark, i) => {
+        const dict: Record<string, unknown> = {
+          Title: PDFHexString.fromText(mark.title),
+          Parent: parent,
+          Dest: mark.dest,
+        };
+        if (i > 0) dict.Prev = refs[i - 1];
+        if (i < marks.length - 1) dict.Next = refs[i + 1];
+        if (mark.children.length) {
+          const sub = writeLevel(mark.children, refs[i]!);
+          dict.First = sub.first;
+          dict.Last = sub.last;
+          // Open: a short outline reads better unfolded than as a column of
+          // arrows the reader has to click one by one.
+          dict.Count = sub.count;
+          count += sub.count;
+        }
+        ctx.assign(refs[i]!, ctx.obj(dict as never));
+        count += 1;
+      });
+      return { first: refs[0]!, last: refs[refs.length - 1]!, count };
+    };
+    const top = writeLevel(roots, outlineRef);
+    ctx.assign(outlineRef, ctx.obj({ Type: 'Outlines', First: top.first, Last: top.last, Count: top.count }));
+    pdf.catalog.set(PDFName.of('Outlines'), outlineRef);
+  }
 
   pdf.setTitle(spec.title || 'Document');
   pdf.setProducer('Voidspace');

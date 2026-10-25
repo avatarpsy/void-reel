@@ -21,20 +21,24 @@
  * The same shape as the hard-break carrier next door, for the same reason.
  *
  * ══════════════════════════════════════════════════════════════════════════
- * SIZE IS NOT HERE, AND THAT IS NOT AN OVERSIGHT
+ * SIZE IS HERE NOW, AS AN ATTRIBUTE OF OUR OWN (25 Oct 2026)
  * ══════════════════════════════════════════════════════════════════════════
- * There is no native inline font size. A `size=24` reaches the PDF and the Word
- * file, and is lost if that line is hand-edited on the canvas — which is what
- * the tool guidance tells the model, so it can keep load-bearing things off it.
+ * There is no native inline font size, and `size=` used to be dropped right
+ * here — so a 40pt figure came off the board at body size in every export.
+ * It now becomes `vsSize`, which `inline-size.ts` teaches the editor to keep
+ * and draw. Going out it is written back into the span with the colour.
  */
 
 import { eachDelta } from './align-marks';
 import { HIGHLIGHT_DEFAULT, NAMED_COLOURS, normaliseColour } from './colour';
+import { INLINE_SIZE_ATTR, inlineSize } from './inline-size';
 
 interface Attrs {
   underline?: true;
   background?: string;
   color?: string;
+  /** Points. Our own attribute — see `inline-size.ts`. */
+  vsSize?: number;
 }
 
 /**
@@ -57,7 +61,10 @@ function spanAttrs(body: string): Attrs {
     else if (name === 'highlight' || name === 'background' || name === 'bg') {
       out.background = normaliseColour(String(value));
     } else if (name === 'underline' && value !== 'false') out.underline = true;
-    // `size` is deliberately not here — see the note at the top of the file.
+    else if (name === 'size') {
+      const size = inlineSize(value);
+      if (size !== undefined) out.vsSize = size;
+    }
   }
   if (!out.color) delete out.color;
   if (!out.background) delete out.background;
@@ -137,7 +144,8 @@ export function attributesToMarkers(root: unknown): void {
       const text = typeof part?.insert === 'string' ? part.insert : '';
       const background = typeof attributes.background === 'string' ? attributes.background : '';
       const colour = typeof attributes.color === 'string' ? attributes.color : '';
-      if (!text.trim() || (!attributes.underline && !background && !colour)) {
+      const size = inlineSize(attributes[INLINE_SIZE_ATTR]);
+      if (!text.trim() || (!attributes.underline && !background && !colour && size === undefined)) {
         out.push(part);
         continue;
       }
@@ -150,13 +158,14 @@ export function attributesToMarkers(root: unknown): void {
        */
       let wrapped = text;
       if (attributes.underline) wrapped = `++${wrapped}++`;
-      if (background && !colour) {
+      if (background && !colour && size === undefined) {
         const named = tokenName(background);
         wrapped = named ? `[${wrapped}]{highlight=${named}}` : `==${wrapped}==`;
-      } else if (colour) {
-        const named = tokenName(colour);
-        const parts = [`color=${named ?? colour}`];
+      } else if (colour || background || size !== undefined) {
+        const parts: string[] = [];
+        if (colour) parts.push(`color=${tokenName(colour) ?? colour}`);
         if (background) parts.push(`highlight=${tokenName(background) ?? background}`);
+        if (size !== undefined) parts.push(`size=${size}`);
         wrapped = `[${wrapped}]{${parts.join(' ')}}`;
       }
 
@@ -166,6 +175,7 @@ export function attributesToMarkers(root: unknown): void {
       delete rest.underline;
       delete rest.background;
       delete rest.color;
+      delete rest[INLINE_SIZE_ATTR];
       out.push(Object.keys(rest).length
         ? { insert: wrapped, attributes: rest }
         : { insert: wrapped });

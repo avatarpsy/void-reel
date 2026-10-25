@@ -433,6 +433,14 @@ affine-edgeless-note[data-vs-doc-tag] affine-table {
   font-family: var(--affine-font-family);
 }
 
+/* ── A DOCUMENT SET IN SANS ─────────────────────────────────────────────────
+   `document/tags.ts` stamps `data-vs-doc-face` from the setup the document was
+   made with, so the page on the canvas is in the face its PDF will be. Noto
+   Sans first: it is the face the exporter embeds. */
+affine-edgeless-note[data-vs-doc-tag][data-vs-doc-face='sans'] {
+  --affine-font-family: 'Noto Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
 /* Except code, which is code wherever it appears. */
 affine-edgeless-note[data-vs-doc-tag] code,
 affine-edgeless-note[data-vs-doc-tag] affine-code {

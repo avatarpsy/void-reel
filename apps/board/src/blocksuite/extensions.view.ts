@@ -40,6 +40,7 @@ import { ShotViewExtension } from '../shot/view';
 // the panel's `std.dnd.dropTarget` never sees the gesture. See canvas-drop.ts.
 import { CanvasMediaToShotExtension } from '../shot/canvas-drop';
 import { ShotReflowExtension } from '../shot/reflow';
+import { InlineSizeExtension } from '../document/inline-size-view';
 import { ImageViewExtension } from '@blocksuite/affine/blocks/image/view';
 import { EmbedViewExtension } from '@blocksuite/affine/blocks/embed/view';
 import { ShapeViewExtension } from '@blocksuite/affine/gfx/shape/view';
@@ -250,5 +251,9 @@ export function boardViewExtensions(): ExtensionType[] {
     // Snaps the filmstrip back onto its pitch after a shot is dragged to a new
     // place in it. Order was always correct; the tidying was missing.
     ShotReflowExtension,
+    // A document's inline type size (`[92 million]{size=40}`), kept and drawn
+    // by the rich-text editor. BlockSuite has no such attribute of its own;
+    // see document/inline-size-view.ts.
+    InlineSizeExtension,
   ];
 }

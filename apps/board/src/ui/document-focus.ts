@@ -562,7 +562,10 @@ export function installDocumentFocus(
     try {
       const markdown = await noteToMarkdown(board, noteId!);
       if (!markdown.trim()) throw new Error('This document is empty — write something first.');
-      const made = await saveDocument(markdown, title(), format);
+      // The document's own typeface, page size and margins — the ones it was
+      // made with — not the defaults. See document/setup.ts.
+      const { readDocSetup } = await import('../document/setup');
+      const made = await saveDocument(markdown, title(), format, readDocSetup(board, noteId!));
       const out = opts.upload ? await uploadDocument(made) : made;
       toast(
         made.droppedGlyphs

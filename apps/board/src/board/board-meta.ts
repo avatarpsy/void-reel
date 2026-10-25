@@ -51,6 +51,14 @@ export interface BlockMeta {
   docKind?: 'pdf' | 'docx' | 'text';
 
   /**
+   * A DOCUMENT NOTE'S PAGE SETUP — typeface, page size, margins, header,
+   * footer, line spacing. Written when the document is made or opened, read
+   * by every export. Without it the second export of a sans document came
+   * out in serif. See `document/setup.ts`, the only reader and writer.
+   */
+  docSetup?: Record<string, unknown>;
+
+  /**
    * ── WHERE THIS CAME FROM ───────────────────────────────────────────────────
    *
    * THE FIX FOR THE THING THAT ACTUALLY BREAKS ITERATION. Someone generates an

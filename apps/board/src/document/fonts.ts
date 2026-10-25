@@ -22,10 +22,10 @@
  * fetches Devanagari as well, and a board that never exports a PDF downloads no
  * fonts at all — every import here is a URL resolved at render time.
  *
- * `@pdf-lib/fontkit` reads WOFF2 directly (verified against these exact files),
- * so the compressed web font is what gets embedded; pdf-lib then subsets it
- * again to the glyphs actually used, which is why a document backed by a full
- * Unicode family still weighs a couple of hundred kilobytes.
+ * `@pdf-lib/fontkit` reads WOFF directly (NOT WOFF2 — see pdf-fonts.test.ts),
+ * so the web font file is what gets embedded; pdf-lib then subsets it again to
+ * the glyphs actually used, which is why a document backed by a full Unicode
+ * family still weighs a couple of hundred kilobytes.
  *
  * ══════════════════════════════════════════════════════════════════════════
  * ONE FONT CANNOT SET EVERY SCRIPT, SO THE PIECES CHOOSE
@@ -35,21 +35,41 @@
  * character and `layout` in pdf.ts does the cutting. A character no loaded face
  * can set is still REPORTED rather than silently removed — the difference
  * between a known gap and a lie.
+ *
+ * ══════════════════════════════════════════════════════════════════════════
+ * A FACE IS ASKED WHAT IT HAS, NOT WHAT ITS RANGE SAYS (25 Oct 2026)
+ * ══════════════════════════════════════════════════════════════════════════
+ * `pick` used to trust the subset's declared range, and the hand-written Latin
+ * range included the whole currency block. The Latin FILE holds the euro and
+ * nothing else from it — the rupee is in Latin Extended. So a bold "₹99" was
+ * handed to the bold Latin face, fontkit answered with glyph 0 (.notdef), and
+ * the page showed an empty box. Worse, pdf-lib's subsetter has no width entry
+ * for glyph 0, so the reader drew the box a full em wide and the words after it
+ * slid into the next word's space ("₹99, or" printed as "▯99,or") — and
+ * `droppedGlyphs` said 0, because nothing had been dropped as far as `pick`
+ * knew. Now a face covers a character only if its own cmap has it, the ranges
+ * are copied from the package's `unicode.json`, and every style carries Latin
+ * Extended.
  */
 import type { PDFDocument, PDFFont } from 'pdf-lib';
 
-/** Sans — Noto Sans. */
+/** Sans — Noto Sans, every subset a document uses in each style it ships. */
 import sansLatin400 from '@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff?url';
 import sansLatin700 from '@fontsource/noto-sans/files/noto-sans-latin-700-normal.woff?url';
 import sansLatin400i from '@fontsource/noto-sans/files/noto-sans-latin-400-italic.woff?url';
 import sansLatin700i from '@fontsource/noto-sans/files/noto-sans-latin-700-italic.woff?url';
 import sansLatinExt400 from '@fontsource/noto-sans/files/noto-sans-latin-ext-400-normal.woff?url';
 import sansLatinExt700 from '@fontsource/noto-sans/files/noto-sans-latin-ext-700-normal.woff?url';
+import sansLatinExt400i from '@fontsource/noto-sans/files/noto-sans-latin-ext-400-italic.woff?url';
+import sansLatinExt700i from '@fontsource/noto-sans/files/noto-sans-latin-ext-700-italic.woff?url';
 import sansCyr400 from '@fontsource/noto-sans/files/noto-sans-cyrillic-400-normal.woff?url';
+import sansCyr700 from '@fontsource/noto-sans/files/noto-sans-cyrillic-700-normal.woff?url';
 import sansGreek400 from '@fontsource/noto-sans/files/noto-sans-greek-400-normal.woff?url';
+import sansGreek700 from '@fontsource/noto-sans/files/noto-sans-greek-700-normal.woff?url';
 import sansDeva400 from '@fontsource/noto-sans/files/noto-sans-devanagari-400-normal.woff?url';
 import sansDeva700 from '@fontsource/noto-sans/files/noto-sans-devanagari-700-normal.woff?url';
 import sansViet400 from '@fontsource/noto-sans/files/noto-sans-vietnamese-400-normal.woff?url';
+import sansViet700 from '@fontsource/noto-sans/files/noto-sans-vietnamese-700-normal.woff?url';
 
 /** Serif — Noto Serif, for the scripts it ships. */
 import serifLatin400 from '@fontsource/noto-serif/files/noto-serif-latin-400-normal.woff?url';
@@ -57,8 +77,15 @@ import serifLatin700 from '@fontsource/noto-serif/files/noto-serif-latin-700-nor
 import serifLatin400i from '@fontsource/noto-serif/files/noto-serif-latin-400-italic.woff?url';
 import serifLatin700i from '@fontsource/noto-serif/files/noto-serif-latin-700-italic.woff?url';
 import serifLatinExt400 from '@fontsource/noto-serif/files/noto-serif-latin-ext-400-normal.woff?url';
+import serifLatinExt700 from '@fontsource/noto-serif/files/noto-serif-latin-ext-700-normal.woff?url';
+import serifLatinExt400i from '@fontsource/noto-serif/files/noto-serif-latin-ext-400-italic.woff?url';
+import serifLatinExt700i from '@fontsource/noto-serif/files/noto-serif-latin-ext-700-italic.woff?url';
 import serifCyr400 from '@fontsource/noto-serif/files/noto-serif-cyrillic-400-normal.woff?url';
+import serifCyr700 from '@fontsource/noto-serif/files/noto-serif-cyrillic-700-normal.woff?url';
 import serifGreek400 from '@fontsource/noto-serif/files/noto-serif-greek-400-normal.woff?url';
+import serifGreek700 from '@fontsource/noto-serif/files/noto-serif-greek-700-normal.woff?url';
+import serifViet400 from '@fontsource/noto-serif/files/noto-serif-vietnamese-400-normal.woff?url';
+import serifViet700 from '@fontsource/noto-serif/files/noto-serif-vietnamese-700-normal.woff?url';
 
 /**
  * India's own scripts, each its own Noto family.
@@ -75,7 +102,9 @@ import indTamil700 from '@fontsource/noto-sans-tamil/files/noto-sans-tamil-tamil
 import indBengali400 from '@fontsource/noto-sans-bengali/files/noto-sans-bengali-bengali-400-normal.woff?url';
 import indBengali700 from '@fontsource/noto-sans-bengali/files/noto-sans-bengali-bengali-700-normal.woff?url';
 import indGujarati400 from '@fontsource/noto-sans-gujarati/files/noto-sans-gujarati-gujarati-400-normal.woff?url';
+import indGujarati700 from '@fontsource/noto-sans-gujarati/files/noto-sans-gujarati-gujarati-700-normal.woff?url';
 import indKannada400 from '@fontsource/noto-sans-kannada/files/noto-sans-kannada-kannada-400-normal.woff?url';
+import indKannada700 from '@fontsource/noto-sans-kannada/files/noto-sans-kannada-kannada-700-normal.woff?url';
 
 export type Style = 'regular' | 'bold' | 'italic' | 'boldItalic' | 'mono';
 
@@ -84,30 +113,42 @@ type Covers = (cp: number) => boolean;
 interface Face {
   url: string;
   style: Style;
+  /**
+   * The subset's DECLARED range. It decides whether the file is fetched, and
+   * which face is tried first — never, on its own, whether a character is set
+   * from it. That is the file's own cmap; see the note at the top.
+   */
   covers: Covers;
 }
 
-const inRange = (...ranges: Array<[number, number]>): Covers => (cp) =>
-  ranges.some(([a, b]) => cp >= a && cp <= b);
-
 /**
- * Google's own subset ranges, trimmed to what decides a fetch.
+ * A CSS `unicode-range` — `U+0000-00FF,U+0131,…` — as a test.
  *
- * `LATIN` deliberately includes the currency block (U+20A0-20BF) — that is
- * where the rupee sign lives, and its absence from WinAnsi is the single most
- * embarrassing thing this module fixes.
+ * Copied verbatim from each package's `unicode.json`, which is the range the
+ * subset FILE was cut to. Still only a hint: fontsource's Noto Serif "math"
+ * subset declares the arrows and does not contain them.
  */
-const LATIN = inRange([0x0000, 0x00ff], [0x0131, 0x0131], [0x2000, 0x206f], [0x20a0, 0x20bf], [0x2122, 0x2122]);
-const LATIN_EXT = inRange([0x0100, 0x024f], [0x1e00, 0x1eff], [0x2c60, 0x2c7f], [0xa720, 0xa7ff]);
-const CYRILLIC = inRange([0x0400, 0x04ff], [0x2de0, 0x2dff], [0xa640, 0xa69f]);
-const GREEK = inRange([0x0370, 0x03ff], [0x1f00, 0x1fff]);
-const DEVANAGARI = inRange([0x0900, 0x097f], [0xa8e0, 0xa8ff]);
-const BENGALI = inRange([0x0980, 0x09ff]);
-const GUJARATI = inRange([0x0a80, 0x0aff]);
-const TAMIL = inRange([0x0b80, 0x0bff]);
-const TELUGU = inRange([0x0c00, 0x0c7f]);
-const KANNADA = inRange([0x0c80, 0x0cff]);
-const VIETNAMESE = inRange([0x0102, 0x0103], [0x0110, 0x0111], [0x1ea0, 0x1ef9], [0x20ab, 0x20ab]);
+function unicodeRange(spec: string): Covers {
+  const spans: Array<[number, number]> = spec.split(',').map((part) => {
+    const [a, b] = part.trim().replace(/^U\+/i, '').split('-');
+    const from = parseInt(a!, 16);
+    return [from, b ? parseInt(b, 16) : from];
+  });
+  return (cp) => spans.some(([a, b]) => cp >= a && cp <= b);
+}
+
+const LATIN = unicodeRange('U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD');
+/** Where the rupee (U+20B9) actually lives — U+20AD-20C0. */
+const LATIN_EXT = unicodeRange('U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF');
+const CYRILLIC = unicodeRange('U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116');
+const GREEK = unicodeRange('U+0370-0377,U+037A-037F,U+0384-038A,U+038C,U+038E-03A1,U+03A3-03FF');
+const DEVANAGARI = unicodeRange('U+0900-097F,U+1CD0-1CF9,U+200C-200D,U+20A8,U+20B9,U+20F0,U+25CC,U+A830-A839,U+A8E0-A8FF');
+const BENGALI = unicodeRange('U+0951-0952,U+0964-0965,U+0980-09FE,U+1CD0,U+1CD2,U+1CD5-1CD6,U+1CD8,U+1CE1,U+1CEA,U+1CED,U+1CF2,U+1CF5-1CF7,U+200C-200D,U+20B9,U+25CC,U+A8F1');
+const GUJARATI = unicodeRange('U+0951-0952,U+0964-0965,U+0A80-0AFF,U+200C-200D,U+20B9,U+25CC,U+A830-A839');
+const TAMIL = unicodeRange('U+0964-0965,U+0B82-0BFA,U+200C-200D,U+20B9,U+25CC');
+const TELUGU = unicodeRange('U+0951-0952,U+0964-0965,U+0C00-0C7F,U+1CDA,U+1CF2,U+200C-200D,U+25CC');
+const KANNADA = unicodeRange('U+0951-0952,U+0964-0965,U+0C80-0CF3,U+1CD0,U+1CD2-1CD3,U+1CDA,U+1CF2,U+1CF4,U+200C-200D,U+20B9,U+25CC,U+A830-A835');
+const VIETNAMESE = unicodeRange('U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB');
 
 /**
  * What the PDF base-14 can encode — Latin-1 plus cp1252's additions.
@@ -126,19 +167,31 @@ const WINANSI: Covers = (cp) =>
 
 const face = (url: string, style: Style, covers: Covers): Face => ({ url, style, covers });
 
+/** One subset in the four text styles, for the subsets that ship all four. */
+const fourStyles = (covers: Covers, r: string, b: string, i: string, bi: string): Face[] => [
+  face(r, 'regular', covers), face(b, 'bold', covers),
+  face(i, 'italic', covers), face(bi, 'boldItalic', covers),
+];
+
 function facesFor(serif: boolean): Face[] {
+  /**
+   * Latin Extended in EVERY style, not only regular. It is where the rupee is,
+   * so with a regular face alone a bold "₹" had no bold face that held it.
+   */
   const latin = serif
     ? [
-      face(serifLatin400, 'regular', LATIN), face(serifLatin700, 'bold', LATIN),
-      face(serifLatin400i, 'italic', LATIN), face(serifLatin700i, 'boldItalic', LATIN),
-      face(serifLatinExt400, 'regular', LATIN_EXT),
-      face(serifCyr400, 'regular', CYRILLIC), face(serifGreek400, 'regular', GREEK),
+      ...fourStyles(LATIN, serifLatin400, serifLatin700, serifLatin400i, serifLatin700i),
+      ...fourStyles(LATIN_EXT, serifLatinExt400, serifLatinExt700, serifLatinExt400i, serifLatinExt700i),
+      face(serifCyr400, 'regular', CYRILLIC), face(serifCyr700, 'bold', CYRILLIC),
+      face(serifGreek400, 'regular', GREEK), face(serifGreek700, 'bold', GREEK),
+      face(serifViet400, 'regular', VIETNAMESE), face(serifViet700, 'bold', VIETNAMESE),
     ]
     : [
-      face(sansLatin400, 'regular', LATIN), face(sansLatin700, 'bold', LATIN),
-      face(sansLatin400i, 'italic', LATIN), face(sansLatin700i, 'boldItalic', LATIN),
-      face(sansLatinExt400, 'regular', LATIN_EXT), face(sansLatinExt700, 'bold', LATIN_EXT),
-      face(sansCyr400, 'regular', CYRILLIC), face(sansGreek400, 'regular', GREEK),
+      ...fourStyles(LATIN, sansLatin400, sansLatin700, sansLatin400i, sansLatin700i),
+      ...fourStyles(LATIN_EXT, sansLatinExt400, sansLatinExt700, sansLatinExt400i, sansLatinExt700i),
+      face(sansCyr400, 'regular', CYRILLIC), face(sansCyr700, 'bold', CYRILLIC),
+      face(sansGreek400, 'regular', GREEK), face(sansGreek700, 'bold', GREEK),
+      face(sansViet400, 'regular', VIETNAMESE), face(sansViet700, 'bold', VIETNAMESE),
     ];
   return [
     ...latin,
@@ -148,9 +201,8 @@ function facesFor(serif: boolean): Face[] {
     face(indTelugu400, 'regular', TELUGU), face(indTelugu700, 'bold', TELUGU),
     face(indTamil400, 'regular', TAMIL), face(indTamil700, 'bold', TAMIL),
     face(indBengali400, 'regular', BENGALI), face(indBengali700, 'bold', BENGALI),
-    face(indGujarati400, 'regular', GUJARATI),
-    face(indKannada400, 'regular', KANNADA),
-    face(sansViet400, 'regular', VIETNAMESE),
+    face(indGujarati400, 'regular', GUJARATI), face(indGujarati700, 'bold', GUJARATI),
+    face(indKannada400, 'regular', KANNADA), face(indKannada700, 'bold', KANNADA),
     // Mono is Latin-only by nature; `code` in another script is vanishingly rare
     // and falls through the ladder to a face that can set it.
     face(sansLatin400, 'mono', LATIN),
@@ -180,6 +232,23 @@ const LADDER: Record<Style, Style[]> = {
 };
 
 /**
+ * What a loaded font can really set: its declared range AND its own cmap.
+ *
+ * The cmap is the truth (`getCharacterSet` is fontkit's `characterSet` for an
+ * embedded face, the encoding's code points for a standard one). The range is
+ * kept in the test only so a face is not used for characters it was not cut
+ * for — Latin Extended repeats basic Latin, and the first face that answers
+ * must stay the Latin one or a document's spacing changes between runs.
+ */
+function coverageOf(f: Face, font: PDFFont): Covers {
+  let set: Set<number> | null = null;
+  try { set = new Set(font.getCharacterSet()); } catch { set = null; }
+  if (!set || !set.size) return f.covers;
+  const has = set;
+  return (cp) => f.covers(cp) && has.has(cp);
+}
+
+/**
  * Fetch and embed exactly the faces this document needs.
  *
  * A face that will not load is not fatal: the document is set in what did load
@@ -200,7 +269,7 @@ export async function loadDocumentFonts(
   for (const f of faces) if (f.covers === LATIN) needed.add(f);
   for (const ch of text) {
     const cp = ch.codePointAt(0);
-    if (cp === undefined) continue;
+    if (cp === undefined || cp < 0x80) continue;
     for (const f of faces) if (f.covers(cp)) needed.add(f);
   }
 
@@ -209,7 +278,7 @@ export async function loadDocumentFonts(
       const res = await fetch(f.url);
       if (!res.ok) return null;
       const font = await pdf.embedFont(await res.arrayBuffer(), { subset: true });
-      return { face: f, font };
+      return { face: f, font, covers: coverageOf(f, font) };
     } catch {
       // Falls through to the standard faces below.
       return null;
@@ -224,9 +293,10 @@ export async function loadDocumentFonts(
    * Latin-Extended one — a document whose typography changed between runs for
    * no reason anybody could see.
    */
-  const embedded = faces
+  type Loaded = { face: Face; font: PDFFont; covers: Covers };
+  const embedded: Loaded[] = faces
     .map((f) => loaded.find((e) => e && e.face === f))
-    .filter((e): e is { face: Face; font: PDFFont } => !!e);
+    .filter((e): e is Loaded => !!e);
 
   /**
    * THE FLOOR, always embedded and always last. Web fonts win where they
@@ -242,7 +312,7 @@ export async function loadDocumentFonts(
       ['italic', StandardFonts.HelveticaOblique], ['boldItalic', StandardFonts.HelveticaBoldOblique],
       ['mono', StandardFonts.Courier]];
   for (const [style, name] of std) {
-    embedded.push({ face: face('', style, WINANSI), font: await pdf.embedFont(name as never) });
+    embedded.push({ face: face('', style, WINANSI), font: await pdf.embedFont(name as never), covers: WINANSI });
   }
 
   const byStyle = (style: Style) => embedded.filter((e) => e.face.style === style);
@@ -251,7 +321,7 @@ export async function loadDocumentFonts(
   return {
     pick(style, cp) {
       for (const s of LADDER[style]) {
-        for (const e of byStyle(s)) if (e.face.covers(cp)) return e.font;
+        for (const e of byStyle(s)) if (e.covers(cp)) return e.font;
       }
       return null;
     },
