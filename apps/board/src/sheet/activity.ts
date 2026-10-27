@@ -41,7 +41,9 @@ const has = (cols: SheetColumn[], re: RegExp) => cols.some(c => re.test(c.name.t
 export function tabKind(tab: SheetTab, cols: SheetColumn[]): TabKind {
   if (tab.binding?.kind === 'episodes') return 'episodes';
   if (tab.binding?.kind === 'shots') return null;
-  if (has(cols, /^(caption|captions)$/i) && (has(cols, /^platforms?$/i) || has(cols, /^date$/i))) return 'calendar';
+  // A posting plan can hold a Direction per row instead of a caption: the post
+  // is written on its day (the content-calendar playbook's "On the day").
+  if (has(cols, /^(caption|captions|direction)$/i) && (has(cols, /^platforms?$/i) || has(cols, /^date$/i))) return 'calendar';
   if (has(cols, /^(logline|summary|synopsis)$/i) && has(cols, /^(episode|ep|#|episode #)$/i)) return 'episodes';
   return null;
 }
