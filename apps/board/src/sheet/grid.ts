@@ -123,6 +123,19 @@ function saveView(blockId: string, tabId: string, v: View) {
   try { localStorage.setItem(viewKey(blockId, tabId), JSON.stringify(v)); } catch { /* fine */ }
 }
 
+/** "X", "Feed", "LinkedIn": a posted row's link, named by where it lives. */
+function postLinkLabel(l: { platform: string; url: string }): string {
+  let p = (l.platform || '').toLowerCase();
+  if (!p) {
+    try { p = new URL(l.url).hostname.replace(/^www\./, '').split('.')[0]; } catch { p = ''; }
+  }
+  const names: Record<string, string> = {
+    voidspace: 'Feed', x: 'X', twitter: 'X', instagram: 'Instagram', linkedin: 'LinkedIn',
+    reddit: 'Reddit', facebook: 'Facebook', youtube: 'YouTube', youtu: 'YouTube', tiktok: 'TikTok', threads: 'Threads',
+  };
+  return names[p] ?? 'Open';
+}
+
 function initials(name: string): string {
   const parts = name.replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean);
   return ((parts[0]?.[0] ?? '') + (parts[1]?.[0] ?? '')).toUpperCase() || '?';
@@ -1548,7 +1561,9 @@ export class SheetGrid {
       } else if (st?.post) {
         const s = st.post.status;
         const color = /posted/i.test(s) ? 'green' : /fail|reject/i.test(s) ? 'red' : /approved|scheduled/i.test(s) ? 'amber' : /posting/i.test(s) ? 'blue' : 'purple';
-        inner = html`<span class="vsg-chip" data-c=${color}>${s}</span>${/waiting/i.test(s) ? top('/approvals', 'Review') : nothing}`;
+        // Posted: a link to each place it went live (the person checks it there).
+        const wentLive = (st.post.links ?? []).slice(0, 3).map(l => html`<a class="vsg-link vsg-actlink" href=${l.url} target="_blank" rel="noopener">${postLinkLabel(l)}</a>`);
+        inner = html`<span class="vsg-chip" data-c=${color}>${s}</span>${/waiting/i.test(s) ? top('/approvals', 'Review') : wentLive}`;
       } else if (note) {
         inner = html`<span class="vsg-chip" data-c="purple">${note.text}</span>${/waiting/i.test(note.text) ? top('/approvals', 'Review') : nothing}`;
       }

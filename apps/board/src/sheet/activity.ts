@@ -25,6 +25,8 @@ export interface EpisodeStatus {
 }
 export interface PostStatus {
   draftId: string; status: string; draftStatus: string; scheduledTime: string | null; platforms: string[]; updatedAt: string | null;
+  /** Where it went live, one per platform. */
+  links?: Array<{ platform: string; url: string }>;
 }
 export interface SheetActivity {
   series: Array<{ loopId: string; title: string; state: string; nextFireAt: string | null; lastSkippedReason: string | null }>;
