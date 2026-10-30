@@ -64,6 +64,8 @@ import { installSheetFocus, type SheetFocus } from './sheet/focus';
 import { setSheetPacer, SheetError } from './sheet/ops';
 import { installSheetDrop } from './sheet/drop';
 import { setSharedOwnerBoard } from './sheet/activity';
+import { installPostSync } from './sheet/post-sync';
+import { installGrowGuard } from './board/grow-guard';
 import { setShareContext } from './ui/copy-link';
 import { checkSharedBlocks } from './ui/board-capacity';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
@@ -310,6 +312,10 @@ async function boot(): Promise<void> {
    */
   if (!sharedId) shots.relayoutShots(board.std, shots.readShots(board.std).map(s => s.id));
 
+  // A note that grows (a document being written) pushes what sits under it
+  // down rather than ending up beneath it. See board/grow-guard.ts.
+  installGrowGuard(board.std);
+
   // Already-known board: merge whatever another device did, without making the
   // user wait for it.
   // Cloud state is merged before mounting. A late root merge leaves gfx bound
@@ -328,6 +334,9 @@ async function boot(): Promise<void> {
    * save after each. See `setSheetPacer` in sheet/ops.ts.
    */
   setSheetPacer({ shared: !!sharedId, flush: () => cloud.flush() });
+  // A calendar row's Status and Post link follow its post (scheduled, posted,
+  // cancelled). Owner only — see sheet/post-sync.ts.
+  installPostSync(board.std);
   let sheets: SheetFocus | null = null;
 
   installBoardRpc(board, {

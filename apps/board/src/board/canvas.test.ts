@@ -47,6 +47,36 @@ describe('drawing on the open canvas', () => {
     expect((children[3].props as { type: string }).type).toBe('numbered');
   });
 
+  // 30 Oct long test: a reel script's timing table arrived as raw "| Time |" rows
+  // and every "---" stayed on the page as three hyphens.
+  it('turns a markdown table into a table block and "---" into a divider', () => {
+    const board = makeTestBoard();
+    const r = drawOnCanvas(board.std, [{
+      kind: 'note',
+      w: 1000,
+      text: '# Reel script\n| Time | Spoken |\n| :--- | :--- |\n| 0-3s | **Hook** |\n| 3-8s | The turn |\n---\nDone.',
+    }]);
+
+    const children = board.store.getBlock(r.ids[0]!)!.model.children;
+    expect(children.map(c => c.flavour)).toEqual([
+      'affine:paragraph', 'affine:table', 'affine:divider', 'affine:paragraph',
+    ]);
+    const table = children[1].props as unknown as {
+      rows: Record<string, { rowId: string; order: string }>;
+      columns: Record<string, { columnId: string; order: string }>;
+      cells: Record<string, { text: { toString(): string } }>;
+    };
+    const rows = Object.values(table.rows).sort((a, b) => (a.order < b.order ? -1 : 1));
+    const cols = Object.values(table.columns).sort((a, b) => (a.order < b.order ? -1 : 1));
+    expect(rows).toHaveLength(3);
+    expect(cols).toHaveLength(2);
+    const cell = (r: number, c: number) => table.cells[`${rows[r].rowId}:${cols[c].columnId}`].text.toString();
+    expect(cell(0, 0)).toBe('Time');
+    expect(cell(1, 1)).toBe('Hook');
+    expect(cell(2, 1)).toBe('The turn');
+    expect(readCanvas(board.std).find(i => i.id === r.ids[0])?.text).not.toContain('| :---');
+  });
+
   it('creates shapes and text with the size it was given', () => {
     const board = makeTestBoard();
     const r = drawOnCanvas(board.std, [

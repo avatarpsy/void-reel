@@ -42,10 +42,13 @@ import type { BlockStdScope } from '@blocksuite/std';
 import { GfxControllerIdentifier, type GfxModel } from '@blocksuite/std/gfx';
 import { EdgelessCRUDIdentifier } from '@blocksuite/affine/blocks/surface';
 import { DefaultTheme } from '@blocksuite/affine/model';
-import { Text } from '@blocksuite/store';
+import { Text, nanoid } from '@blocksuite/store';
+import { generateNKeysBetween } from 'fractional-indexing';
 import * as Y from 'yjs';
 
 import { readBlockMeta } from './board-meta';
+import { parseNoteMarkdown } from './note-markdown';
+import { settleNoteGrowth } from './grow-guard';
 import { decodeMediaRef, isMediaRef } from './media-ref';
 import { localReferenceKey } from './local-reference';
 import type { BoardWorkspace } from '../blocksuite/workspace';
@@ -60,8 +63,8 @@ import type { BoardWorkspace } from '../blocksuite/workspace';
  */
 import { readSheet } from '../sheet/sheet-data';
 import {
-  type Box, OWNED_FLAVOURS, PUSH_GAP, bboxOf, boundsOf, collisionCount, isLayoutInert,
-  moveDown, overlaps, oversizeIds, ownedBand, thinkingOrigin,
+  type Box, OWNED_FLAVOURS, PUSH_GAP, batchClearance, bboxOf, boundsOf, collisionCount, drawnBounds,
+  isLayoutInert, moveDown, overlaps, oversizeIds, ownedBand, thinkingOrigin,
 } from './space';
 import { SHOT_H, SHOT_W } from '../shot/model';
 
@@ -710,35 +713,46 @@ function richText(raw: string): Text {
 }
 
 /**
+ * Props for an `affine:table` (a flat-data block: rows, columns and cells keyed
+ * "rowId:columnId"), the same shape BlockSuite's own markdown import builds.
+ */
+function tableProps(rows: string[][]): Record<string, unknown> {
+  const width = Math.max(1, ...rows.map(r => r.length));
+  const rowIds = rows.map(() => nanoid());
+  const colIds = Array.from({ length: width }, () => nanoid());
+  const rowOrder = generateNKeysBetween(null, null, rowIds.length);
+  const colOrder = generateNKeysBetween(null, null, colIds.length);
+  const cells: Record<string, { text: Text }> = {};
+  rows.forEach((row, r) => colIds.forEach((col, c) => {
+    cells[`${rowIds[r]}:${col}`] = { text: richText(row[c] ?? '') };
+  }));
+  return {
+    rows: Object.fromEntries(rowIds.map((rowId, i) => [rowId, { rowId, order: rowOrder[i] }])),
+    columns: Object.fromEntries(colIds.map((columnId, i) => [columnId, { columnId, order: colOrder[i] }])),
+    cells,
+  };
+}
+
+/**
  * Turn plain text into note children.
  *
- * A shallow markdown, and deliberately shallow: headings and bullets are what
- * people write on a sticky note, and anything richer belongs in a document. A
- * blank line is a paragraph break, which is the one convention nobody has to be
- * told about. Inline marks are handled by `richText` above.
+ * Headings, bullets, numbered lines, tables and "---" rules (`note-markdown.ts`
+ * says which forms). A blank line is a paragraph break, which is the one
+ * convention nobody has to be told about. Inline marks are handled by
+ * `richText` above.
  */
 function fillNote(std: BlockStdScope, noteId: string, text: string): void {
-  const lines = text.replace(/\r\n/g, '\n').split('\n');
   let wrote = false;
 
-  for (const raw of lines) {
-    const line = raw.trimEnd();
-    const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
-    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    const heading = /^(#{1,3})\s+(.*)$/.exec(line);
-
-    if (bullet) {
-      std.store.addBlock('affine:list', { type: 'bulleted', text: richText(bullet[1]) }, noteId);
-    } else if (numbered) {
-      std.store.addBlock('affine:list', { type: 'numbered', text: richText(numbered[1]) }, noteId);
-    } else if (heading) {
-      std.store.addBlock(
-        'affine:paragraph',
-        { type: `h${heading[1].length}`, text: richText(heading[2]) },
-        noteId,
-      );
+  for (const line of parseNoteMarkdown(text)) {
+    if (line.kind === 'list') {
+      std.store.addBlock('affine:list', { type: line.type, text: richText(line.text) }, noteId);
+    } else if (line.kind === 'divider') {
+      std.store.addBlock('affine:divider', {}, noteId);
+    } else if (line.kind === 'table') {
+      std.store.addBlock('affine:table', tableProps(line.rows), noteId);
     } else {
-      std.store.addBlock('affine:paragraph', { type: 'text', text: richText(line) }, noteId);
+      std.store.addBlock('affine:paragraph', { type: line.type, text: richText(line.text) }, noteId);
     }
     wrote = true;
   }
@@ -1167,6 +1181,11 @@ export function drawOnCanvas(
       // batch's internal collisions at wherever it ended up. The other way
       // round tidies a layout and then moves the whole thing anyway.
       try { clearOfOwned(std, madeIds); } catch { /* never break a draw over layout */ }
+      // Then clear of the user's own earlier work, and of the storyboard again if
+      // that push landed the batch in it (both only ever move it down).
+      try {
+        if (clearOfExisting(std, madeIds)) clearOfOwned(std, madeIds);
+      } catch { /* never break a draw over layout */ }
       try { relaxOverlaps(std, madeIds); } catch { /* never break a draw over layout */ }
       // LAST, because it measures what the two passes above just moved. A frame
       // fitted before them wraps where its members USED to be.
@@ -1246,7 +1265,7 @@ export function relaxOverlaps(std: BlockStdScope, createdIds: string[]): number 
   const all: Array<{ id: string; model: GfxModel; box: Box; mine: boolean }> = [];
   for (const model of gfx.gfxElements as GfxModel[]) {
     if (isLayoutInert(model)) continue;
-    const box = boundsOf(model);
+    const box = drawnBounds(model);
     if (!box || !box.w || !box.h) continue;
     const id = (model as unknown as { id: string }).id;
     all.push({ id, model, box, mine: created.has(id) });
@@ -1325,7 +1344,7 @@ export function clearOfOwned(std: BlockStdScope, createdIds: string[]): number {
 
   const mine: Array<{ model: GfxModel; box: Box }> = [];
   for (const model of gfx.gfxElements as GfxModel[]) {
-    const box = boundsOf(model);
+    const box = drawnBounds(model);
     if (!box) continue;
     if (!created.has((model as unknown as { id: string }).id)) continue;
     // A group's children are created too; moving both would double the shift.
@@ -1350,6 +1369,100 @@ export function clearOfOwned(std: BlockStdScope, createdIds: string[]): number {
 
   for (const m of mine) moveDown(gfx as never, m.model, dy);
   return mine.length;
+}
+
+/**
+ * ── NOR ON WHAT WAS ALREADY ON THE BOARD ─────────────────────────────────────
+ *
+ * QA, 29 Oct: a title and a "Logline" note drawn at explicit coordinates landed
+ * on a framed row of notes the user already had — the title on a note, the
+ * note across the frame's bottom edge. `relaxOverlaps` could not help: it moves
+ * only notes, never a text label, and a frame is inert to it, so a card may
+ * straddle one. `clearOfOwned` only knows the storyboard.
+ *
+ * So the whole batch (rule 3: one dy for every member) moves down until no
+ * member overlaps anything that existed before the call, at its DRAWN size,
+ * and no member crosses the edge of an existing frame it is not inside. A batch
+ * aimed at empty space, or into a frame's free area, does not move.
+ */
+export function clearOfExisting(std: BlockStdScope, createdIds: string[]): number {
+  const gfx = std.get(GfxControllerIdentifier);
+  const created = new Set(createdIds);
+  const all = gfx.gfxElements as GfxModel[];
+  const idOf = (model: unknown) => (model as { id: string }).id;
+  const groupOf = (model: unknown) =>
+    (model as { group?: { id?: string; flavour?: string } | null }).group ?? null;
+
+  /**
+   * Frames made by this call, and whether any of them took in something that
+   * was already on the board (`contains: [{ id }]`). Those existing items are
+   * part of the batch's layout — never obstacles — but are never moved, so a
+   * batch whose frame holds them stays where it was drawn.
+   */
+  const newFrames = new Set(all.filter(m => created.has(idOf(m))
+    && (m as unknown as { flavour?: string }).flavour === 'affine:frame').map(idOf));
+  const inNewFrame = (model: unknown): boolean => {
+    let depth = 0;
+    for (let g = groupOf(model); g && depth++ < 16; g = groupOf(g)) if (g.id && newFrames.has(g.id)) return true;
+    return false;
+  };
+  const adoptsExisting = all.some(m => !created.has(idOf(m)) && inNewFrame(m));
+
+  const content: Box[] = [];
+  const top: Array<{ model: GfxModel; box: Box }> = [];
+  const obstacles: Box[] = [];
+  const frames: Box[] = [];
+  for (const model of all) {
+    const m = model as unknown as { id: string; flavour?: string; type?: string };
+    const box = drawnBounds(model);
+    if (!box || !box.w || !box.h) continue;
+    if (created.has(m.id)) {
+      // Only CONTENT triggers the move: a label, shape or arrow drawn over
+      // something is an annotation of it, and a deliberate one.
+      if (!isLayoutInert(model) && isContentBlock(model)) content.push(box);
+      // Top-level members move; a frame or mind map moves what it holds.
+      if (m.type !== 'connector' && !groupOf(model)) top.push({ model, box });
+      continue;
+    }
+    if (inNewFrame(model)) continue;
+    if (m.flavour === 'affine:frame') { frames.push(box); continue; }
+    if (isLayoutInert(model)) continue;
+    obstacles.push(box);
+  }
+  if (!content.length) return 0;
+
+  const dy = batchClearance(content, obstacles, frames);
+  if (!dy || adoptsExisting) return 0;
+  // An annotation drawn over an existing item stays on it; the rest of the
+  // batch (its own title, its own shapes) moves with the content.
+  const movers = top.filter(t => isContentBlock(t.model)
+    || (t.model as unknown as { flavour?: string }).flavour === 'affine:frame'
+    || !obstacles.some(o => overlaps(t.box, o)));
+  for (const { model } of movers) {
+    try {
+      moveDown(gfx as never, model, dy);
+      // For a frame with members `moveDown` moved only the members; its own box too.
+      const kids = (model as unknown as { childElements?: unknown[] }).childElements;
+      if ((model as unknown as { flavour?: string }).flavour === 'affine:frame'
+          && Array.isArray(kids) && kids.length) {
+        const b = boundsOf(model);
+        if (b) gfx.updateElement(model as never, { xywh: `[${b.x},${b.y + dy},${b.w},${b.h}]` });
+      }
+    } catch { /* deleted mid-pass */ }
+  }
+  return movers.length;
+}
+
+/** Blocks that carry content (as opposed to annotations: labels, shapes, arrows, frames). */
+const CONTENT_FLAVOURS = new Set([
+  'affine:note', 'voidspace:sheet', 'affine:image', 'affine:attachment', 'affine:bookmark',
+  ...OWNED_FLAVOURS,
+]);
+function isContentBlock(model: unknown): boolean {
+  const m = model as { flavour?: string; type?: string };
+  if (m.flavour && (CONTENT_FLAVOURS.has(m.flavour) || m.flavour.startsWith('affine:embed'))) return true;
+  // A mind map is a structure the agent wrote, like a note.
+  return m.type === 'mindmap';
 }
 
 /**
@@ -1510,8 +1623,11 @@ export function editCanvas(std: BlockStdScope, ops: EditOp[]): EditResult {
           // A note keeps its words in child blocks, so "set the text" means
           // replacing them — an in-place edit of a Y.Text would append.
           if (block?.flavour === 'affine:note') {
+            const before = drawnBounds(block.model);
             [...block.model.children].forEach(c => std.store.deleteBlock(c));
             fillNote(std, op.id, op.text);
+            // A longer text grows the note onto whatever sits under it.
+            settleNoteGrowth(std, op.id, before);
             changed++;
             continue;
           }

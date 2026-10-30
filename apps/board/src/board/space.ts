@@ -52,6 +52,7 @@ import { GfxControllerIdentifier, type GfxModel } from '@blocksuite/std/gfx';
 import type { BlockStdScope } from '@blocksuite/std';
 
 import { CARD_GAP, type Size } from './metrics';
+import { noteHeight } from './note-height';
 import { SCREENPLAY_GUTTER, SCREENPLAY_W } from '../shot/screenplay-doc';
 
 export interface Box { x: number; y: number; w: number; h: number }
@@ -96,6 +97,17 @@ export function boundsOf(model: unknown): Box | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The box as DRAWN. Same as `boundsOf` except for a note, whose stored height
+ * can be far short of its text (`note-height.ts`). Every "where is there room"
+ * and "what overlaps" question uses this; writes still use `boundsOf`.
+ */
+export function drawnBounds(model: unknown): Box | null {
+  const box = boundsOf(model);
+  if (!box || (model as { flavour?: string })?.flavour !== 'affine:note') return box;
+  return { ...box, h: noteHeight(model, box) };
 }
 
 /**
@@ -175,7 +187,7 @@ export function occupancy(
     const id = (model as unknown as { id?: string }).id;
     if (id && skip.has(id)) continue;
     if (isLayoutInert(model)) continue;
-    const box = boundsOf(model);
+    const box = drawnBounds(model);
     if (!box || !box.w || !box.h) continue;
 
     const flavour = (model as unknown as { flavour?: string }).flavour;
@@ -271,7 +283,7 @@ export function thinkingOrigin(
   let bottom = 0;
 
   for (const model of gfx.gfxElements as GfxModel[]) {
-    const box = boundsOf(model);
+    const box = drawnBounds(model);
     if (!box) continue;
     // In the region only: anything reaching x >= 0 belongs to the board's side.
     if (box.x + box.w > THINKING_EDGE) continue;
@@ -386,6 +398,130 @@ export function clearanceBelow(box: Box, obstacles: readonly Box[]): number {
 }
 
 /**
+ * Things that move WHOLE: each frame with what it holds, and every other loose
+ * top-level item. The storyboard's own blocks are never units. Boxes are drawn
+ * boxes; a frame's covers its contents.
+ */
+export interface LayoutUnit { id: string; box: Box; models: GfxModel[] }
+
+export function layoutUnits(std: BlockStdScope): LayoutUnit[] {
+  const gfx = std.get(GfxControllerIdentifier);
+  const frames = new Map<string, { model: GfxModel; box: Box; kids: GfxModel[] }>();
+  const loose: Array<{ id: string; model: GfxModel; box: Box }> = [];
+  for (const model of gfx.gfxElements as GfxModel[]) {
+    const m = model as unknown as { id: string; flavour?: string };
+    if (m.flavour && OWNED_FLAVOURS.has(m.flavour)) continue;
+    const box = drawnBounds(model);
+    if (!box || !box.w || !box.h) continue;
+    if (m.flavour === 'affine:frame') { frames.set(m.id, { model, box, kids: [] }); continue; }
+    if (isLayoutInert(model)) continue;
+    loose.push({ id: m.id, model, box });
+  }
+  const units: LayoutUnit[] = [];
+  for (const item of loose) {
+    const parent = (item.model as unknown as { group?: { id?: string; flavour?: string } | null }).group;
+    const frame = parent?.flavour === 'affine:frame' && parent.id ? frames.get(parent.id) : undefined;
+    if (frame) frame.kids.push(item.model);
+    else units.push({ id: item.id, box: item.box, models: [item.model] });
+  }
+  for (const [id, f] of frames) {
+    const kidBoxes = f.kids.map(k => drawnBounds(k)).filter((b): b is Box => !!b);
+    units.push({ id, box: bboxOf([f.box, ...kidBoxes])!, models: [f.model, ...f.kids] });
+  }
+  return units;
+}
+
+/**
+ * Move a unit's models by (dx, dy), sizes untouched. A mind map (a group whose
+ * own `xywh` setter is empty) moves its nodes; a frame's members are listed in
+ * the unit, so the frame moves only its own box.
+ */
+export function translateUnit(
+  gfx: { updateElement(model: never, props: Record<string, unknown>): void },
+  unit: LayoutUnit,
+  dx: number,
+  dy: number,
+): void {
+  // A frame unit lists its members itself, so its frame moves only its own box.
+  for (const model of unit.models) shiftModel(gfx, model, dx, dy, false);
+}
+
+/**
+ * Move one model by (dx, dy), sizes untouched, ALL THE WAY DOWN. A group or a
+ * mind map has an empty `xywh` setter, so its children move instead — and a
+ * child may itself be a group, so this recurses (one level left nested groups
+ * behind). A frame moves its own box, and its members when `frameKids`.
+ */
+export function shiftModel(
+  gfx: { updateElement(model: never, props: Record<string, unknown>): void },
+  model: GfxModel,
+  dx: number,
+  dy: number,
+  frameKids = true,
+  depth = 0,
+): void {
+  const kids = (model as unknown as { childElements?: GfxModel[] }).childElements;
+  const isFrame = (model as unknown as { flavour?: string }).flavour === 'affine:frame';
+  const hasKids = Array.isArray(kids) && kids.length > 0 && depth < 16;
+  if (!isFrame && hasKids) {
+    for (const kid of kids!) shiftModel(gfx, kid, dx, dy, true, depth + 1);
+    return;
+  }
+  const b = boundsOf(model);
+  if (b) gfx.updateElement(model as never, { xywh: `[${b.x + dx},${b.y + dy},${b.w},${b.h}]` });
+  if (isFrame && frameKids && hasKids) {
+    for (const kid of kids!) shiftModel(gfx, kid, dx, dy, true, depth + 1);
+  }
+}
+
+/** A frame's title is drawn above its box; a card placed there covers it. */
+const FRAME_TITLE_H = 48;
+
+/**
+ * Does `box` CROSS a frame's edge — partly inside, partly out? A card wholly
+ * inside a frame (or whose centre is inside, so the frame is its home) is fine;
+ * one straddling the border reads as on top of the section.
+ */
+export function crossesFrame(box: Box, frame: Box): boolean {
+  const withTitle = { ...frame, y: frame.y - FRAME_TITLE_H, h: frame.h + FRAME_TITLE_H };
+  if (!overlaps(box, withTitle)) return false;
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  const centreInside = cx > frame.x && cx < frame.x + frame.w && cy > frame.y && cy < frame.y + frame.h;
+  return !centreInside;
+}
+
+/**
+ * How far DOWN a whole batch has to move so that no member lands on an
+ * obstacle or across a frame's edge. Members are tested one by one (a gap
+ * between two columns may hold something), but they all move by the same dy —
+ * rule 3. Bounded like `clearanceBelow`.
+ */
+export function batchClearance(
+  members: readonly Box[],
+  obstacles: readonly Box[],
+  frames: readonly Box[] = [],
+): number {
+  let dy = 0;
+  let guard = 0;
+  while (guard++ < 200) {
+    let need = dy;
+    for (const m of members) {
+      const at = { ...m, y: m.y + dy };
+      for (const o of obstacles) {
+        if (overlaps(at, o)) need = Math.max(need, o.y + o.h + PUSH_GAP - m.y);
+      }
+      for (const f of frames) {
+        if (crossesFrame(at, f)) need = Math.max(need, f.y + f.h + PUSH_GAP - m.y);
+      }
+    }
+    if (need <= dy) break;
+    dy = need;
+  }
+  return Math.max(0, Math.round(dy));
+}
+
+/**
  * Anything the agent placed that is bigger than a shot card.
  *
  * Reported in the canvas digest so the agent can SEE its own mess and offer to
@@ -441,7 +577,7 @@ export function collisionCount(std: BlockStdScope): number {
 
   for (const model of gfx.gfxElements as GfxModel[]) {
     if (isLayoutInert(model)) continue;
-    const box = boundsOf(model);
+    const box = drawnBounds(model);
     if (!box || !box.w || !box.h) continue;
     const flavour = (model as unknown as { flavour?: string }).flavour;
     items.push({ box, owned: !!flavour && OWNED_FLAVOURS.has(flavour) });
@@ -474,10 +610,8 @@ export function moveDown(
 ): void {
   const kids = (model as unknown as { childElements?: GfxModel[] }).childElements;
   if (Array.isArray(kids) && kids.length) {
-    for (const kid of kids) {
-      const b = boundsOf(kid);
-      if (b) gfx.updateElement(kid as never, { xywh: `[${b.x},${b.y + dy},${b.w},${b.h}]` });
-    }
+    // Each child all the way down: a child may be a group itself.
+    for (const kid of kids) shiftModel(gfx, kid, 0, dy);
     return;
   }
   const b = boundsOf(model);

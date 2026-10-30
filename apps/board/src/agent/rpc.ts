@@ -82,7 +82,9 @@ import { resolveCanvasMedia } from '../shot/canvas-drop';
 import { providerReference } from '../board/local-reference';
 import { isCanvasMediaBlock, resolveReferenceUrls } from '../board/reference-urls';
 import { clearTakeProgress, setTakeProgress } from '../shot/take-progress';
-import { readParsed, readScript, writeScript } from '../shot/screenplay-doc';
+import { readParsed, readScript, screenplayBlock, writeScript } from '../shot/screenplay-doc';
+import { boundsOf, drawnBounds } from '../board/space';
+import { settleNoteGrowth } from '../board/grow-guard';
 import { coverage, nextScene, renderScene, renderScriptContext } from '../shot/resolution';
 import { sequenceOf } from '../shot/fountain';
 import { DRAFT_H, DRAFT_W, type DraftBlockModel } from '../shot/draft-block';
@@ -101,10 +103,11 @@ import {
   plannedSeconds, referenceTag, resolutionFor, setCreditConversion, setModelCatalogue, type ModelCaps,
 } from '../shot/models';
 import {
-  addGraphic, addMedia, addTake, chooseTake, createShots, deleteShot, moveMedia, readShot,
+  addGraphic, addMedia, addTake, boardPlan, chooseTake, createShots, deleteShot, moveMedia, readShot,
   readShots, relayoutShots, removeGraphic, removeMedia, removeTake, setMediaRole, setShotFields,
   shotAtPoint, tagMedia, trimMedia, updateGraphic, updateTake,
 } from '../shot/shots';
+import { makeRoomForStoryboard } from '../board/storyboard-room';
 import { ensureVisible, fitBoard } from '../ui/viewport';
 
 type Reply = (payload: Record<string, unknown>) => void;
@@ -992,6 +995,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       if (typeof args.text !== 'string') {
         return fail('empty', 'Send the whole screenplay as `text`, in Fountain.');
       }
+      const firstScript = !screenplayBlock(board.std);
       writeScript(board.std, board.surfaceId, args.text);
       /**
        * THE SCRIPT IS THE BOARD'S SHAPE, so writing one re-lays the board.
@@ -1006,8 +1010,24 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
        * an edit that does not change the structure costs one comparison a shot.
        */
       relayoutShots(board.std, readShots(board.std).map(s => s.id));
+      // The storyboard's first appearance: loose notes standing where its rows
+      // and labels draw are moved left, intact, into the thinking region.
+      let madeRoom = 0;
+      if (firstScript) {
+        try {
+          const script = screenplayBlock(board.std);
+          madeRoom = makeRoomForStoryboard(board.std, boardPlan(board.std), script ? boundsOf(script) : null);
+        } catch { /* layout is never fatal */ }
+      }
       rev++;
-      return digest(board);
+      return madeRoom
+        ? {
+            ...digest(board),
+            movedForStoryboard: madeRoom,
+            layoutNote: `${madeRoom} item(s) that stood where the script and its scene rows draw were moved, `
+              + 'unchanged, to the left of the script. Tell the user in one line.',
+          }
+        : digest(board);
     },
 
     /**
@@ -3686,10 +3706,14 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       }
 
       try {
+        const noteModel = board.store.getBlock(noteId)?.model;
+        const before = noteModel ? drawnBounds(noteModel) : null;
         const { outline: fresh } = await editSection(board, noteId, where as any, {
           sectionId: String((args as any)?.sectionId ?? '') || undefined,
           markdown: String((args as any)?.markdown ?? ''),
         });
+        // A document that grew must not end up under the card below it.
+        settleNoteGrowth(board.std, noteId, before);
         return {
           ok: true as const,
           rev,

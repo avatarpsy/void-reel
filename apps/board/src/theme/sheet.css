@@ -60,6 +60,10 @@
   --vs-search-icon: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round'><circle cx='11' cy='11' r='7'/><path d='M20 20l-3.2-3.2'/></svg>");
 }
 .vs-sheet-focus .vs-focus__name { font-size: 15px; }
+/* The bar's Download menu drops over the grid, whose sticky header (z 4-5) and
+   popover layer (z 20) share this stacking context. At the shared bar's z-index
+   of 1 the header row covered "CSV (this tab)" and took its clicks (QA 29 Oct). */
+.vs-sheet-focus .vs-focus__bar { z-index: 25; }
 
 /* ── The focus page ───────────────────────────────────────────────────────── */
 .vs-sheet-focus .vs-focus__scroll { display: none; }
@@ -268,15 +272,15 @@
 .vsg-planned { color: var(--vsg-accent); font-size: 14px; line-height: 1; }
 .vsg-row.is-removed .vsg-rownum { color: #e5484d; font-weight: 700; }
 
-/* ROW HEIGHT: the bottom border of every row number is a handle. Every row on
-   the tab takes the height (grid.ts beginRowResize). */
+/* ROW HEIGHT: the bottom border of every row number is a handle for THAT row
+   (or the selected rows); double-click fits the row (grid.ts beginRowResize). */
 .vsg-rowresize {
   position: absolute; left: 0; right: 0; bottom: -3px; height: 7px; z-index: 4;
   cursor: row-resize;
 }
 .vsg-rowresize:hover { background: linear-gradient(transparent 2px, var(--vsg-accent) 2px, var(--vsg-accent) 4px, transparent 4px); }
 
-/* Taller rows: text starts at the top and wraps to the lines the row has. */
+/* Taller rows (`.vsg-row.is-tall`): text starts at the top and wraps to the lines the row has. */
 .is-tall .vsg-cell:not(.vsg-gutter) { align-items: flex-start; padding-top: 8px; padding-bottom: 6px; }
 .is-tall .vsg-t-media { align-items: center; padding-top: 4px; padding-bottom: 4px; }
 .is-tall .vsg-text { white-space: normal; overflow-wrap: anywhere; line-height: 19px; }

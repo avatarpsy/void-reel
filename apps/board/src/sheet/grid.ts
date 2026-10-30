@@ -35,7 +35,9 @@ import {
   type CellWrite, type TabSnapshot, SheetError, addColumn, addRows, addRowsPaced, coerce, deleteColumn,
   deleteRows, duplicateRows, moveColumn, moveRows, parseDate, readTab, setCells, setCellsPaced, setRowLink,
   sheetYBlock, splitByPlatform, updateColumn, updateTab, STATUS_COLORS, addPictureColumns, PICTURE_COLUMNS,
+  readRowHeights, setRowHeights,
 } from './ops';
+import { DATE_HINT } from './dates';
 import { type PostIssue, columnFor, postIssues, splitPlatforms } from './post-rules';
 import { parseDelimited, toDelimited } from './csv';
 import { type TotalKind, TOTAL_LABEL, computeTotal, totalsFor } from './totals';
@@ -155,6 +157,9 @@ function mediaSrc(v: string): string {
   return /^https?:\/\//i.test(v) ? v : '';
 }
 
+const NAV_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'Home', 'End', 'PageUp', 'PageDown']);
+const EDIT_KEYS = new Set(['Enter', 'F2', 'Delete', 'Backspace']);
+
 export class SheetGrid {
   private std: BlockStdScope;
   private blockId: string;
@@ -172,10 +177,20 @@ export class SheetGrid {
   private pop: Popover | null = null;
   private search = { q: '', hits: [] as Array<[number, number]>, i: 0 };
   private widthsPreview = new Map<string, number>();
-  /** The row height while its border is being dragged. */
-  private rowHPreview: number | null = null;
-  /** The height the row virtualizer last measured with. */
-  private measuredRowH = ROW_H;
+  /** One row's height while its border is being dragged. */
+  private rowHPreview: { keys: Set<string>; h: number } | null = null;
+  /** Rows given their own height (row key -> px); the rest use the tab's. */
+  private heights: Record<string, number> = {};
+  /** What the row virtualizer last measured with (see `heightSig`). */
+  private measuredSig = '';
+  private sigDirty = true;
+  /**
+   * No cell is active until the person clicks one (or presses an arrow or Tab).
+   * Before, opening a sheet selected row 1's first cell and the first key typed
+   * into it (QA 29 Oct 2026: a stray "Z" went into the live posting plan).
+   */
+  private armed = false;
+  private warnedUnarmed = false;
   private drag: null | { kind: 'select' | 'fill' | 'col-move' | 'row-move' | 'resize'; [k: string]: unknown } = null;
   private dropAt: { kind: 'col' | 'row'; index: number } | null = null;
   private kind: TabKind = null;
@@ -228,7 +243,7 @@ export class SheetGrid {
     this.rowV = new Virtualizer<HTMLElement, HTMLElement>({
       count: 0,
       getScrollElement: () => this.scroller,
-      estimateSize: () => this.rowH(),
+      estimateSize: i => this.heightAt(i),
       overscan: 10,
       scrollMargin: HEADER_H,
       observeElementRect, observeElementOffset, scrollToFn: elementScroll,
@@ -288,6 +303,7 @@ export class SheetGrid {
     this.tabId = tabId;
     this.view = loadView(this.blockId, tabId);
     this.sel = { r: 0, c: 0, ar: 0, ac: 0 };
+    this.armed = false;
     this.pop = null;
     this.search = { q: '', hits: [], i: 0 };
     this.dirty = true;
@@ -300,6 +316,13 @@ export class SheetGrid {
   focusSink(): void {
     if (this.edit) return;
     try { this.sink.focus({ preventScroll: true }); } catch { /* detached */ }
+  }
+
+  /** Once per open: say why a key did nothing before any cell was chosen. */
+  private hintUnarmed(): void {
+    if (this.warnedUnarmed || this.readonly) return;
+    this.warnedUnarmed = true;
+    toast('Click a cell to start typing in it.', 'info');
   }
 
   /** The rows on screen now (filtered and sorted), for exports of "what I see". */
@@ -317,9 +340,23 @@ export class SheetGrid {
     return Math.max(0, Math.min(f, Math.max(0, this.cols.length - 1)));
   }
 
-  /** Every row's height on this tab (one line unless the person made them taller). */
+  /** The tab's row height: what a row without its own height uses (one line by default). */
   private rowH(): number {
-    return this.rowHPreview ?? this.snap?.tab.rowHeight ?? ROW_H;
+    return this.snap?.tab.rowHeight ?? ROW_H;
+  }
+
+  /** One row's height, by key. */
+  private heightOf(key: string | undefined): number {
+    if (key !== undefined && this.rowHPreview?.keys.has(key)) return this.rowHPreview.h;
+    return (key !== undefined ? this.heights[key] : undefined) ?? this.rowH();
+  }
+
+  private heightAt(i: number): number { return this.heightOf(this.rows[i]?.key); }
+
+  /** Changes whenever any row's height or position changes, so the virtualizer re-measures. */
+  private heightSig(): string {
+    const own = Object.keys(this.heights).length || this.rowHPreview;
+    return `${this.rowH()}|${this.rows.length}|${own ? this.rows.map(r => this.heightOf(r.key)).join(',') : ''}`;
   }
 
   /** A shot's pictures for a picture column; [] for anything else. */
@@ -360,7 +397,9 @@ export class SheetGrid {
       const first = this.yBlock ? readTabs(this.yBlock)[0] : undefined;
       if (first && first.id !== this.tabId) { this.tabId = first.id; this.snap = readTab(this.std, this.blockId, this.tabId); }
     }
-    if (!this.snap) { this.cols = []; this.rows = []; return; }
+    this.sigDirty = true;
+    if (!this.snap) { this.cols = []; this.rows = []; this.heights = {}; return; }
+    this.heights = readRowHeights(this.yBlock, this.tabId);
     this.cols = this.snap.columns.filter(c => !c.hidden);
     // The read-only "from Activity" columns — the owner's own board only.
     const kind = ownBoardId() ? tabKind(this.snap.tab, this.snap.columns) : null;
@@ -772,6 +811,7 @@ export class SheetGrid {
       const text = this.sink.value;
       if (!text || (this.sink as unknown as { _composing?: boolean })._composing) return;
       this.sink.value = '';
+      if (!this.armed) { this.hintUnarmed(); return; }
       const open = this.host.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-editor]');
       if (this.edit && open) { open.value += text; open.focus(); return; }
       this.startEdit(text);
@@ -780,18 +820,20 @@ export class SheetGrid {
     on(this.sink, 'compositionend', () => {
       (this.sink as unknown as { _composing?: boolean })._composing = false;
       const text = this.sink.value; this.sink.value = '';
-      if (text) this.startEdit(text);
+      if (text && this.armed) this.startEdit(text);
     });
-    on(this.sink, 'copy', e => { this.clipExpect = null; e.preventDefault(); e.stopPropagation(); e.clipboardData?.setData('text/plain', this.copyText()); });
+    on(this.sink, 'copy', e => { this.clipExpect = null; e.preventDefault(); e.stopPropagation(); if (this.armed) e.clipboardData?.setData('text/plain', this.copyText()); });
     on(this.sink, 'cut', e => {
       this.clipExpect = null;
       e.preventDefault(); e.stopPropagation();
+      if (!this.armed) return;
       e.clipboardData?.setData('text/plain', this.copyText());
       this.clearRange();
     });
     on(this.sink, 'paste', e => {
       this.clipExpect = null;
       e.preventDefault(); e.stopPropagation();
+      if (!this.armed) { this.hintUnarmed(); return; }
       const text = e.clipboardData?.getData('text/plain') ?? '';
       if (text) void this.paste(text);
     });
@@ -802,6 +844,7 @@ export class SheetGrid {
       const cell = (e.target as HTMLElement).closest<HTMLElement>('[data-r][data-c]');
       if (!cell || (e.target as HTMLElement).closest('.vsg-check')) return;
       this.sel = { r: +cell.dataset.r!, c: +cell.dataset.c!, ar: +cell.dataset.r!, ac: +cell.dataset.c! };
+      this.armed = true;
       this.startEdit();
     });
     on(this.host, 'contextmenu', e => {
@@ -819,7 +862,11 @@ export class SheetGrid {
       if (cell) {
         e.preventDefault();
         const r = +cell.dataset.r!;
-        if (!this.inRange(r, this.sel.c) || cell.dataset.c === undefined) {
+        if (!this.armed) {
+          const c = cell.dataset.c !== undefined ? +cell.dataset.c : 0;
+          this.sel = { r, c, ar: r, ac: c };
+          this.armed = true;
+        } else if (!this.inRange(r, this.sel.c) || cell.dataset.c === undefined) {
           const c = cell.dataset.c !== undefined ? +cell.dataset.c : 0;
           if (!(r >= this.range().r0 && r <= this.range().r1)) this.sel = { r, c, ar: r, ac: c };
         }
@@ -862,12 +909,26 @@ export class SheetGrid {
       // carry the clipboard (handled on the sink). Some hosts deliver the key
       // without them; then the async Clipboard API does the same job.
       e.stopPropagation();
+      if (!this.armed) return; // no cell yet: the paste event says so
       this.clipExpect = k.toLowerCase() as 'c' | 'x' | 'v';
       const expected = this.clipExpect;
       setTimeout(() => { if (this.clipExpect === expected) { this.clipExpect = null; void this.clipFallback(expected); } }, 80);
       return;
     }
-    if (mod && k === 'a') { stop(); this.sel = { r: this.rows.length - 1, c: this.cols.length - 1, ar: 0, ac: 0 }; this.schedule(); return; }
+    // No cell chosen yet: an arrow or Tab picks the first one; typing does nothing.
+    if (!this.armed && !(mod && (k === 'a' || k === 'f'))) {
+      if (NAV_KEYS.has(k)) { stop(); this.armed = true; this.reveal(this.sel.r, this.sel.c); this.schedule(); return; }
+      if (k !== 'Escape') {
+        if ((!mod && !e.altKey && k.length === 1) || EDIT_KEYS.has(k) || (mod && k === 'd')) {
+          stop();
+          if (!mod) this.hintUnarmed();
+          return;
+        }
+        e.stopPropagation();
+        return;
+      }
+    }
+    if (mod && k === 'a') { stop(); this.armed = true; this.sel = { r: this.rows.length - 1, c: this.cols.length - 1, ar: 0, ac: 0 }; this.schedule(); return; }
     if (mod && k === 'd') { stop(); this.fillDown(); return; }
     if (mod && k === 'f') { stop(); this.host.querySelector<HTMLInputElement>('[data-search]')?.focus(); return; }
     switch (k) {
@@ -967,7 +1028,13 @@ export class SheetGrid {
     const fill = t.closest<HTMLElement>('[data-fill]');
     if (fill) { e.preventDefault(); this.beginFill(e); return; }
 
-    if (t.closest('[data-rowresize]')) { e.preventDefault(); this.beginRowResize(e); return; }
+    const rowResize = t.closest<HTMLElement>('[data-rowresize]');
+    if (rowResize) {
+      e.preventDefault();
+      const r = Number(rowResize.closest<HTMLElement>('[data-gutter]')?.dataset.gutter);
+      if (Number.isInteger(r)) this.beginRowResize(e, r);
+      return;
+    }
 
     const gutter = t.closest<HTMLElement>('[data-gutter]');
     if (gutter) { e.preventDefault(); this.beginRowPress(e, +gutter.dataset.gutter!); return; }
@@ -979,6 +1046,7 @@ export class SheetGrid {
       this.commitEdit();
       const r = +picCell.dataset.r!; const c = +picCell.dataset.c!;
       this.sel = { r, c, ar: r, ac: c };
+      this.armed = true;
       this.openViewer(r, c, +pic.dataset.pic!);
       return;
     }
@@ -989,8 +1057,9 @@ export class SheetGrid {
     this.commitEdit();
     const r = +cell.dataset.r!; const c = +cell.dataset.c!;
     const check = t.closest('.vsg-check');
-    const wasActive = this.sel.r === r && this.sel.c === c && this.sel.ar === r && this.sel.ac === c;
-    this.sel = e.shiftKey ? { ...this.sel, r, c } : { r, c, ar: r, ac: c };
+    const wasActive = this.armed && this.sel.r === r && this.sel.c === c && this.sel.ar === r && this.sel.ac === c;
+    this.sel = e.shiftKey && this.armed ? { ...this.sel, r, c } : { r, c, ar: r, ac: c };
+    this.armed = true;
     if (check) { this.focusSink(); this.startEdit(); return; }
     const link = t.closest<HTMLAnchorElement>('a[data-open]');
     if (link && (e.ctrlKey || e.metaKey || wasActive)) { window.open(link.href, '_blank', 'noopener'); }
@@ -1042,33 +1111,79 @@ export class SheetGrid {
 
   /**
    * ROW HEIGHT (founder, 22 Oct 2026): "resize the height of rows, for
-   * multi-line reading". Drag any row's bottom border; every row on the tab
-   * takes that height, as in Airtable and Notion — one sheet reads evenly and
-   * the grid stays as fast as one line (a fixed height is what lets 5,000 rows
-   * scroll without measuring each). Double-click the border for one line again.
+   * multi-line reading". Drag a row's bottom border and THAT row changes — or
+   * every selected row, when whole rows are selected and this is one of them.
+   * It used to set one height for the whole tab (QA 29 Oct 2026: row 1 dragged
+   * to 114 px made all rows 114 px). Double-click the border to fit the row.
    */
-  private beginRowResize(e: PointerEvent): void {
+  private beginRowResize(e: PointerEvent, r: number): void {
     if (!this.guard()) return;
-    const startY = e.clientY; const start = this.rowH();
+    const keys = this.resizeKeys(r);
+    if (!keys.length) return;
+    const startY = e.clientY; const start = this.heightAt(r);
     const move = (ev: PointerEvent) => {
-      this.rowHPreview = Math.round(Math.max(ROW_HEIGHT.min, Math.min(ROW_HEIGHT.max, start + ev.clientY - startY)));
+      this.rowHPreview = { keys: new Set(keys), h: Math.round(Math.max(ROW_HEIGHT.min, Math.min(ROW_HEIGHT.max, start + ev.clientY - startY))) };
+      this.sigDirty = true;
       this.schedule();
     };
     const up = () => {
       window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
-      const h = this.rowHPreview;
+      const h = this.rowHPreview?.h ?? null;
       this.rowHPreview = null;
-      if (h !== null && h !== start) this.run(() => updateTab(this.std.store, this.blockId, this.tabId, { rowHeight: h }));
+      this.sigDirty = true;
+      if (h !== null && h !== start) this.setRowHeights(keys, h);
       this.schedule();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   }
 
-  private setRowHeight(h: number): void {
+  /** The row being resized, or the selected whole rows when it is one of them. */
+  private resizeKeys(r: number): string[] {
+    const g = this.range();
+    const wholeRows = this.armed && g.c0 === 0 && g.c1 === this.cols.length - 1 && g.r1 > g.r0;
+    const keys = wholeRows && r >= g.r0 && r <= g.r1 ? this.rows.slice(g.r0, g.r1 + 1).map(x => x.key) : [this.rows[r]?.key];
+    return keys.filter((k): k is string => !!k);
+  }
+
+  /** Give rows a height. The tab's own height is the default, so matching it stores nothing. */
+  private setRowHeights(keys: string[], h: number | null): void {
     if (!this.guard()) return;
-    this.run(() => updateTab(this.std.store, this.blockId, this.tabId, { rowHeight: h }));
+    const patch: Record<string, number | null> = {};
+    for (const k of keys) patch[k] = h === null || h === this.rowH() ? null : h;
+    this.run(() => setRowHeights(this.std.store, this.blockId, this.tabId, patch));
     this.schedule();
+  }
+
+  /** Every row back to one line, including a height the whole tab was given before rows had their own. */
+  private resetRowHeights(): void {
+    if (!this.guard()) return;
+    this.run(() => setRowHeights(this.std.store, this.blockId, this.tabId, {}, { all: true }));
+    this.schedule();
+  }
+
+  /** Double-click on a row's border: as tall as its text needs (one line when it is short). */
+  private fitRow(r: number): void {
+    const row = this.rows[r];
+    if (!row) return;
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:absolute;visibility:hidden;left:-9999px;top:0;font:inherit;font-size:13px;line-height:19px;white-space:pre-wrap;overflow-wrap:anywhere;';
+    this.host.append(probe);
+    let need = 0;
+    try {
+      for (const col of this.cols) {
+        if (this.pictures(row, col).length) { need = Math.max(need, 96 - 14); continue; }
+        if (col.type !== 'text' && col.type !== 'longtext' && col.type !== 'url' && col.type !== 'person') continue;
+        const text = this.display(row, col);
+        if (!text.trim()) continue;
+        probe.style.width = `${Math.max(20, this.widthOf(col) - 20)}px`;
+        probe.textContent = text;
+        need = Math.max(need, probe.scrollHeight);
+      }
+    } finally { probe.remove(); }
+    // Tall rows pad 8px above and 6px below the text (sheet.css `.is-tall`).
+    const h = need > 19 ? Math.min(ROW_HEIGHT.max, Math.ceil(need + 14)) : ROW_H;
+    this.setRowHeights([row.key], h);
   }
 
   // ── pictures ───────────────────────────────────────────────────────────────
@@ -1228,7 +1343,8 @@ export class SheetGrid {
         }
       } else if (c >= 0) {
         // A click selects the whole column.
-        this.sel = e.shiftKey ? { ...this.sel, r: Math.max(0, this.rows.length - 1), c } : { r: Math.max(0, this.rows.length - 1), c, ar: 0, ac: c };
+        this.sel = e.shiftKey && this.armed ? { ...this.sel, r: Math.max(0, this.rows.length - 1), c } : { r: Math.max(0, this.rows.length - 1), c, ar: 0, ac: c };
+        this.armed = true;
         this.focusSink();
       }
       this.schedule();
@@ -1267,7 +1383,8 @@ export class SheetGrid {
       } else {
         // A click selects the whole row (shift extends).
         const last = Math.max(0, this.cols.length - 1);
-        this.sel = e.shiftKey ? { ...this.sel, r, c: last } : { r, c: last, ar: r, ac: 0 };
+        this.sel = e.shiftKey && this.armed ? { ...this.sel, r, c: last } : { r, c: last, ar: r, ac: 0 };
+        this.armed = true;
         this.focusSink();
       }
       this.schedule();
@@ -1299,7 +1416,7 @@ export class SheetGrid {
     if (!ids?.length) return;
     this.refresh();
     const r = this.rows.findIndex(x => x.rowId === ids[0]);
-    if (r >= 0) { this.sel = { r, c: 0, ar: r, ac: 0 }; this.reveal(r, 0); }
+    if (r >= 0) { this.sel = { r, c: 0, ar: r, ac: 0 }; this.armed = true; this.reveal(r, 0); }
     this.schedule();
     this.focusSink();
   }
@@ -1310,7 +1427,11 @@ export class SheetGrid {
     if (this.dirty) this.refresh();
     this.issueMemo.clear();
     this.rowV.setOptions({ ...this.rowV.options, count: this.rows.length });
-    if (this.rowH() !== this.measuredRowH) { this.measuredRowH = this.rowH(); this.rowV.measure(); }
+    if (this.sigDirty) {
+      this.sigDirty = false;
+      const sig = this.heightSig();
+      if (sig !== this.measuredSig) { this.measuredSig = sig; this.rowV.measure(); }
+    }
     this.colV.setOptions({ ...this.colV.options, count: this.cols.length + this.actCols.length });
     this.rowV._willUpdate();
     this.colV._willUpdate();
@@ -1383,7 +1504,7 @@ export class SheetGrid {
 
   private jumpToHit(): void {
     const hit = this.search.hits[this.search.i];
-    if (hit) { this.sel = { r: hit[0], c: hit[1], ar: hit[0], ac: hit[1] }; this.reveal(hit[0], hit[1]); }
+    if (hit) { this.sel = { r: hit[0], c: hit[1], ar: hit[0], ac: hit[1] }; this.armed = true; this.reveal(hit[0], hit[1]); }
     this.schedule();
   }
 
@@ -1401,7 +1522,8 @@ export class SheetGrid {
     const vCols = this.colV.getVirtualItems();
     const totalW = GUTTER_W + cols.reduce((n, c) => n + this.widthOf(c), 0) + this.actCols.reduce((n, a) => n + a.width, 0) + 56;
     const rowH = this.rowH();
-    const bodyH = rows.length * rowH;
+    // Rows have their own heights now, so the body is the virtualizer's total.
+    const bodyH = rows.length ? this.rowV.getTotalSize() : 0;
     const f = this.frozenCount();
     const frozenLeft: number[] = [];
     let acc = GUTTER_W;
@@ -1411,7 +1533,8 @@ export class SheetGrid {
     const firstFree = vCols.find(v => v.index >= f);
     const spacer = firstFree ? Math.max(0, firstFree.start - frozenEdge) : 0;
     const free = vCols.filter(v => v.index >= f);
-    const g = this.range();
+    // Nothing is selected until the person picks a cell (see `armed`).
+    const g = this.armed ? this.range() : { r0: -1, r1: -2, c0: -1, c1: -2 };
     const searchSet = new Set(this.search.hits.map(([r, c]) => `${r}:${c}`));
     const activeHit = this.search.hits[this.search.i];
     const tab = this.snap?.tab;
@@ -1441,7 +1564,7 @@ export class SheetGrid {
       const col = cols[c]!;
       const frozen = c < f;
       const inSel = r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1;
-      const active = r === this.sel.r && c === this.sel.c;
+      const active = this.armed && r === this.sel.r && c === this.sel.c;
       const multi = g.r1 > g.r0 || g.c1 > g.c0;
       const hit = searchSet.has(`${r}:${c}`);
       const isActiveHit = activeHit && activeHit[0] === r && activeHit[1] === c;
@@ -1464,11 +1587,11 @@ export class SheetGrid {
     const filteredOut = empty && (this.snap?.rows.length ?? 0) > 0;
 
     return html`
-      <div class="vsg-canvas ${rowH > ROW_H ? 'is-tall' : ''}" role="grid" aria-rowcount=${rows.length + 1} aria-colcount=${cols.length}
+      <div class="vsg-canvas" role="grid" aria-rowcount=${rows.length + 1} aria-colcount=${cols.length}
            style="width:${totalW}px;height:${HEADER_H + Math.max(bodyH, empty ? 220 : 0) + FOOTER_H}px;--vsg-row-h:${rowH}px;--vsg-lines:${Math.max(1, Math.floor((rowH - 12) / 19))}">
         <div class="vsg-head ${scrolledX ? 'is-scrolled-x' : ''}" role="row" style="width:${totalW}px">
           <div class="vsg-hcell vsg-gutter is-frozen" style="left:0;width:${GUTTER_W}px" title="Select all"
-               @click=${() => { this.sel = { r: Math.max(0, rows.length - 1), c: Math.max(0, cols.length - 1), ar: 0, ac: 0 }; this.focusSink(); this.schedule(); }}></div>
+               @click=${() => { this.sel = { r: Math.max(0, rows.length - 1), c: Math.max(0, cols.length - 1), ar: 0, ac: 0 }; this.armed = true; this.focusSink(); this.schedule(); }}></div>
           ${Array.from({ length: f }, (_, c) => headCell(c))}
           ${spacer ? html`<div class="vsg-spacer" style="width:${spacer}px"></div>` : nothing}
           ${free.map(v => (v.index < cols.length ? headCell(v.index) : this.actHead(this.actCols[v.index - cols.length]!)))}
@@ -1491,8 +1614,9 @@ export class SheetGrid {
             const row = rows[v.index]!;
             const r = v.index;
             const rowSel = r >= g.r0 && r <= g.r1;
-            return html`<div class="vsg-row ${row.removed ? 'is-removed' : ''} ${rowSel ? 'is-rowsel' : ''}" role="row" data-row=${r}
-                style="transform:translateY(${v.start - HEADER_H}px);width:${totalW}px">
+            const h = this.heightOf(row.key);
+            return html`<div class="vsg-row ${row.removed ? 'is-removed' : ''} ${rowSel ? 'is-rowsel' : ''} ${h > ROW_H ? 'is-tall' : ''}" role="row" data-row=${r}
+                style="transform:translateY(${v.start - HEADER_H}px);width:${totalW}px;--vsg-row-h:${h}px;--vsg-lines:${Math.max(1, Math.floor((h - 12) / 19))}">
               <div class="vsg-cell vsg-gutter is-frozen ${rowSel ? 'is-sel' : ''}" data-gutter=${r} data-r=${r} style="left:0;width:${GUTTER_W}px"
                    title=${row.removed ? 'This shot was removed from the board' : this.readonly ? '' : 'Drag to move. Right-click for more.'}>
                 <span class="vsg-rownum">${row.removed ? '!' : r + 1}</span>
@@ -1500,15 +1624,15 @@ export class SheetGrid {
                 ${row.rowId && this.notes.get(row.rowId)?.tone === 'warn' ? html`<span class="vsg-rowwarn" title=${this.notes.get(row.rowId)!.text}>!</span>` : nothing}
                 ${!row.shotId && shotsTab && row.rowId ? html`<span class="vsg-planned" title="Planned: no card yet">•</span>` : nothing}
                 ${this.readonly ? nothing : html`<span class="vsg-grip" aria-hidden="true"></span>
-                  <span class="vsg-rowresize" data-rowresize title="Drag to make every row taller or shorter. Double-click for one line."
-                    @dblclick=${() => this.setRowHeight(ROW_H)}></span>`}
+                  <span class="vsg-rowresize" data-rowresize title="Drag to make this row taller or shorter. Double-click to fit its text."
+                    @dblclick=${() => this.fitRow(r)}></span>`}
               </div>
               ${Array.from({ length: f }, (_, c) => bodyCell(row, r, c))}
               ${spacer ? html`<div class="vsg-spacer" style="width:${spacer}px"></div>` : nothing}
               ${free.map(vc => (vc.index < cols.length ? bodyCell(row, r, vc.index) : this.actCell(row, this.actCols[vc.index - cols.length]!)))}
             </div>`;
           })}
-          ${this.dropAt?.kind === 'row' ? html`<div class="vsg-drop vsg-drop--row" style="top:${this.dropAt.index * rowH}px;width:${totalW}px"></div>` : nothing}
+          ${this.dropAt?.kind === 'row' ? html`<div class="vsg-drop vsg-drop--row" style="top:${this.dropAt.index >= rows.length ? bodyH : (vRows.find(x => x.index === this.dropAt!.index)?.start ?? HEADER_H + this.dropAt.index * rowH) - HEADER_H}px;width:${totalW}px"></div>` : nothing}
         </div>
         <div class="vsg-foot" role="row" style="width:${totalW}px">
           <div class="vsg-fcell vsg-gutter is-frozen" style="left:0;width:${GUTTER_W}px"></div>
@@ -1825,7 +1949,7 @@ export class SheetGrid {
       case 'duration':
         return typeof v === 'number' ? html`<span class="vsg-num">${formatDuration(v)}</span>` : html`<span class="vsg-text vsg-bad">${String(v)}</span>`;
       case 'date':
-        return /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? html`<span class="vsg-text">${prettyDate(String(v))}</span>` : html`<span class="vsg-text vsg-bad" title="Not a date">${String(v)}</span>`;
+        return /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? html`<span class="vsg-text">${prettyDate(String(v))}</span>` : html`<span class="vsg-text vsg-bad" title=${DATE_HINT}>${String(v)}</span>`;
       case 'status': {
         const parts = col.multi ? String(v).split(/\s*,\s*/).filter(Boolean) : [String(v)];
         return html`<span class="vsg-chips">${parts.map(p => {
@@ -1857,7 +1981,7 @@ export class SheetGrid {
       }
       case 'longtext':
         // Taller rows read the whole text (wrapped, cut at the row's last line).
-        return this.rowH() > ROW_H
+        return this.heightOf(row.key) > ROW_H
           ? html`<span class="vsg-text vsg-wrap">${String(v)}</span>`
           : html`<span class="vsg-text">${String(v).split('\n')[0]}${String(v).includes('\n') ? ' …' : ''}</span>`;
       default:
@@ -1900,7 +2024,7 @@ export class SheetGrid {
   private editor(): TemplateResult {
     const e = this.edit!;
     const col = this.cols[e.c];
-    const placeholder = col?.type === 'date' ? 'YYYY-MM-DD, or pick a day'
+    const placeholder = col?.type === 'date' ? 'Like 7 Nov, or pick a day'
       : col?.type === 'duration' ? 'm:ss, like 1:30'
       : col?.type === 'time' ? 'HH:MM, like 09:30'
       : col?.type === 'url' ? 'https://'
@@ -2215,6 +2339,8 @@ export class SheetGrid {
         ${this.kind === 'episodes' ? html`<button type="button" role="menuitem" @click=${() => { const rs = this.rowsFor(keys); this.close(); void this.makeEpisodeBoards(rs); }}>
           Make ${n === 1 ? 'an episode board' : `${n} episode boards`}<em>An empty board for each row that has none. Only adds.</em></button>` : nothing}
         ${row?.link?.kind === 'shot' && !shotsTab ? html`<button type="button" role="menuitem" @click=${() => { this.run(() => setRowLink(this.std.store, this.blockId, row.rowId!, null)); this.close(); }}>Unlink from its card</button>` : nothing}
+        ${keys.some(k => this.heightOf(k) > ROW_H) ? html`<button type="button" role="menuitem" @click=${() => { this.setRowHeights(keys, ROW_H); this.close(); }}>Make ${n === 1 ? 'this row' : 'these rows'} one line</button>` : nothing}
+        ${this.rowH() > ROW_H || Object.keys(this.heights).length ? html`<button type="button" role="menuitem" @click=${() => { this.resetRowHeights(); this.close(); }}>Make every row one line<em>Undo with Ctrl+Z.</em></button>` : nothing}
         <hr />
         <button type="button" role="menuitem" class="is-danger" @click=${() => {
           if (linked.length && shotsTab) { this.pop = { kind: 'delete-linked', keys }; this.schedule(); return; }

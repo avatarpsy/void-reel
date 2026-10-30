@@ -20,7 +20,7 @@
  *
  * Belonging first, room second. Reversing them is how the shelf became a pile.
  */
-import { flow, type Box, boundsOf, reserveFlow } from '../board/space';
+import { flow, type Box, boundsOf, drawnBounds, reserveFlow } from '../board/space';
 import { listDocuments } from './sections';
 
 import type { MountedBoard } from '../blocksuite/editor';
@@ -54,7 +54,8 @@ export function documentBoxes(board: MountedBoard): DocumentBox[] {
   const out: DocumentBox[] = [];
   for (const doc of listDocuments(board)) {
     const model = board.store.getBlock(doc.noteId)?.model;
-    const box = model ? boundsOf(model) : null;
+    // Drawn height: a page wraps under the TALLEST page, measured by its text.
+    const box = model ? drawnBounds(model) : null;
     if (!box) continue;
     out.push({ ...box, noteId: doc.noteId, title: doc.title, words: doc.words });
   }
@@ -139,8 +140,10 @@ export function arrangeDocuments(board: MountedBoard): number {
       if (Math.round(doc.x) === x && Math.round(doc.y) === y) return;
       const model: any = board.store.getBlock(doc.noteId)?.model;
       if (!model) return;
+      // Stored height kept: `doc.h` is the drawn one, used only for spacing.
+      const stored = boundsOf(model) ?? doc;
       board.store.updateBlock(model, {
-        xywh: `[${x},${y},${Math.round(doc.w)},${Math.round(doc.h)}]`,
+        xywh: `[${x},${y},${Math.round(stored.w)},${Math.round(stored.h)}]`,
       });
       moved += 1;
     });

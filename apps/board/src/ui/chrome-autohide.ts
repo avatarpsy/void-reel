@@ -31,6 +31,11 @@
  *   • the board is EMPTY, because a first-time user should not have to discover
  *     a hover to find the toolbar at all.
  *
+ * ── SINCE 30 OCT ONLY THE DRAWING TOOLBAR HIDES ─────────────────────────────
+ * People could not find Fit or zoom (QA 29 Oct). Our top bar and AFFiNE's zoom
+ * control now stay on screen, a little quieter until reached for; the attributes
+ * below still drive that and the drawing toolbar's hide (theme/voidspace.css).
+ *
  * ── AND WHERE IT DOES NOT APPLY ──────────────────────────────────────────────
  * Coarse pointers. "Reveal on hover" on a touch screen means "reveal never", so
  * a device without hover keeps the chrome exactly as it was.

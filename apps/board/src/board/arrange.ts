@@ -34,8 +34,8 @@ import { readBlockMeta } from './board-meta';
 import { CARD_GAP } from './metrics';
 import { boardPlan } from '../shot/shots';
 import {
-  type Box, OWNED_FLAVOURS, ROW_MAX_W, bboxOf, boundsOf, flow, isLayoutInert,
-  reserveFlow, thinkingOrigin,
+  type Box, OWNED_FLAVOURS, ROW_MAX_W, bboxOf, boundsOf, drawnBounds, flow, isLayoutInert,
+  reserveFlow, shiftModel, thinkingOrigin,
 } from './space';
 
 export type ArrangeAs = 'row' | 'column' | 'grid' | 'tidy';
@@ -123,7 +123,9 @@ function movables(std: BlockStdScope, ids?: string[]): {
      */
     if (isLayoutInert(model)) continue;
 
-    const box = boundsOf(model);
+    // DRAWN, not stored: a document's stored height can be half its text, and
+    // arranging by it stacked a sheet over the document's lower third (30 Oct).
+    const box = drawnBounds(model);
     if (!box || !box.w || !box.h) continue;
     items.push({ id, model, box });
   }
@@ -361,15 +363,13 @@ function writeBox(
   const kids = (item.model as unknown as { childElements?: GfxModel[] }).childElements;
 
   if (Array.isArray(kids) && kids.length) {
-    for (const kid of kids) {
-      const b = boundsOf(kid);
-      if (!b) continue;
-      const id = (kid as unknown as { id: string }).id;
-      writeXywh(std, crud, id, { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h });
-    }
+    // All the way down: a member of a group may be a group itself.
+    shiftModel(std.get(GfxControllerIdentifier) as never, item.model, dx, dy);
     return;
   }
-  writeXywh(std, crud, item.id, { x: slot.x, y: slot.y, w: item.box.w, h: item.box.h });
+  // The STORED size, unchanged: `item.box` may be a note's drawn height.
+  const stored = boundsOf(item.model) ?? item.box;
+  writeXywh(std, crud, item.id, { x: slot.x, y: slot.y, w: stored.w, h: stored.h });
 }
 
 function writeXywh(

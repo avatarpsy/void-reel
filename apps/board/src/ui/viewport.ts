@@ -233,14 +233,92 @@ export function leftInset(): number {
   return panel.getBoundingClientRect().width + 24;
 }
 
+type Box = { x: number; y: number; w: number; h: number };
+
+/** Fit never zooms in past this: one note on its own is shown at 100%. */
+export const FIT_MAX_ZOOM = 1;
+/** BlockSuite's own floor. */
+const FIT_MIN_ZOOM = 0.1;
+
+/**
+ * Zoom and centre that put `bounds` inside the view, inset by `pad` (screen px).
+ *
+ * Pure, so the maths is tested directly. BlockSuite's `fitToScreen` subtracts a
+ * fixed 100px on top of the padding it is given, so with our 110px insets the
+ * board kept about 320px of air top and bottom and the work sat small in the
+ * middle (QA 29 Oct).
+ */
+export function fitViewport(
+  bounds: Box,
+  view: { width: number; height: number },
+  pad: { top: number; right: number; bottom: number; left: number },
+  maxZoom = FIT_MAX_ZOOM,
+): { zoom: number; centerX: number; centerY: number } {
+  const availW = Math.max(1, view.width - pad.left - pad.right);
+  const availH = Math.max(1, view.height - pad.top - pad.bottom);
+  const raw = Math.min(availW / Math.max(1, bounds.w), availH / Math.max(1, bounds.h));
+  const zoom = Math.max(FIT_MIN_ZOOM, Math.min(maxZoom, raw));
+  // The content's middle lands on the middle of the padded area, not of the view.
+  return {
+    zoom,
+    centerX: bounds.x + bounds.w / 2 - (pad.left - pad.right) / (2 * zoom),
+    centerY: bounds.y + bounds.h / 2 - (pad.top - pad.bottom) / (2 * zoom),
+  };
+}
+
+/** The box around everything on the canvas, or null on an empty board. */
+function contentBounds(gfx: { gfxElements?: Array<{ xywh?: string }> } | undefined): Box | null {
+  let out: Box | null = null;
+  for (const el of gfx?.gfxElements ?? []) {
+    let b: number[];
+    try { b = JSON.parse(String(el.xywh)); } catch { continue; }
+    const [x, y, w, h] = b;
+    if (![x, y, w, h].every(Number.isFinite)) continue;
+    if (!out) { out = { x, y, w, h }; continue; }
+    const x0 = Math.min(out.x, x);
+    const y0 = Math.min(out.y, y);
+    out = {
+      x: x0, y: y0,
+      w: Math.max(out.x + out.w, x + w) - x0,
+      h: Math.max(out.y + out.h, y + h) - y0,
+    };
+  }
+  return out;
+}
+
 /** Frame everything on the board, clearing the chrome on every side. */
 export function fitBoard(opts: { smooth?: boolean } = {}): void {
-  edgelessRoot()?.gfx?.fitToScreen({
+  const gfx = edgelessRoot()?.gfx as
+    | ({ gfxElements?: Array<{ xywh?: string }>; viewport?: BoardViewport }
+      & { fitToScreen(o: unknown): void })
+    | undefined;
+  const vp = gfx?.viewport;
+  const bounds = contentBounds(gfx);
+  if (vp && bounds && vp.width && vp.height && typeof vp.setViewport === 'function') {
+    // Top clears our bar (14 + 44px), bottom the zoom control; the drawing
+    // toolbar hides while the pointer is up at the Fit button.
+    const fit = fitViewport(bounds, { width: vp.width, height: vp.height },
+      { top: 72, right: 48, bottom: 72, left: leftInset() });
+    vp.setViewport(fit.zoom, [fit.centerX, fit.centerY], opts.smooth ?? true);
+    return;
+  }
+  gfx?.fitToScreen({
     smooth: opts.smooth ?? true,
     // top / right / bottom / left. The bottom clears AFFiNE's own toolbar and
     // the top clears ours; both sit over the canvas.
     padding: [110, 110, 110, leftInset()],
   });
+}
+
+/** Zoom in or out one step around the view's centre (the bar's − and +). */
+export function zoomBoardBy(factor: number): void {
+  const vp = edgelessRoot()?.gfx?.viewport as
+    | (BoardViewport & { smoothZoom?(z: number): void; setZoom?(z: number): void })
+    | undefined;
+  if (!vp?.zoom) return;
+  const next = Math.max(FIT_MIN_ZOOM, Math.min(6, vp.zoom * factor));
+  if (typeof vp.smoothZoom === 'function') vp.smoothZoom(next);
+  else vp.setZoom?.(next);
 }
 
 /**

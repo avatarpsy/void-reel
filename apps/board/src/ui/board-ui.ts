@@ -25,7 +25,8 @@ import { estimateShotCredits, onModelCatalogue, plannedSeconds } from '../shot/m
 import { createShots, readShots } from '../shot/shots';
 import { readyTakes } from '../shot/model';
 import { installBoardFullscreen, installChromeAutohide } from './chrome-autohide';
-import { fitBoard } from './viewport';
+import { fitBoard, zoomBoardBy } from './viewport';
+import { installToolbarLabels } from './toolbar-labels';
 import { requestOpenDocument } from '../document/toolbar';
 import { copyBlockLink } from './copy-link';
 import type { MountedBoard } from '../blocksuite/editor';
@@ -34,6 +35,7 @@ const ICONS = {
   share: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/></svg>',
   history: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11a9 9 0 1 1 2.8 7M3 4v7h7m2-4v5l3 2"/></svg>',
   plus: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>',
+  minus: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 8h9"/></svg>',
   fit: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg>',
   expand: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H14v4.5M6.5 14H2V9.5M14 2l-5 5M2 14l5-5"/></svg>',
   collapse: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6.5H9V2M2.5 9.5H7V14M9 6.5l5-5M7 9.5l-5 5"/></svg>',
@@ -129,13 +131,18 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
       handler), and asking the agent. Once a filmstrip exists the row itself is
       where a shot gets added, which is where the hand already is.
     -->
-    <button type="button" class="vs-board-btn vs-board-icon" data-act="undo" title="Undo (Ctrl+Z)">${ICONS.undo}</button>
-    <button type="button" class="vs-board-btn vs-board-icon" data-act="redo" title="Redo (Ctrl+Shift+Z)">${ICONS.redo}</button>
+    <button type="button" class="vs-board-btn vs-board-icon" data-act="undo" title="Undo (Ctrl+Z)" aria-label="Undo">${ICONS.undo}</button>
+    <button type="button" class="vs-board-btn vs-board-icon" data-act="redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">${ICONS.redo}</button>
     <span class="vs-board-sep"></span>
-    <button type="button" class="vs-board-btn" data-act="fit" title="Frame the whole storyboard">
+    <button type="button" class="vs-board-btn" data-act="fit" title="Show everything on the board" aria-label="Fit the board to the screen">
       ${ICONS.fit}<span>Fit</span>
     </button>
-    <button type="button" class="vs-board-btn vs-board-icon" data-act="focus" title="Focus mode — fill the screen (Esc to leave)">${ICONS.expand}</button>
+    <!-- Zoom lives here too: AFFiNE's own zoom bar folds into one small toggle
+         below 1200px wide, which is most iframes beside the chat (QA 29 Oct). -->
+    <button type="button" class="vs-board-btn vs-board-icon vs-board-zoomstep" data-act="zoom-out" title="Zoom out" aria-label="Zoom out">${ICONS.minus}</button>
+    <button type="button" class="vs-board-btn vs-board-zoom vs-board-zoomstep" data-act="zoom-reset" title="Zoom to 100%" aria-label="Zoom to 100%" data-zoom>100%</button>
+    <button type="button" class="vs-board-btn vs-board-icon vs-board-zoomstep" data-act="zoom-in" title="Zoom in" aria-label="Zoom in">${ICONS.plus}</button>
+    <button type="button" class="vs-board-btn vs-board-icon" data-act="focus" title="Focus mode — fill the screen (Esc to leave)" aria-label="Focus mode — fill the screen">${ICONS.expand}</button>
     <span class="vs-board-sep"></span>
     <!--
       NO "NEW DOCUMENT" BUTTON HERE.
@@ -152,7 +159,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
       for editing and hopeless for finding — with three of them you pan around
       looking for a page you cannot see. Every document tool has a list.
     -->
-    <button type="button" class="vs-board-btn vs-board-icon" data-act="doc-index" title="All documents — on this board and in your library">${ICONS.list}</button>
+    <button type="button" class="vs-board-btn vs-board-icon" data-act="doc-index" title="All documents — on this board and in your library" aria-label="All documents">${ICONS.list}</button>
     ${new URLSearchParams(location.search).has('shared') ? `<button type="button" class="vs-board-btn" data-act="history" title="Version history" aria-label="Version history">${ICONS.history}<span>History</span></button><span data-collaboration-status role="status" style="font-size:11px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">All changes saved</span>` : ''}
     ${window.parent !== window && (!new URLSearchParams(location.search).has('shared') || document.documentElement.dataset.collaborationRole === 'owner') ? `<button type="button" class="vs-board-btn" data-act="share" title="Share project" aria-label="Share project">${ICONS.share}<span>Share</span></button>` : ''}
     <!--
@@ -188,7 +195,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
       labelled "Compile" reads like a one-way, final act, which is exactly the
       belief that stops people pressing it early and often.
     -->
-    <button type="button" class="vs-board-btn vs-board-btn--send" data-act="send" hidden>
+    <button type="button" class="vs-board-btn vs-board-btn--send" data-act="send" hidden aria-label="Send to editor">
       ${ICONS.send}<span data-send-label>Send to editor</span>
     </button>
     <!--
@@ -225,12 +232,12 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
       and real typography — was the part the label left out.
     -->
     <button type="button" class="vs-board-btn" data-act="open-note-doc"
-      title="Open it full screen — rename, write and export it there" hidden>
+      title="Open it full screen — rename, write and export it there" aria-label="Open in focus" hidden>
       ${ICONS.expand}<span data-open-label>Open in focus</span>
     </button>
     <!-- Its link: the board's link, landing on this block. Access follows the board. -->
     <button type="button" class="vs-board-btn" data-act="copy-block-link"
-      title="Copy a link that opens this full size. People who can open this board can open it." hidden>
+      title="Copy a link that opens this full size. People who can open this board can open it." aria-label="Copy link" hidden>
       <span>Copy link</span>
     </button>
     <!--
@@ -238,7 +245,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
       totals, Excel export. Shown only when the selected document has one.
     -->
     <button type="button" class="vs-board-btn" data-act="table-to-sheet"
-      title="Make a sheet from the table in this document. The document is not changed." hidden>
+      title="Make a sheet from the table in this document. The document is not changed." aria-label="Make a sheet from its table" hidden>
       ${ICONS.list}<span>Make a sheet from its table</span>
     </button>
     <div class="vs-board-sel" data-sel hidden></div>`;
@@ -336,6 +343,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     // Before a video exists: put the clips in the editor. After: open it —
     // board edits already flow there.
     sendLabel.textContent = sentProject ? 'Open video' : 'Edit in video editor';
+    sendBtn.setAttribute('aria-label', sendLabel.textContent);
     sendBtn.title = sentProject
       ? 'Open the video this board made. Changes on the board reach it by themselves, '
         + 'in place — nothing you have cut is moved.'
@@ -356,6 +364,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     if (data.busy) {
       sendBtn.setAttribute('data-busy', '1');
       sendLabel.textContent = data.label || 'Sending…';
+      sendBtn.setAttribute('aria-label', sendLabel.textContent);
       sendBtn.title = 'Working — this renders your graphics on this computer first.';
     } else {
       sendBtn.removeAttribute('data-busy');
@@ -414,6 +423,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     focusBtn.title = on
       ? 'Leave focus mode (Esc)'
       : 'Focus mode — fill the screen (Esc to leave)';
+    focusBtn.setAttribute('aria-label', on ? 'Leave focus mode' : 'Focus mode — fill the screen');
     // Entering fullscreen is a deliberate "show me the work" gesture, so the
     // chrome should not be the first thing on screen. Leaving it is a return to
     // the page, where the bar is where the user last saw it.
@@ -453,6 +463,9 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
       case 'history': window.parent.postMessage({ type: 'voidspace:collaboration-history-open' }, location.origin); break;
       case 'redo': board.store.redo(); break;
       case 'fit': fitBoard(); break;
+      case 'zoom-out': zoomBoardBy(1 / 1.25); break;
+      case 'zoom-in': zoomBoardBy(1.25); break;
+      case 'zoom-reset': zoomBoardBy(1 / (gfx.viewport.zoom || 1)); break;
       // The index owns itself; the bar only raises the intent, as everywhere.
       case 'doc-index':
         container.dispatchEvent(new CustomEvent('voidspace-open-doc-index', { bubbles: true }));
@@ -673,6 +686,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     openDocBtn.dataset.noteId = soleNote ?? soleSheet ?? '';
     openDocBtn.dataset.kind = soleSheet ? 'sheet' : soleScript ? 'screenplay' : 'note';
     openLabel.textContent = soleSheet ? 'Open sheet' : 'Open in focus';
+    openDocBtn.setAttribute('aria-label', openLabel.textContent);
     linkBtn.hidden = openDocBtn.hidden;
     // A document holding a table can become a sheet.
     const hasTable = !!soleNote && board.store.getBlocksByFlavour('affine:table').some(t => {
@@ -695,6 +709,19 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
       : `${media.length} references selected — ask the agent to generate from them`;
     selEl.hidden = false;
   });
+
+  // The zoom readout in the bar follows the viewport, whoever moved it.
+  const zoomEl = bar.querySelector<HTMLElement>('[data-zoom]')!;
+  const showZoom = () => {
+    const z = gfx.viewport?.zoom;
+    if (typeof z === 'number' && z > 0) zoomEl.textContent = `${Math.round(z * 100)}%`;
+  };
+  showZoom();
+  const zoomSub = (gfx.viewport as unknown as {
+    viewportUpdated?: { subscribe(fn: () => void): { unsubscribe(): void } };
+  })?.viewportUpdated?.subscribe(showZoom);
+  // AFFiNE's toolbar buttons carry a tooltip but no accessible name.
+  const stopLabels = installToolbarLabels(container);
 
   const sub = board.store.slots.blockUpdated.subscribe(e => {
     // Re-arm on a delete: the board can become empty again.
@@ -749,6 +776,8 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
   return () => {
     sub.unsubscribe?.();
     selectionSub.unsubscribe?.();
+    zoomSub?.unsubscribe?.();
+    stopLabels();
     document.removeEventListener('dblclick', onWidgetDblClick, true);
     stopModels();
     stopFullscreenWatch();

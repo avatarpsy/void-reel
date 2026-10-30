@@ -26,6 +26,7 @@ import {
   MULTI_SEPARATOR, PICTURE_FIELDS, ROW_HEIGHT, SHEET_FLAVOUR, SHEET_LIMITS, cellKey, displayRows,
   isPictureField, picturesValue, readCell, readColumns, readRows, readTabs, shotPictures,
 } from './sheet-data';
+import { parseDateText } from './dates';
 import { SHEET_H, SHEET_W } from '../board/metrics';
 import { reserveFlow } from '../board/space';
 import { readShots, relayoutShots, setShotFields } from '../shot/shots';
@@ -275,7 +276,11 @@ export function coerce(value: unknown, type: ColumnType): CellValue {
     }
     case 'date': {
       if (typeof value === 'number') return excelSerialToDate(value) ?? String(value);
-      return parseDate(String(value)) ?? String(value);
+      // What always parsed reads exactly as before (day first, whatever the
+      // browser's language: "7/11/2026" is 7 Nov here, never 11 Jul). Then the
+      // forms people type without a year — "7 Nov", "Nov 7", "7/11" — also day
+      // first, since a sheet has no locale of its own (dates.ts picks the year).
+      return parseDate(String(value)) ?? parseDateText(String(value)) ?? String(value);
     }
     case 'time': {
       if (typeof value === 'number' && value >= 0 && value < 1) {
@@ -550,6 +555,41 @@ export function updateTab(store: Store, blockId: string, tabId: string, patch: {
     }
     if (patch.binding === null) rec.delete('binding');
     else if (patch.binding) rec.set('binding', patch.binding);
+  });
+}
+
+/**
+ * ONE ROW'S HEIGHT (QA 29 Oct 2026: dragging row 1 made every row that tall).
+ * Kept per tab as row key -> px under `rowHeights`; a row with no entry uses
+ * the tab's `rowHeight`, so sheets saved before this read as they did.
+ */
+export function readRowHeights(yBlock: Y.Map<unknown> | null, tabId: string): Record<string, number> {
+  const tabs = yBlock?.get('prop:tabs');
+  const rec = tabs instanceof Y.Map ? tabs.get(tabId) : null;
+  const raw = rec instanceof Y.Map ? rec.get('rowHeights') : null;
+  const out: Record<string, number> = {};
+  if (raw instanceof Y.Map) {
+    raw.forEach((v, k) => { if (typeof v === 'number' && Number.isFinite(v)) out[k] = Math.max(ROW_HEIGHT.min, Math.min(ROW_HEIGHT.max, v)); });
+  }
+  return out;
+}
+
+/** Set (or with null, forget) the height of some rows. `all: true` first resets every row and the tab's default. */
+export function setRowHeights(
+  store: Store, blockId: string, tabId: string,
+  heights: Record<string, number | null>, opts: { all?: boolean } = {},
+): void {
+  transactSheet(store, () => {
+    const rec = record(sub(needSheet(store, blockId), 'tabs'), tabId);
+    if (!rec) throw new SheetError('not_found', 'That tab is not in this sheet.');
+    if (opts.all) { rec.delete('rowHeight'); rec.delete('rowHeights'); }
+    let map = rec.get('rowHeights');
+    for (const [key, value] of Object.entries(heights)) {
+      if (value === null) { if (map instanceof Y.Map) map.delete(key); continue; }
+      if (!(map instanceof Y.Map)) { map = new Y.Map<number>(); rec.set('rowHeights', map); }
+      (map as Y.Map<number>).set(key, Math.round(Math.max(ROW_HEIGHT.min, Math.min(ROW_HEIGHT.max, value))));
+    }
+    if (map instanceof Y.Map && map.size === 0) rec.delete('rowHeights');
   });
 }
 
@@ -1067,6 +1107,34 @@ export function setCells(std: BlockStdScope, blockId: string, writes: Array<Cell
   const out = transactSheet(std.store, () => applyWrites(std, needSheet(std.store, blockId), writes, moves), opts);
   if (moves.size) applySceneMoves(std, moves);
   return out;
+}
+
+/**
+ * Origin of the cells Activity decides (`post-sync.ts`): a calendar row's Status
+ * and Post link once its post is scheduled, posted or cancelled. `force` so
+ * BlockSuite's proxies take it, like `SHEET_ORIGIN` — but NOT a tracked origin:
+ * the board's Ctrl+Z undoes what the person did, not a status the server reported.
+ */
+export const SYNC_ORIGIN = { force: true, proxy: true, sheet: true, sync: true } as const;
+
+/** What `post-sync.ts` last applied to a row, kept on the row itself. */
+export function rowSyncMark(yBlock: Y.Map<unknown>, rowId: string): unknown {
+  const rows = yBlock.get('prop:rows');
+  return rows instanceof Y.Map ? record(rows, rowId)?.get('postSync') ?? null : null;
+}
+
+/** Write Activity's cells and the rows' marks, in one transaction that is not an undo step. */
+export function syncCells(std: BlockStdScope, blockId: string, writes: CellWrite[], marks: Record<string, unknown>): number {
+  if (std.store.readonly) return 0;
+  const y = sheetYBlock(std.store, blockId);
+  if (!y) return 0;
+  let written = 0;
+  std.store.doc.spaceDoc.transact(() => {
+    written = applyWrites(std, y, writes, new Map()).written;
+    const rows = sub(y, 'rows');
+    for (const [rowId, mark] of Object.entries(marks)) record(rows, rowId)?.set('postSync', mark);
+  }, SYNC_ORIGIN);
+  return written;
 }
 
 /** Roughly what a write costs in Yjs bytes, for chunking. */

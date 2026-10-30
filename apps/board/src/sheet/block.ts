@@ -18,8 +18,11 @@ import type { SheetBlockModel } from './model';
 import { cellText, readTabs, type SheetColumn } from './sheet-data';
 import { readTab, sheetYBlock, valueOf } from './ops';
 import { prettyDateShort } from './format';
+import { previewColumns } from './preview';
 
 const PREVIEW_ROWS = 12;
+/** The table's width inside the card (SHEET_W less its 20px margins and border). */
+const PREVIEW_TABLE_W = 956;
 
 export function lastTab(blockId: string): string | null {
   try { return localStorage.getItem(`vs-sheet-tab:${blockId}`); } catch { return null; }
@@ -66,13 +69,13 @@ export class SheetBlockComponent extends GfxBlockComponent<SheetBlockModel> {
     const tab = tabs.find(t => t.id === remembered) ?? tabs[0];
     const snap = tab ? readTab(this.std, this.model.id, tab.id) : null;
     const title = (y?.get('prop:title') as string) || 'Untitled sheet';
-    const cols: SheetColumn[] = [];
-    let width = 40;
-    for (const c of snap?.columns ?? []) {
-      if (c.hidden) continue;
-      if (width > 960) break;
-      cols.push(c); width += Math.min(c.width, 300);
-    }
+    // As many columns as fit, wide ones narrowed first; the rest are counted
+    // on the card rather than silently left out (sheet/preview.ts).
+    const preview = previewColumns((snap?.columns ?? []).filter(c => !c.hidden), PREVIEW_TABLE_W - 40);
+    const cols: SheetColumn[] = preview.shown.map(p => p.col);
+    const colW = new Map(preview.shown.map(p => [p.col, p.w]));
+    const width = 40 + preview.shown.reduce((s, p) => s + p.w, 0);
+    const moreCols = preview.more;
     const rows = snap?.rows.slice(0, PREVIEW_ROWS) ?? [];
     const total = snap?.rows.length ?? 0;
     const open = (e: Event) => { e.stopPropagation(); requestOpenSheet(this, this.model.id); };
@@ -98,7 +101,7 @@ export class SheetBlockComponent extends GfxBlockComponent<SheetBlockModel> {
       ${tabs.length > 1 ? html`<div class="vss-tabs">${tabs.map(t => html`<span class="vss-tab ${t.id === tab?.id ? 'is-on' : ''}">${t.name}</span>`)}</div>` : nothing}
       <div class="vss-table">
         ${cols.length ? html`<table style="width:${width}px">
-          <colgroup><col style="width:40px" />${cols.map(c => html`<col style="width:${Math.min(c.width, 300)}px" />`)}</colgroup>
+          <colgroup><col style="width:40px" />${cols.map(c => html`<col style="width:${colW.get(c) ?? 120}px" />`)}</colgroup>
           <thead><tr><th class="vss-n"></th>${cols.map(c => html`<th>${c.name}</th>`)}</tr></thead>
           <tbody>${rows.map((r, i) => html`<tr><td class="vss-n">${i + 1}</td>${cols.map(c => html`<td class=${c.type === 'number' || c.type === 'duration' ? 'is-num' : ''}>${cell(r, c)}</td>`)}</tr>`)}</tbody>
         </table>` : html`<div class="vss-empty">No columns yet.</div>`}
@@ -106,7 +109,10 @@ export class SheetBlockComponent extends GfxBlockComponent<SheetBlockModel> {
         ${total > PREVIEW_ROWS ? html`<div class="vss-fade"></div>` : nothing}
       </div>
       <div class="vss-foot"><span>${tab?.binding?.kind === 'shots' ? 'Linked to the shot cards on this board' : tab?.name ?? ''}</span>
-        <span>${total > PREVIEW_ROWS ? `${(total - PREVIEW_ROWS).toLocaleString('en')} more` : ''}</span></div>
+        <span>${[
+          total > PREVIEW_ROWS ? `${(total - PREVIEW_ROWS).toLocaleString('en')} more rows` : '',
+          moreCols ? `+${moreCols} more column${moreCols === 1 ? '' : 's'} · Open sheet to see all` : '',
+        ].filter(Boolean).join(' · ')}</span></div>
     </div>`;
   }
 }

@@ -3,10 +3,11 @@
  * columns, sending calendar rows for approval, episode boards and the series.
  *
  * The sheet owns the plan; Activity owns production (SHEETS_PLAN.md, conflict
- * rule 2). So nothing here writes production state into the sheet: the status
- * is fetched from `/api/board/sheet-status` and drawn beside the rows, never
- * stored in them. The only sheet write is a row's `link` to the episode board
- * "Make episode boards" created, which is plan, not production.
+ * rule 2). So the Post and Episode columns are fetched from
+ * `/api/board/sheet-status` and drawn beside the rows, never stored in them.
+ * Writes here: a row's `link` to the episode board "Make episode boards"
+ * created, and — through the listener below, in `post-sync.ts` — a calendar
+ * row's Status and Post link once its post is scheduled, posted or cancelled.
  *
  * All of it is the OWNER's: those endpoints read the signed-in person's own
  * board, so on a shared board (opened through a project link) none of it runs.
@@ -83,11 +84,18 @@ export async function api(path: string, init: RequestInit = {}): Promise<{ statu
   }
 }
 
+/** Told about every Activity read: `post-sync.ts` keeps a posted row's Status and link in step. */
+type ActivityListener = (sheetId: string, tab: SheetTab, data: SheetActivity) => void;
+let activityListener: ActivityListener | null = null;
+export function setActivityListener(fn: ActivityListener | null): void { activityListener = fn; }
+
 export async function fetchActivity(boardId: string, sheetId: string, tab: SheetTab): Promise<SheetActivity | null> {
   const series = tab.binding?.kind === 'episodes' && tab.binding.seriesLoopId ? `&series=${encodeURIComponent(tab.binding.seriesLoopId)}` : '';
   const r = await api(`/api/board/sheet-status?board=${encodeURIComponent(boardId)}&sheet=${encodeURIComponent(sheetId)}&tab=${encodeURIComponent(tab.id)}${series}`);
   if (r.status !== 200 || !r.body?.ok) return null;
-  return { series: r.body.series ?? [], rows: r.body.rows ?? {}, authors: r.body.authors ?? {}, fetchedAt: r.body.fetchedAt ?? '' };
+  const data: SheetActivity = { series: r.body.series ?? [], rows: r.body.rows ?? {}, authors: r.body.authors ?? {}, fetchedAt: r.body.fetchedAt ?? '' };
+  try { activityListener?.(sheetId, tab, data); } catch { /* the columns still draw */ }
+  return data;
 }
 
 /** A row as {column name: what the grid shows}, which is what the server reads. */
