@@ -30,6 +30,7 @@ import { readClipLooks, readTrackTransitions, readbackSourcesFrom } from "./agen
 import { TooltipProvider } from "@openreel/ui";
 import {
   waitForAuth,
+  whenSignedIn,
   fetchSceneListContext,
   loadSceneListAsProject,
   subscribeSceneListAsProject,
@@ -4163,6 +4164,9 @@ function LocalApp() {
           console.error("[Voidspace] No authenticated user");
           setVoidspaceError("Not signed in. Please sign in and try again.");
           setVoidspaceLoading(false);
+          // A slow sign-in restore (a background tab) is not a signed-out
+          // person: load the project as soon as the sign-in arrives.
+          whenSignedIn(() => window.location.reload());
           return;
         }
 

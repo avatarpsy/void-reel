@@ -1199,6 +1199,25 @@ export function waitForAuth(timeoutMs = 15000): Promise<string | null> {
   });
 }
 
+/**
+ * Calls `cb` once, the first time a signed-in user appears.
+ *
+ * The editor iframe reads the site's sign-in from shared storage. A tab opened
+ * in the background can take longer than `waitForAuth`'s timeout to restore it,
+ * so the editor said "Not signed in" to a person who was signed in (2 Nov 2026).
+ * The error stays honest, and the editor carries on by itself once the sign-in lands.
+ */
+export function whenSignedIn(cb: () => void): () => void {
+  let done = false;
+  const unsubscribe = onAuthStateChanged(auth, (user) => {
+    if (done || !user) return;
+    done = true;
+    unsubscribe();
+    cb();
+  });
+  return unsubscribe;
+}
+
 export function getCurrentUserId(): string | null {
   return auth.currentUser?.uid ?? null;
 }
