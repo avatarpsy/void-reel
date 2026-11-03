@@ -190,6 +190,12 @@ export async function separateLayers(opts: { imageUrl: string; prompt?: string; 
     },
     body: JSON.stringify({ imageUrl: opts.imageUrl, prompt: opts.prompt, resolution: opts.resolution, aspectRatio: opts.aspectRatio, tier: opts.tier }),
   });
+  // A provider failure carries its reason in statusMessage; "image-gen 502"
+  // alone left the agent and the person guessing (3 Nov 2026).
+  if (res.status >= 500 && res.status !== 503) {
+    const why = await res.clone().json().then((j: any) => j?.statusMessage || j?.message).catch(() => '');
+    if (why) throw new Error(String(why));
+  }
   if (!res.ok) await throwImageGenError(res);
   const j = await res.json();
   const urls: string[] = Array.isArray(j.urls) ? j.urls.filter((u: any) => typeof u === 'string' && u) : [];

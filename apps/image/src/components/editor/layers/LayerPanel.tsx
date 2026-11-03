@@ -757,7 +757,7 @@ export function LayerPanel() {
               onClick={() => setLayerSeparationOpen(true)}
               disabled={!hasContent}
               className="p-1.5 rounded text-primary hover:bg-primary/10 disabled:opacity-30 disabled:hover:bg-transparent"
-              title="Separate this page into editable layers with AI (Seedream 5.0 Pro)"
+              title="Separate this page into editable layers with AI (Seedream 5.0)"
             >
               <SquareStack size={15} />
             </button>
