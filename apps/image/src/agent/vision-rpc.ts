@@ -44,6 +44,13 @@ async function renderPageCanvas(
   opts: { maxPx?: number; hideLayerIds?: string[] } = {},
 ): Promise<HTMLCanvasElement> {
   ({ project, page } = await settledPage(project.id, page.id));
+  if (opts.hideLayerIds?.length) {
+    const layers = { ...project.layers };
+    for (const id of opts.hideLayerIds) {
+      if (layers[id]) layers[id] = { ...layers[id], visible: false };
+    }
+    project = { ...project, layers };
+  }
   const maxPx = Math.min(opts.maxPx ?? MAX_VIEW_PX, MAX_VIEW_PX);
   const longest = Math.max(page.size.width, page.size.height) || 1;
   const scale = Math.min(1, maxPx / longest);
@@ -249,8 +256,6 @@ registerImageRpc('voidspace:img-measure', async (msg: any) => {
   const page = resolvePage(project, msg?.pageId);
   if (!page) return { ok: false, reason: 'page_not_found', message: `No page with id ${msg?.pageId}` };
 
-  const canvas = await renderPageCanvas(project, page, { maxPx: msg?.maxPx ?? 1024 });
-
   // A named layer's own box is the usual question ("is my headline readable?"),
   // so accept a layerId as shorthand for its bounds.
   let region = msg?.region;
@@ -262,6 +267,14 @@ registerImageRpc('voidspace:img-measure', async (msg: any) => {
       width: layer.transform.width, height: layer.transform.height,
     };
   }
+
+  // Measure what is BEHIND the layer, not the layer itself. With the text drawn
+  // in, its own white pixels lifted the mean and hid the busy area underneath:
+  // a subline over a figure's hair read as "contrast fine" (3 Nov 2026).
+  const canvas = await renderPageCanvas(project, page, {
+    maxPx: msg?.maxPx ?? 1024,
+    hideLayerIds: msg?.layerId ? [msg.layerId] : undefined,
+  });
 
   const target = region ? cropCanvas(canvas, region, page.size) : canvas;
   const stats = analyseRegion(target);
