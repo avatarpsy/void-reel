@@ -7,5 +7,8 @@ declare module '@3dconnexion/3dconnexionjs' {
     connect(): number;
     create3dmouse(view: Window | HTMLElement, appName: string, options?: number): void;
     delete3dmouse(): void;
+    /** Tell the driver this app is (or is not) the one the 3D mouse drives. */
+    focus(): void;
+    blur(): void;
   }
 }
