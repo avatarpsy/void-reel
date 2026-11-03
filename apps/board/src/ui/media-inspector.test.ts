@@ -11,14 +11,14 @@
  * seam between them: which list an id belongs to, and what the document says
  * after a write.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { makeTestBoard, type TestBoard } from '../blocksuite/test-board';
 import { writeBlockMeta } from '../board/board-meta';
 import { __setToken } from '../board/parent-auth';
 import { takeAsMedia, type ShotTake } from '../shot/model';
 import { addTake, chooseTake, createShots, readShot } from '../shot/shots';
-import { installMediaInspector } from './media-inspector';
+import { downloadName, installMediaInspector } from './media-inspector';
 import type { MountedBoard } from '../blocksuite/editor';
 
 function take(over: Partial<ShotTake> = {}): Omit<ShotTake, 'id'> {
@@ -431,5 +431,46 @@ describe('double-clicking a local picture on the canvas', () => {
     const id = board.store.addBlock('affine:note', { xywh: '[0,0,100,100]', index: 'a2' }, board.pageId);
     expect(await dblclick(id)).toBe(false);
     expect(dialog()).toBeNull();
+  });
+});
+
+/**
+ * Founder, 3 Nov 2026: "when i open an image or music or video, i want to see
+ * the option to download it." The viewer had no way to save what it shows.
+ */
+describe('downloading what is open', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('saves the full-quality file, not the proxy, under its name', async () => {
+    const fetched: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL) => {
+      fetched.push(String(input));
+      return new Response(new Blob(['x'], { type: 'video/mp4' }), { status: 200 });
+    });
+    const saved: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push(this.download);
+    });
+
+    const id = addTake(board.std, shotId, take({ label: 'Wide take 2' }));
+    openTake(readShot(board.std, shotId)!.takes.find(x => x.id === id)!);
+    await settle();
+    click('[data-download]');
+    await settle();
+    await settle();
+
+    expect(fetched).toEqual(['https://example.test/master.mp4']);
+    expect(saved).toEqual(['Wide take 2.mp4']);
+  });
+
+  it('names the file from what it is called and what it is', () => {
+    expect(downloadName('Psy profile picture v1', 'image', 'blob:x', 'image/png')).toBe('Psy profile picture v1.png');
+    // The url's extension wins over the type, ignoring a signed query.
+    expect(downloadName('Hero', 'image', 'https://cdn.test/a/hero.jpg?sig=a.b.c', 'image/webp')).toBe('Hero.jpg');
+    expect(downloadName('Theme', 'audio', 'https://x.test/api/track', 'audio/mpeg')).toBe('Theme.mp3');
+    expect(downloadName('Theme', 'audio', 'blob:y', 'audio/mp4')).toBe('Theme.m4a');
+    // A name that already has one keeps it; characters no disk accepts go.
+    expect(downloadName('sheet.webp', 'image', 'blob:z', 'image/webp')).toBe('sheet.webp');
+    expect(downloadName('a/b: c?', 'video', 'blob:z', 'application/octet-stream')).toBe('a b c.mp4');
   });
 });

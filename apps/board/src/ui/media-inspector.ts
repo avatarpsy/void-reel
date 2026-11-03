@@ -27,6 +27,7 @@ import type { MountedBoard } from '../blocksuite/editor';
 import { toast } from './toast';
 import { readBlockMeta } from '../board/board-meta';
 import { stopInlinePlayback } from '../board/inline-player';
+import { describeFetchFailure, fetchMediaBlob } from '../board/media-fetch';
 import { decodeMediaRef } from '../board/media-ref';
 import { getParentToken, withToken } from '../board/parent-auth';
 import {
@@ -651,6 +652,7 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
         <header>
           <span class="vs-inspect__name">${item.name}</span>
           ${counter}
+          <button type="button" data-download aria-label="Download" title="Download">${DOWNLOAD_ICON}</button>
           <button type="button" data-close aria-label="Close">✕</button>
         </header>
         <div class="vs-inspect__body">
@@ -740,11 +742,49 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
     document.addEventListener('keydown', onKey, true);
   }
 
+  /**
+   * SAVE THE FILE, at full quality, under the name it has here.
+   *
+   * A plain `<a download>` does nothing for a cross-origin url: the browser opens
+   * the file instead of saving it. So the bytes come through `fetchMediaBlob`
+   * (token for our own API, plain or proxied for the storage hosts) or the
+   * device's own store for a local file, and are saved from a blob, which is
+   * always same-origin.
+   */
+  async function download(btn: HTMLButtonElement): Promise<void> {
+    const item = target?.media;
+    if (!item) return;
+    let url = item.url || item.src;
+    btn.disabled = true;
+    try {
+      if (url.startsWith('vs-local:')) {
+        url = await board.workspace.blobSource.native!.previewUrl(decodeURIComponent(url.slice(9)));
+      }
+      const blob = await fetchMediaBlob(url);
+      if (!blob) { toast(describeFetchFailure(url), 'error'); return; }
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = downloadName(item.name, item.kind, url, blob.type);
+      document.body.append(a);
+      a.click();
+      a.remove();
+      // Revoked later, not now: revoking straight away can cancel the save.
+      setTimeout(() => URL.revokeObjectURL(href), 10_000);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'This file could not be downloaded.', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   // ── input ─────────────────────────────────────────────────────────────────
 
   el.addEventListener('click', e => {
     const t = e.target as HTMLElement;
     if (t.closest('[data-close]')) { close(); return; }
+    const dl = t.closest<HTMLButtonElement>('[data-download]');
+    if (dl) { void download(dl); return; }
     if (t.closest('[data-trim-clear]')) { commitTrim({ inSec: null, outSec: null }); return; }
 
     const step = t.closest<HTMLElement>('[data-page]')?.dataset.page;
@@ -923,6 +963,32 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
     close();
     el.remove();
   };
+}
+
+const DOWNLOAD_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
+  stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>`;
+
+/**
+ * The saved file's name: what the item is called here, plus its real extension.
+ *
+ * "Psy profile picture v1" + a PNG → "Psy profile picture v1.png". The url's own
+ * extension wins (ignoring the query, where signed urls keep their dots); then
+ * the type the server sent, so a JPEG does not land on disk as .png.
+ */
+export function downloadName(name: string, kind: ShotMedia['kind'], url: string, mime: string): string {
+  const base = name.replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || kind;
+  if (/\.[a-z0-9]{2,4}$/i.test(base)) return base;
+  const fromUrl = /^https?:/i.test(url) ? url.split('?')[0]!.match(/\.([a-z0-9]{2,4})$/i)?.[1] : undefined;
+  const sub = mime.split(';')[0]!.trim().split('/')[1] ?? '';
+  const fromMime = sub === 'jpeg' ? 'jpg'
+    : sub === 'mpeg' ? 'mp3'
+      : sub === 'quicktime' ? 'mov'
+        : sub === 'x-wav' || sub === 'wave' ? 'wav'
+          : sub === 'mp4' && kind === 'audio' ? 'm4a'
+            : sub === 'octet-stream' ? ''
+              : sub.replace(/[^a-z0-9]/gi, '');
+  const ext = fromUrl || fromMime || (kind === 'image' ? 'png' : kind === 'video' ? 'mp4' : 'mp3');
+  return `${base}.${ext.toLowerCase()}`;
 }
 
 /**

@@ -1217,6 +1217,8 @@ editor-host {
   cursor: pointer;
 }
 .vs-inspect__box header button:hover { color: #fff; background: rgba(255, 255, 255, 0.18); }
+.vs-inspect__box header button svg { display: block; width: 15px; height: 15px; margin: auto; }
+.vs-inspect__box header button:disabled { opacity: 0.5; cursor: progress; }
 
 .vs-inspect__body {
   display: flex;
