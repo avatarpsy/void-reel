@@ -32,9 +32,6 @@ const FB_STORE = 'firebaseLocalStorage';
 const FB_AUTH_PREFIX = 'firebase:authUser:';
 const FB_AUTH_SUFFIX = ':[DEFAULT]';
 
-// Pseudo-project that groups standalone images in the Library, matching the
-// agent image flow's convention (server/utils/agent-tools/create-tools.ts).
-const LIBRARY_PROJECT_ID = 'chat-images';
 
 export class NotSignedInError extends Error {
   constructor() {
@@ -291,26 +288,32 @@ export async function saveImageToVoidspaceLibrary(
   const token = await getVoidspaceIdToken();
   if (!token) throw new NotSignedInError();
 
+  /**
+   * THE MEDIA LIBRARY UPLOAD, the one every editor uses (dedupe, ownership,
+   * storage quota). This posted the raw bytes to `/api/studio/save-render`,
+   * which since the cloud-save change only takes `phase=reserve|commit`, so
+   * every "Save to Voidspace" and every agent `img_save` copy answered 400
+   * (live carousel, 3 Nov 2026). Saving the same bytes twice is one asset, so
+   * a re-save needs no stable file name.
+   */
+  void opts;
   const ext = format === 'jpg' ? 'jpg' : format;
   const safeName = (name || 'image').replace(/[^\w.-]+/g, '-').slice(0, 60) || 'image';
-  const qs = new URLSearchParams({
-    kind: 'image',
-    ext,
-    projectId: LIBRARY_PROJECT_ID,
-    title: name || 'Image',
-  });
-  // Stable filename => the server overwrites the same file on re-save.
-  if (opts.overwrite) qs.set('filename', `imgedit-${safeName}`);
-
-  const res = await fetch(`/api/studio/save-render?${qs.toString()}`, {
+  const body = new FormData();
+  body.append('file', new File([blob], `${safeName}.${ext}`, { type: blob.type || `image/${ext === 'jpg' ? 'jpeg' : ext}` }));
+  const res = await fetch('/api/media-library/upload', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
-    body: blob,
+    headers: { Authorization: `Bearer ${token}` }, // the browser sets the multipart boundary
+    body,
   });
-  if (!res.ok) throw new Error(`save failed (${res.status})`);
+  if (!res.ok) {
+    // The server says why (storage full, unsupported type); "400" alone does not.
+    const why = await res.json().then((j) => j?.statusMessage || j?.message).catch(() => '');
+    throw new Error(why ? String(why) : `save failed (${res.status})`);
+  }
   const j = await res.json();
-  if (!j.localServeUrl) throw new Error('save returned no url');
-  return { url: j.localServeUrl, permanentUrl: j.localServeUrl };
+  if (!j?.url) throw new Error('save returned no url');
+  return { url: j.url, permanentUrl: j.url };
 }
 
 /**
