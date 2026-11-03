@@ -267,7 +267,7 @@ export function fitViewport(
 }
 
 /** The box around everything on the canvas, or null on an empty board. */
-function contentBounds(gfx: { gfxElements?: Array<{ xywh?: string }> } | undefined): Box | null {
+export function contentBounds(gfx: { gfxElements?: Array<{ xywh?: string }> } | undefined): Box | null {
   let out: Box | null = null;
   for (const el of gfx?.gfxElements ?? []) {
     let b: number[];

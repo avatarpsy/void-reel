@@ -53,6 +53,7 @@ import { installMediaInspector } from './ui/media-inspector';
 import { installCanvasMenu } from './ui/canvas-menu';
 import { installPendingMedia } from './ui/pending-media';
 import { installSpacePan } from './ui/space-pan';
+import { installSpaceMouse } from './ui/space-mouse';
 import { installCanvasFocus } from './ui/canvas-focus';
 import { installHistoryKeys } from './ui/history-keys';
 import { installPen } from './ui/pen';
@@ -267,7 +268,7 @@ async function boot(): Promise<void> {
     });
     if (readOnly) {
       document.getElementById('board-boot')?.setAttribute('hidden', '');
-      installSpacePan(board, root); installViewportAnchor(root); installFrameTitleScale(board.std);
+      installSpacePan(board, root); installSpaceMouse(board); installViewportAnchor(root); installFrameTitleScale(board.std);
       // A viewer can still open a sheet full size — read only.
       installToasts(root);
       const viewerSheets = installSheetFocus(board, root, { makeCards: () => {} });
@@ -414,6 +415,8 @@ async function boot(): Promise<void> {
   // Hold space and drag to pan — a gesture every other canvas tool has and
   // BlockSuite does not implement at all. See space-pan.ts.
   installSpacePan(board, chromeHost);
+  // Pan and zoom with a 3Dconnexion SpaceMouse, through its own driver.
+  installSpaceMouse(board);
 
   // The keyboard half of pen work. Lifting the pen off the tablet fires
   // `pointerleave` on the editor host, which is how BlockSuite decides its

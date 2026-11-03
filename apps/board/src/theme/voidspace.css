@@ -383,6 +383,8 @@ editor-host {
 .vs-board-btn:hover { background: var(--affine-hover-color); color: var(--vs-text); }
 .vs-board-btn:active { transform: translateY(0.5px); }
 .vs-board-icon { padding: 0; width: 32px; justify-content: center; }
+/* The SpaceMouse button while a 3D mouse is connected. */
+.vs-board-btn[data-on] { color: var(--vs-accent-b); }
 .vs-board-bar { max-width: calc(100% - 24px); white-space: nowrap; }
 .vs-board-bar .vs-board-btn { flex-shrink: 0; }
 @media (max-width: 900px) {

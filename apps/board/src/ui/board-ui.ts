@@ -26,6 +26,7 @@ import { createShots, readShots } from '../shot/shots';
 import { readyTakes } from '../shot/model';
 import { installBoardFullscreen, installChromeAutohide } from './chrome-autohide';
 import { fitBoard, zoomBoardBy } from './viewport';
+import { connectSpaceMouse, SPACE_MOUSE_CREDIT, SPACE_MOUSE_EVENT } from './space-mouse';
 import { installToolbarLabels } from './toolbar-labels';
 import { requestOpenDocument } from '../document/toolbar';
 import { copyBlockLink } from './copy-link';
@@ -37,6 +38,8 @@ const ICONS = {
   plus: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>',
   minus: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 8h9"/></svg>',
   fit: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4"/></svg>',
+  // A 3D mouse from the side: the cap you push, on its base.
+  spaceMouse: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="8" cy="5.2" rx="3.6" ry="1.8"/><path d="M4.4 5.2v2.4c0 1 1.6 1.8 3.6 1.8s3.6-.8 3.6-1.8V5.2"/><path d="M2 10.6v1.2c0 1.3 2.7 2.4 6 2.4s6-1.1 6-2.4v-1.2c0 1.3-2.7 2.4-6 2.4s-6-1.1-6-2.4z"/></svg>',
   expand: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H14v4.5M6.5 14H2V9.5M14 2l-5 5M2 14l5-5"/></svg>',
   collapse: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6.5H9V2M2.5 9.5H7V14M9 6.5l5-5M7 9.5l-5 5"/></svg>',
   undo: '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h7a3 3 0 0 1 0 6H7"/><path d="M6 5 3 8l3 3"/></svg>',
@@ -143,6 +146,8 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     <button type="button" class="vs-board-btn vs-board-zoom vs-board-zoomstep" data-act="zoom-reset" title="Zoom to 100%" aria-label="Zoom to 100%" data-zoom>100%</button>
     <button type="button" class="vs-board-btn vs-board-icon vs-board-zoomstep" data-act="zoom-in" title="Zoom in" aria-label="Zoom in">${ICONS.plus}</button>
     <button type="button" class="vs-board-btn vs-board-icon" data-act="focus" title="Focus mode — fill the screen (Esc to leave)" aria-label="Focus mode — fill the screen">${ICONS.expand}</button>
+    <!-- A 3Dconnexion SpaceMouse: desktop only. Lit while connected; see ui/space-mouse.ts. -->
+    <button type="button" class="vs-board-btn vs-board-icon" data-act="space-mouse" aria-pressed="false"${window.matchMedia?.('(pointer: fine)').matches ? '' : ' hidden'}>${ICONS.spaceMouse}</button>
     <span class="vs-board-sep"></span>
     <!--
       NO "NEW DOCUMENT" BUTTON HERE.
@@ -430,6 +435,33 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     chrome.reveal();
   });
 
+  /**
+   * THE SPACEMOUSE BUTTON. The first click is where Chrome may ask to reach the
+   * 3Dconnexion driver on this computer; after that the board connects by itself
+   * and the button only shows that it has. The tooltip carries the credit the
+   * SDK licence requires.
+   */
+  const mouseBtn = bar.querySelector<HTMLElement>('[data-act="space-mouse"]')!;
+  const paintMouse = (on: boolean): void => {
+    mouseBtn.toggleAttribute('data-on', on);
+    mouseBtn.setAttribute('aria-pressed', String(on));
+    mouseBtn.setAttribute('aria-label', on ? 'SpaceMouse connected' : 'Connect a SpaceMouse');
+    mouseBtn.title = (on
+      ? 'SpaceMouse connected — move the cap to pan, push or pull it to zoom.'
+      : 'Connect a 3Dconnexion SpaceMouse. Chrome asks once to let the board reach its driver.')
+      + `\n\n${SPACE_MOUSE_CREDIT}`;
+  };
+  paintMouse(false);
+  const onMouseState = (e: Event) => paintMouse((e as CustomEvent<boolean>).detail);
+  document.addEventListener(SPACE_MOUSE_EVENT, onMouseState);
+  async function connectMouse(): Promise<void> {
+    if (mouseBtn.hasAttribute('data-on')) return;
+    const ok = await connectSpaceMouse();
+    const { toast } = await import('./toast');
+    if (ok) toast('SpaceMouse connected.', 'info');
+    else toast('No SpaceMouse answered. It needs 3Dconnexion’s driver (3DxWare 10) running, and Chrome’s permission to reach it allowed.', 'error');
+  }
+
   const onClick = (e: MouseEvent) => {
     const tpl = (e.target as HTMLElement).closest<HTMLElement>('[data-sheet-template]')?.dataset.sheetTemplate;
     if (tpl) {
@@ -463,6 +495,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
       case 'history': window.parent.postMessage({ type: 'voidspace:collaboration-history-open' }, location.origin); break;
       case 'redo': board.store.redo(); break;
       case 'fit': fitBoard(); break;
+      case 'space-mouse': void connectMouse(); break;
       case 'zoom-out': zoomBoardBy(1 / 1.25); break;
       case 'zoom-in': zoomBoardBy(1.25); break;
       case 'zoom-reset': zoomBoardBy(1 / (gfx.viewport.zoom || 1)); break;
@@ -781,6 +814,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     document.removeEventListener('dblclick', onWidgetDblClick, true);
     stopModels();
     stopFullscreenWatch();
+    document.removeEventListener(SPACE_MOUSE_EVENT, onMouseState);
     window.removeEventListener('message', onParentMessage);
     fullscreen.destroy();
     chrome.destroy();

@@ -20,6 +20,9 @@ importers:
 
   apps/board:
     dependencies:
+      '@3dconnexion/3dconnexionjs':
+        specifier: 0.8.1
+        version: 0.8.1
       '@blocksuite/affine':
         specifier: 0.22.4
         version: 0.22.4(@types/debug@4.1.13)(@types/node@24.13.6)(@types/react@18.3.27)(babel-plugin-macros@3.1.0)(change-case@4.1.2)(happy-dom@20.11.1)(jsdom@24.1.3)(react@18.3.1)(yjs@13.6.31)
@@ -583,6 +586,9 @@ importers:
         version: 5.9.3
 
 packages:
+
+  '@3dconnexion/3dconnexionjs@0.8.1':
+    resolution: {integrity: sha512-cQ3eCbIH9u1V9sFA+y+2ZmQzYddMC5oSOUKkWqETqfFFbFXtsesazTZ92tkWxJVndhMTumkGvMW7IyWJ1op59g==}
 
   '@adobe/css-tools@4.4.4':
     resolution: {integrity: sha512-Elp+iwUx5rN5+Y8xLt5/GRoG20WGoDCQ/1Fb+1LiGtvwbDavuSk0jhD/eZdckHAuzcDzccnkv+rEjyWfRx18gg==}
@@ -5474,6 +5480,8 @@ packages:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
 
 snapshots:
+
+  '@3dconnexion/3dconnexionjs@0.8.1': {}
 
   '@adobe/css-tools@4.4.4': {}
 
