@@ -1652,3 +1652,32 @@ registerImageRpc('voidspace:img-export', async (msg: any) => {
 
 // Marks this file a module; every handler above registers by side effect.
 export {};
+
+/**
+ * Split a page's finished picture into layers (Seedream 5 layer decomposition),
+ * the same path as the Layers panel's "Separate into layers" button. Generated
+ * carousel slides become editable this way (3 Nov 2026). Paid per layer found;
+ * the agent's `img_separate_layers` is a gated `spend` tool.
+ */
+registerImageRpc('voidspace:img-separate-layers', async (msg: any) => {
+  const store = useProjectStore.getState();
+  const project = store.project;
+  if (!project) return { ok: false, reason: 'no_project', message: 'No image project is open.' };
+  const page = msg?.pageId ? project.artboards.find((a) => a.id === msg.pageId) : null;
+  if (msg?.pageId && !page) return { ok: false, reason: 'page_not_found', message: `No page with id ${msg.pageId}` };
+  if (page && page.id !== store.selectedArtboardId) store.selectArtboard(page.id);
+  const tier = msg?.tier === 'pro' ? 'pro' : 'flash';
+  try {
+    const { separateArtboardIntoLayers } = await import('../services/layer-separation');
+    const layers = await separateArtboardIntoLayers({
+      tier,
+      resolution: tier === 'pro' ? '2K' : '1K',
+      prompt: typeof msg?.prompt === 'string' && msg.prompt.trim() ? msg.prompt.trim() : undefined,
+    });
+    return { ok: true, layers, pageId: useProjectStore.getState().selectedArtboardId, tier,
+      note: 'New layers are on top; the original picture is hidden underneath. Read the canvas before editing.' };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { ok: false, reason: /credit/i.test(message) ? 'insufficient_credits' : 'separate_failed', message };
+  }
+});

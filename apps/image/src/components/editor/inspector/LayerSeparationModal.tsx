@@ -17,7 +17,7 @@ export function LayerSeparationModal() {
   const showNotification = useUIStore((s) => s.showNotification);
 
   const [prompt, setPrompt] = useState('');
-  const [quality, setQuality] = useState('2K');
+  const [tier, setTier] = useState<'flash' | 'pro'>('flash');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [credits, setCredits] = useState<{ available?: number; required?: number; subscribed: boolean; locked?: boolean } | null>(null);
@@ -29,7 +29,7 @@ export function LayerSeparationModal() {
     setBusy(true);
     setError(null);
     try {
-      const n = await separateArtboardIntoLayers({ prompt: prompt.trim() || undefined, resolution: quality });
+      const n = await separateArtboardIntoLayers({ prompt: prompt.trim() || undefined, tier, resolution: tier === 'pro' ? '2K' : '1K' });
       showNotification('success', `Separated into ${n} layer${n === 1 ? '' : 's'}`);
       setOpen(false);
       setPrompt('');
@@ -65,7 +65,7 @@ export function LayerSeparationModal() {
 
         <div className="p-4 space-y-4">
           <p className="text-[11px] text-muted-foreground">
-            Seedream 5.0 Pro splits this page into its parts — background, subject, text and decorations — and imports each as its own editable layer. The original stays (hidden).
+            Seedream 5.0 splits this page into its parts (background, subject, text, decorations) and imports each as its own editable layer. The original stays (hidden). You pay per layer it finds.
           </p>
 
           <div className="space-y-1.5">
@@ -79,17 +79,17 @@ export function LayerSeparationModal() {
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] font-medium text-muted-foreground">Quality</label>
+            <label className="text-[11px] font-medium text-muted-foreground">Model</label>
             <div className="flex gap-1 p-0.5 bg-secondary rounded-lg">
-              {['1K', '2K'].map((r) => (
+              {([['flash', 'Flash · about 2 cr a layer'], ['pro', 'Pro 2K · about 8 cr a layer']] as const).map(([t, label]) => (
                 <button
-                  key={r}
-                  onClick={() => setQuality(r)}
+                  key={t}
+                  onClick={() => setTier(t)}
                   className={`flex-1 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                    quality === r ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                    tier === t ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  {r}{r === '1K' ? ' · Basic' : ' · High'}
+                  {label}
                 </button>
               ))}
             </div>

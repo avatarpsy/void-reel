@@ -18,14 +18,11 @@ import {
 
 type FilterType = 'all' | LayerType;
 
-// Seedream 5 Pro "separate into layers": the full pipeline (flatten → upload →
-// /api/studio/seedream-layers → import each returned image as a layer) is wired
-// and correct, but kie/Seedream currently returns a SINGLE image (no multi-layer
-// output shipped by the provider yet). Keep the button hidden so users aren't
-// charged for a non-separation; flip to true the moment the provider returns
-// multiple layer images — no other change needed (pickResultUrls already returns
-// all urls and the client imports each).
-const LAYER_SEPARATION_ENABLED = false;
+// "Separate into layers" (flatten → upload → /api/studio/seedream-layers →
+// import each returned image as a layer). Switched on 3 Nov 2026, when Kie
+// shipped the Seedream 5 layer-decomposition models: generated carousel slides
+// are split here when someone wants to edit one.
+const LAYER_SEPARATION_ENABLED = true;
 
 const LAYER_TYPE_ICONS: Record<LayerType, React.ReactNode> = {
   image: <Image size={12} />,

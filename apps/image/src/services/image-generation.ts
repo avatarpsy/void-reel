@@ -178,7 +178,7 @@ export async function generateStudioImage(opts: GenerateImageOpts): Promise<stri
  * generation (402 credits / 403 locked / 503 busy). Returns the raw result URLs
  * (the caller fetches each via the media-proxy and imports it as a layer).
  */
-export async function separateLayers(opts: { imageUrl: string; prompt?: string; resolution?: string; aspectRatio?: string }): Promise<string[]> {
+export async function separateLayers(opts: { imageUrl: string; prompt?: string; resolution?: string; aspectRatio?: string; tier?: 'flash' | 'pro' }): Promise<string[]> {
   const token = await getVoidspaceIdToken();
   if (!token) throw new NotSignedInError();
   const res = await fetch('/api/studio/seedream-layers', {
@@ -188,7 +188,7 @@ export async function separateLayers(opts: { imageUrl: string; prompt?: string; 
       'Content-Type': 'application/json',
       'Idempotency-Key': mintIdempotencyKey('img-editor-layers'),
     },
-    body: JSON.stringify({ imageUrl: opts.imageUrl, prompt: opts.prompt, resolution: opts.resolution, aspectRatio: opts.aspectRatio }),
+    body: JSON.stringify({ imageUrl: opts.imageUrl, prompt: opts.prompt, resolution: opts.resolution, aspectRatio: opts.aspectRatio, tier: opts.tier }),
   });
   if (!res.ok) await throwImageGenError(res);
   const j = await res.json();

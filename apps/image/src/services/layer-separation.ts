@@ -15,7 +15,7 @@ import type { MediaAsset } from '../types/project';
 
 // Seedream 5 Pro's supported aspect ratios (no `auto`); the layer output must
 // use one of these, so we snap the artboard's shape to the nearest.
-const SEEDREAM_ASPECTS = ['1:1', '4:3', '3:4', '16:9', '9:16', '2:3', '3:2'];
+const SEEDREAM_ASPECTS = ['1:1', '4:3', '3:4', '16:9', '9:16', '2:3', '3:2', '21:9'];
 
 /** Route remote result URLs through the same-origin CORS proxy so the editor
  *  can fetch their bytes without a taint/CORS failure. */
@@ -67,7 +67,7 @@ async function urlToLayerAsset(url: string, index: number): Promise<MediaAsset> 
  * Separate the current artboard into layers. Returns the number of layers
  * imported. Throws on failure (caller shows the error / credits popup).
  */
-export async function separateArtboardIntoLayers(opts: { prompt?: string; resolution?: string } = {}): Promise<number> {
+export async function separateArtboardIntoLayers(opts: { prompt?: string; resolution?: string; tier?: 'flash' | 'pro' } = {}): Promise<number> {
   const P = useProjectStore.getState();
   const project = P.project;
   if (!project) throw new Error('No project open');
@@ -82,7 +82,7 @@ export async function separateArtboardIntoLayers(opts: { prompt?: string; resolu
   const publicUrl = await uploadReferenceImage(file);
 
   const aspectRatio = sizeToAspectRatio(artboard.size.width, artboard.size.height, SEEDREAM_ASPECTS);
-  const urls = await separateLayers({ imageUrl: publicUrl, prompt: opts.prompt, resolution: opts.resolution, aspectRatio });
+  const urls = await separateLayers({ imageUrl: publicUrl, prompt: opts.prompt, resolution: opts.resolution, aspectRatio, tier: opts.tier });
 
   // Hide the source layers (non-destructive) so the separated layers are shown.
   const originalIds = [...artboard.layerIds];
