@@ -178,7 +178,10 @@ export async function generateStudioImage(opts: GenerateImageOpts): Promise<stri
  * generation (402 credits / 403 locked / 503 busy). Returns the raw result URLs
  * (the caller fetches each via the media-proxy and imports it as a layer).
  */
-export async function separateLayers(opts: { imageUrl: string; prompt?: string; resolution?: string; aspectRatio?: string; tier?: 'flash' | 'pro' }): Promise<string[]> {
+/** One decomposed layer: `box` is [x1, y1, x2, y2] on a 0-1000 scale of the page. */
+export interface SeparatedLayer { url: string; name?: string; box?: [number, number, number, number] }
+
+export async function separateLayers(opts: { imageUrl: string; prompt?: string; resolution?: string; aspectRatio?: string; tier?: 'flash' | 'pro' }): Promise<SeparatedLayer[]> {
   const token = await getVoidspaceIdToken();
   if (!token) throw new NotSignedInError();
   const res = await fetch('/api/studio/seedream-layers', {
@@ -198,9 +201,11 @@ export async function separateLayers(opts: { imageUrl: string; prompt?: string; 
   }
   if (!res.ok) await throwImageGenError(res);
   const j = await res.json();
-  const urls: string[] = Array.isArray(j.urls) ? j.urls.filter((u: any) => typeof u === 'string' && u) : [];
-  if (!urls.length) throw new Error('Layer separation returned no images');
-  return urls;
+  const layers: SeparatedLayer[] = Array.isArray(j.layers) && j.layers.length
+    ? j.layers.filter((l: any) => typeof l?.url === 'string' && l.url)
+    : (Array.isArray(j.urls) ? j.urls : []).filter((u: any) => typeof u === 'string' && u).map((url: string) => ({ url }));
+  if (!layers.length) throw new Error('Layer separation returned no images');
+  return layers;
 }
 
 /** Credit situation for the out-of-credits popup (subscribed → top up). */

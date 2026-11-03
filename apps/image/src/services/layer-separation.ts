@@ -82,17 +82,26 @@ export async function separateArtboardIntoLayers(opts: { prompt?: string; resolu
   const publicUrl = await uploadReferenceImage(file);
 
   const aspectRatio = sizeToAspectRatio(artboard.size.width, artboard.size.height, SEEDREAM_ASPECTS);
-  const urls = await separateLayers({ imageUrl: publicUrl, prompt: opts.prompt, resolution: opts.resolution, aspectRatio, tier: opts.tier });
+  const layers = await separateLayers({ imageUrl: publicUrl, prompt: opts.prompt, resolution: opts.resolution, aspectRatio, tier: opts.tier });
 
   // Hide the source layers (non-destructive) so the separated layers are shown.
   const originalIds = [...artboard.layerIds];
   for (const lid of originalIds) P.updateLayer(lid, { visible: false });
 
-  // Import each returned image full-bleed, stacked (returned order preserved).
-  for (let i = 0; i < urls.length; i++) {
-    const asset = await urlToLayerAsset(urls[i], i);
+  // Bottom to top: the base covers the page; every other layer comes back
+  // CROPPED to its element, with a [x1, y1, x2, y2] box on a 0-1000 scale of the
+  // page, so it goes exactly there (stretched full-bleed, a caption filled the
+  // whole slide).
+  const W = artboard.size.width, H = artboard.size.height;
+  for (let i = 0; i < layers.length; i++) {
+    const asset = await urlToLayerAsset(layers[i].url, i);
+    if (layers[i].name) asset.name = layers[i].name!;
     P.addAsset(asset);
-    P.addImageLayer(asset.id, { x: 0, y: 0, width: artboard.size.width, height: artboard.size.height });
+    const b = layers[i].box;
+    const rect = b
+      ? { x: (b[0] / 1000) * W, y: (b[1] / 1000) * H, width: ((b[2] - b[0]) / 1000) * W, height: ((b[3] - b[1]) / 1000) * H }
+      : { x: 0, y: 0, width: W, height: H };
+    P.addImageLayer(asset.id, rect);
   }
-  return urls.length;
+  return layers.length;
 }
