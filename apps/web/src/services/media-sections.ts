@@ -95,7 +95,28 @@ export function recentRecordings(
   items: ReadonlyArray<SectionItem & { id: string; name?: string; type?: string; metadata?: { duration?: number } | null }>,
   limit = 20,
 ): RecordingSummary[] {
-  const own = items.filter((m) => m.category === RECORDINGS_CATEGORY);
+  return recentInSection(items, RECORDINGS_CATEGORY, limit);
+}
+
+/**
+ * Files the person brought in themselves (Media → Imported: dropped, picked or
+ * uploaded), newest first, for read_tracks `imported`. Without it the agent
+ * could not find "the video I just added".
+ */
+export function recentImports(
+  items: ReadonlyArray<SectionItem & { id: string; name?: string; type?: string; metadata?: { duration?: number } | null }>,
+  limit = 20,
+): RecordingSummary[] {
+  return recentInSection(items, IMPORTED_CATEGORY, limit);
+}
+
+function recentInSection(
+  items: ReadonlyArray<SectionItem & { id: string; name?: string; type?: string; metadata?: { duration?: number } | null }>,
+  section: string,
+  limit: number,
+): RecordingSummary[] {
+  const own = items.filter((m) => sectionOf(m) === section);
+  // Newest first in both sections, whatever order the Media tab shows.
   return sortSectionItems(RECORDINGS_CATEGORY, [...own], (m) => String(m.name ?? ""))
     .slice(0, limit)
     .map((m) => ({

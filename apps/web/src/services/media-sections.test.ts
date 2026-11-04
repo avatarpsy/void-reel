@@ -60,3 +60,15 @@ describe("recentRecordings", () => {
     ]);
   });
 });
+
+describe("recentImports", () => {
+  it("lists what the person imported (no category counts), newest first", async () => {
+    const { recentImports } = await import("./media-sections");
+    const out = recentImports([
+      { id: "a", name: "clip.mp4", type: "video", addedAt: 2 },
+      { id: "b", name: "take", type: "video", category: "Recordings", addedAt: 9 },
+      { id: "c", name: "photo.jpg", type: "image", category: "Imported", addedAt: 7 },
+    ]);
+    expect(out.map((m) => m.mediaId)).toEqual(["c", "a"]);
+  });
+});

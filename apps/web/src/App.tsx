@@ -13,7 +13,7 @@ import { liveSwapAuthority, LIVE_SWAP_AUTHORITY_TTL_MS, normSwapUrl, recordLiveS
 import { planTakeWindow } from "./services/replace-clip-take";
 import { ensureUrlMedia } from "./services/url-media";
 import { applyBoardUpdatesFor, isBoardLinkedClip, linkClipToShot, markBoardProjectReady, whenBoardProjectReady, type BoardUpdate } from "./services/board-updates";
-import { RECORDINGS_CATEGORY, recentRecordings } from "./services/media-sections";
+import { RECORDINGS_CATEGORY, recentImports, recentRecordings } from "./services/media-sections";
 const SharedVideo = lazy(() => import('./SharedVideo'));
 import { sharedProjectId, installSharePreparation } from '@openreel/asset-browser';
 import { useVoidspaceStore } from "./stores/voidspace-store";
@@ -1140,6 +1140,8 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 // The person's own takes (Media → Recordings), newest first,
                 // so the agent can find "my recording" and place it by mediaId.
                 recordings: recentRecordings((proj.mediaLibrary?.items ?? []) as any),
+                // What they imported themselves (Media → Imported), same shape.
+                imported: recentImports((proj.mediaLibrary?.items ?? []) as any),
                 textClipCount: captionClips.length,
                 // WHERE THIS FILM CAME FROM. Empty for a project that was not
                 // compiled from a storyboard, which is how the host page knows
