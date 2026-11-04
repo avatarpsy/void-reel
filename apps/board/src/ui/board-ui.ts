@@ -796,7 +796,9 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     e.preventDefault(); e.stopPropagation();
     // Drop the word the first click may have selected inside the note.
     document.getSelection()?.removeAllRanges();
-    requestOpenDocument(id);
+    // Opened where it was clicked: reading, you double-click the word you
+    // want to change, and the page must not jump to its top (founder, 4 Nov 2026).
+    requestOpenDocument(id, { at: { x: e.clientX, y: e.clientY } });
   };
   document.addEventListener('dblclick', onWidgetDblClick, true);
 

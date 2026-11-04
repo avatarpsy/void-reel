@@ -268,9 +268,64 @@ export function installDocumentFocus(
       keepCaretInView(document);
     });
   };
+  /**
+   * ── BACKSPACE EDITS THE TEXT, IT NEVER DELETES THE DOCUMENT (founder, 4 Nov 2026) ──
+   * "When I'm editing and press Backspace, the document gets deleted." The
+   * board has two ideas of what is selected: the caret in the text, and the
+   * NOTE as an object on the canvas. A click that lands on the page selects the
+   * note as an object (`editing: false`) while the caret still blinks in a
+   * line, and on a canvas Backspace means "delete the selected object". So the
+   * first Backspace removed the whole document. While a document is open it
+   * is being written in, never arranged: the note is marked as being edited
+   * before the key reaches the canvas (this listens in the capture phase,
+   * ahead of BlockSuite's dispatcher), and the canvas's delete stands down.
+   * The text editor still gets the key, so the character, the empty line or
+   * the selected image inside the document goes, the way it should.
+   */
+  const onDeleteKey = (e: KeyboardEvent) => {
+    if (!noteId || (e.key !== 'Backspace' && e.key !== 'Delete')) return;
+    // Our own bar's name field is not on the canvas.
+    if (el.contains(e.target as Node)) return;
+    try {
+      const sel: any = board.std.get(GfxControllerIdentifier).selection;
+      if (!sel.editing) sel.set({ elements: [noteId], editing: true });
+    } catch { /* no selection manager: nothing on the canvas can delete either */ }
+  };
+
+  /**
+   * The caret at a point of the page, given in BOARD units so it survives the
+   * view moving. Placed once the note has been drawn at its new size, and put
+   * back if the board's own handling of the double-click clears it.
+   */
+  const caretAtBoardPoint = (id: string, [mx, my]: [number, number]) => {
+    const place = (): boolean => {
+      if (noteId !== id) return true;
+      const noteEl = document.querySelector(`affine-edgeless-note[data-block-id="${id}"]`);
+      const vp: any = board.std.get(GfxControllerIdentifier).viewport;
+      if (!noteEl || typeof vp?.toViewCoord !== 'function') return false;
+      const [vx, vy] = vp.toViewCoord(mx, my);
+      placeCaretNear(noteEl, vx + (vp.left ?? 0), vy + (vp.top ?? 0));
+      return inLine();
+    };
+    const inLine = () => {
+      const s = document.getSelection();
+      const end = s?.rangeCount ? s.getRangeAt(0).endContainer : null;
+      return !!(end && (end.nodeType === 1 ? end as Element : end.parentElement)?.closest('[data-v-root]'));
+    };
+    let tries = 0;
+    const again = () => {
+      if (place()) {
+        // Once more after the board has settled the double-click, if it took the caret away.
+        setTimeout(() => { if (noteId === id && !inLine()) place(); }, 250);
+        return;
+      }
+      if (++tries < 4) setTimeout(again, 80);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(again));
+  };
   let exporting = false;
 
-  const title = (): string => (noteId ? documentTitle(board, noteId) : '');
+  const title =(): string => (noteId ? documentTitle(board, noteId) : '');
 
   const menuEl = (): HTMLElement | null => el.querySelector('[data-menu]');
   const nameEl = (): HTMLInputElement | null => el.querySelector('[data-name]');
@@ -375,11 +430,18 @@ export function installDocumentFocus(
   /** Back to the board view the page was opened from (`focusOnPage`). */
   let backToBoard: (() => void) | null = null;
 
-  function open(id: string, opts: { focusName?: boolean } = {}): void {
+  function open(id: string, opts: { focusName?: boolean; at?: { x: number; y: number } } = {}): void {
     const bounds = boundsOf(board, id);
     if (!bounds) {
       toast('That document is not on the board any more.', 'error');
       return;
+    }
+    // The double-clicked spot, on the board, read BEFORE the view moves.
+    const vp: any = board.std.get(GfxControllerIdentifier).viewport;
+    let at: { model: [number, number]; viewY: number } | null = null;
+    if (opts.at && !noteId && typeof vp?.toModelCoordFromClientCoord === 'function') {
+      const [mx, my] = vp.toModelCoordFromClientCoord([opts.at.x, opts.at.y]);
+      at = { model: [mx, my], viewY: opts.at.y - (vp.top ?? 0) };
     }
     noteId = id;
     paint();
@@ -418,10 +480,14 @@ export function installDocumentFocus(
 
     // Going from one document straight to another keeps the FIRST way back:
     // the board, not the page that was open a moment ago.
-    const back = focusOnPage(bounds) ?? null;
+    const back = focusOnPage(bounds, at
+      ? { smooth: false, anchor: { modelY: at.model[1], viewY: at.viewY } }
+      : {}) ?? null;
     if (!backToBoard) backToBoard = back;
+    if (at) caretAtBoardPoint(id, at.model);
     document.addEventListener('selectionchange', onCaretMove);
     document.addEventListener('keydown', onZoomKey, true);
+    document.addEventListener('keydown', onDeleteKey, true);
     // CAPTURE: on the note's background the board stops the click before it
     // bubbles — exactly the clicks (margins, gaps) this exists for.
     document.addEventListener('click', onPageClick, true);
@@ -453,6 +519,7 @@ export function installDocumentFocus(
          */
         bounds: () => boundsOf(board, id),
         onZoomOutPastFloor: () => close(),
+        atSpot: !!at,
       },
     );
 
@@ -531,6 +598,7 @@ export function installDocumentFocus(
     titleSub = null;
     document.removeEventListener('selectionchange', onCaretMove);
     document.removeEventListener('keydown', onZoomKey, true);
+    document.removeEventListener('keydown', onDeleteKey, true);
     document.removeEventListener('click', onPageClick, true);
     surfaceGate?.();
   }
@@ -594,8 +662,8 @@ export function installDocumentFocus(
    * are opened the same way and neither reaches into the other.
    */
   const onOpenRequest = (e: Event) => {
-    const detail = (e as CustomEvent<{ noteId?: string; focusName?: boolean }>).detail;
-    if (detail?.noteId) open(detail.noteId, { focusName: detail.focusName });
+    const detail = (e as CustomEvent<{ noteId?: string; focusName?: boolean; at?: { x: number; y: number } }>).detail;
+    if (detail?.noteId) open(detail.noteId, { focusName: detail.focusName, at: detail.at });
   };
   // On `document`, not the container: the request now comes from AFFiNE's
   // contextual toolbar, which is inside the EDITOR host and so never bubbles
@@ -660,6 +728,7 @@ export function installDocumentFocus(
       titleSub?.unsubscribe?.();
       document.removeEventListener('selectionchange', onCaretMove);
     document.removeEventListener('keydown', onZoomKey, true);
+    document.removeEventListener('keydown', onDeleteKey, true);
     document.removeEventListener('click', onPageClick, true);
       surfaceGate?.();
       // Torn down mid-focus, the hold would outlive the mode that owns it

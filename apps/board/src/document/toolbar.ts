@@ -29,6 +29,12 @@ export interface OpenDocumentOptions {
    * reaching into another component's DOM to find an input.
    */
   focusName?: boolean;
+  /**
+   * Where the person double-clicked, in client pixels. The page opens with
+   * that spot still under the pointer and the caret on the word there, rather
+   * than at the top of the document.
+   */
+  at?: { x: number; y: number };
 }
 
 /** Raise the intent. The overlay owns itself; nothing here knows about it. */
