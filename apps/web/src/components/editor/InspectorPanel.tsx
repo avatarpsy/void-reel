@@ -3,7 +3,7 @@ import { ChevronDown, Zap, Captions, Loader2 } from "lucide-react";
 import { useProjectStore } from "../../stores/project-store";
 import { useUIStore } from "../../stores/ui-store";
 import { useEngineStore } from "../../stores/engine-store";
-import type { Transform, FitMode, Clip } from "@openreel/core";
+import type { Transform, FitMode, Clip, Subtitle } from "@openreel/core";
 import {
   ChromaKeyEngine,
   initializeTranscriptionService,
@@ -52,6 +52,7 @@ import {
   SunoAudioPanel,
   CaptionStylePanel,
 } from "./inspector";
+import { captionsForPieces, sourceSpans } from "../../services/caption-pieces";
 import {
   transcribeViaVoidspace,
   isVoidspaceTranscribeAvailable,
@@ -549,19 +550,45 @@ export const InspectorPanel: React.FC = () => {
         throw new Error("Could not find clip data");
       }
 
-      const subtitles = await transcriptionService.transcribeClip(
-        regularClip,
-        mediaItem,
-        setTranscriptionProgress,
-        { maxWordsPerCut },
+      // Every piece of this take that plays: after a cut by words the take is
+      // several clips of the same file, and all of them need captions.
+      const pieces: Clip[] = [regularClip];
+      for (const t of project.timeline.tracks) {
+        if (t.hidden || t.muted) continue;
+        for (const c of t.clips) {
+          if (c.id !== regularClip.id && c.mediaId === regularClip.mediaId) pieces.push(c);
+        }
+      }
+
+      // One transcription per stretch of the file the pieces come from (one
+      // call for a take; the 1-minute floor is paid once, not per piece).
+      const sourceSubs: Subtitle[] = [];
+      for (const span of sourceSpans(pieces)) {
+        const part = await transcriptionService.transcribeClip(
+          {
+            ...regularClip,
+            startTime: span.from,
+            inPoint: span.from,
+            outPoint: span.to,
+            duration: span.to - span.from,
+          },
+          mediaItem,
+          setTranscriptionProgress,
+          { maxWordsPerCut },
+        );
+        sourceSubs.push(...part);
+      }
+      let n = 0;
+      const subtitles = captionsForPieces(
+        sourceSubs,
+        pieces,
+        () => `sub-${Date.now().toString(36)}-${n++}`,
       );
 
-      // Replace, don't append: clear existing caption clips overlapping THIS
-      // clip's span so re-generating (e.g. trying different styles) doesn't
-      // stack duplicate/overlapping captions — which rendered as glitchy
-      // fragments on the timeline.
-      const clipStart = regularClip.startTime;
-      const clipEnd = regularClip.startTime + regularClip.duration;
+      // Replace, don't append: clear the old captions over these pieces so
+      // re-generating (e.g. trying different styles) doesn't stack duplicates.
+      // Only captions: a title on the captions track has no caption words and
+      // stays.
       const captionTrackIds = new Set(
         project.timeline.tracks
           .filter(
@@ -571,14 +598,13 @@ export const InspectorPanel: React.FC = () => {
           )
           .map((t) => t.id),
       );
+      const overPiece = (start: number, end: number) =>
+        pieces.some((p) => start < p.startTime + p.duration && end > p.startTime);
       for (const tc of getAllTextClips()) {
         const isCaption =
-          captionTrackIds.has(tc.trackId) || tc.id.startsWith("caption-");
-        if (
-          isCaption &&
-          tc.startTime < clipEnd &&
-          tc.startTime + tc.duration > clipStart
-        ) {
+          tc.id.startsWith("caption-") ||
+          (captionTrackIds.has(tc.trackId) && !!tc.captionWords?.length);
+        if (isCaption && overPiece(tc.startTime, tc.startTime + tc.duration)) {
           deleteTextClip(tc.id);
         }
       }
