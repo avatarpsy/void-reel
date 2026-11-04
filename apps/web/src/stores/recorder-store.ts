@@ -11,6 +11,14 @@ import {
   type MediaDeviceOption,
 } from "../services/screen-recorder";
 
+/**
+ * Bumped by every stopPreview()/startPreview(). A preview whose camera or mic
+ * arrives after it was cancelled (the dialog switched to Phone or closed while
+ * acquireHealthyWebcam was still measuring) checks this and releases the stream
+ * instead of storing it, so the camera never stays on with no one holding it.
+ */
+let previewGeneration = 0;
+
 interface RecorderState {
   status: RecordingStatus;
   duration: number;
@@ -123,6 +131,9 @@ export const useRecorderStore = create<RecorderState>((set, get) => {
     startPreview: async (mode) => {
       const { options } = get();
       get().stopPreview();
+      const generation = ++previewGeneration;
+      const cancelled = () => generation !== previewGeneration;
+      const release = (s: MediaStream) => s.getTracks().forEach((t) => t.stop());
       const wantsVideo = mode === "camera" || mode === "both";
       const wantsAudio =
         options.audio.microphone || mode === "camera" || mode === "both" || mode === "audio";
@@ -138,6 +149,7 @@ export const useRecorderStore = create<RecorderState>((set, get) => {
           const picked = await acquireHealthyWebcam(options);
           if (!picked) throw new Error("Could not open the camera");
           stream = picked.stream;
+          if (cancelled()) return release(stream);
           if (wantsAudio) {
             // Video came from the measured pass; add the mic alongside it.
             const mic = await navigator.mediaDevices.getUserMedia({
@@ -151,6 +163,8 @@ export const useRecorderStore = create<RecorderState>((set, get) => {
             audio: options.audioDeviceId ? { deviceId: { exact: options.audioDeviceId } } : true,
           });
         }
+        // Cancelled while the devices were opening: release them, keep nothing.
+        if (cancelled()) return release(stream);
         set({ previewStream: stream, error: null });
         // Labels are only available once permission is granted — refresh now.
         const { mics, cameras } = await ScreenRecorderService.listMediaDevices();
@@ -161,6 +175,7 @@ export const useRecorderStore = create<RecorderState>((set, get) => {
       }
     },
     stopPreview: () => {
+      previewGeneration++;
       const { previewStream } = get();
       previewStream?.getTracks().forEach((t) => t.stop());
       set({ previewStream: null });
