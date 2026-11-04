@@ -336,6 +336,144 @@ export async function getOptimalTimes(params: {
 }
 
 // ---------------------------------------------------------------------------
+// Posting to the avatar's own accounts, from the person's computer
+// ---------------------------------------------------------------------------
+//
+// 4 Nov 2026: Upload-Post connections are retired. Instagram, YouTube, X,
+// LinkedIn, Facebook and Reddit are posted from the person's computer by the
+// desktop app's posting browser, as the account set on the avatar
+// (`socialHandles`) — the same accounts a post's review card shows. The
+// website owns the rules; these are thin calls to it:
+//   GET/POST /api/studio/avatar-accounts   which account the avatar posts as
+//   GET      /api/app/activity/executor    is a desktop app connected
+//   POST     /api/studio/publish-browser   store + approve the browser post
+
+/** Platforms the desktop posts a video to, in the website's order (utils/social-post-review.ts). */
+export const BROWSER_VIDEO_PLATFORMS = ["youtube", "instagram", "facebook", "x", "linkedin", "reddit"] as const;
+
+export async function getAvatarAccounts(avatarId: string): Promise<{ avatarName: string; accounts: Record<string, unknown> }> {
+  const r = await apiFetch<{ avatar_name?: string; accounts?: Record<string, unknown> }>(
+    `/api/studio/avatar-accounts?avatar_id=${encodeURIComponent(avatarId)}`,
+  );
+  return { avatarName: String(r?.avatar_name || ""), accounts: r?.accounts && typeof r.accounts === "object" ? r.accounts : {} };
+}
+
+/** Save one platform's account on the avatar. The website checks it and answers in plain words. */
+export async function setAvatarAccount(
+  avatarId: string,
+  platform: string,
+  input: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const base = getApiBase();
+  const headers = await getAuthHeaders();
+  const res = await fetch(`${base}/api/studio/avatar-accounts`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ avatar_id: avatarId, accounts: { [platform]: input } }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.statusMessage || data?.message || "Could not save. Try again."));
+  return data?.accounts && typeof data.accounts === "object" ? data.accounts : {};
+}
+
+export interface DesktopStatus { known: boolean; online: boolean; names: string[] }
+
+/** Is a computer connected that can post it (the Activity board's "Desktop app connected"). */
+export async function getDesktopStatus(): Promise<DesktopStatus> {
+  try {
+    const r = await apiFetch<{ known?: boolean; coordinators?: Array<{ name?: string }> }>("/api/app/activity/executor");
+    const names = (r?.coordinators || []).map((c) => String(c?.name || "").trim() || "Desktop app");
+    return { known: !!r?.known, online: names.length > 0, names: [...new Set(names)] };
+  } catch {
+    return { known: false, online: false, names: [] };
+  }
+}
+
+/** Who the avatar posts as on a platform, in the review card's words (null when nothing is set). */
+export function accountLabel(platform: string, raw: unknown, avatarName = ""): string | null {
+  const who = avatarName.trim() || "this avatar";
+  let account = "";
+  let name = "";
+  if (raw && typeof raw === "object") {
+    const r = raw as Record<string, unknown>;
+    account = String(r.browserAccount || r.account || r.pageAssetId || r.channelName || r.handle || r.username || "").trim().replace(/^@/, "");
+    name = String(r.name || "").trim();
+  } else if (typeof raw === "string") {
+    account = raw.trim().replace(/^@/, "").replace(/^\/?u\//i, "");
+  }
+  if (!account) return null;
+  switch (platform) {
+    case "x":
+    case "instagram":
+      return `@${account}`;
+    case "youtube":
+      return name || (/^UC[\w-]{20,}$/.test(account) ? `${who}'s channel` : account);
+    case "facebook":
+      return name ? `page ${name}` : `${who}'s page`;
+    case "linkedin":
+      return account === "me" ? "your own profile" : name ? `page ${name}` : `${who}'s company page`;
+    case "reddit":
+      return `u/${account}`;
+    default:
+      return name || account;
+  }
+}
+
+/** What each platform's Set up asks for (the website's ACCOUNT_HELP, utils/social-post-review.ts). */
+export const ACCOUNT_HELP: Record<string, { label: string; placeholder: string; help: string }> = {
+  x: { label: "X username", placeholder: "avatarpsy", help: "The name after x.com/ on the profile." },
+  instagram: { label: "Instagram username", placeholder: "avatar.psy", help: "The name after instagram.com/ on the profile." },
+  youtube: { label: "YouTube channel", placeholder: "Channel name, @handle or UC… id", help: "YouTube Studio → Settings → Channel → Advanced shows the channel id." },
+  linkedin: { label: "LinkedIn", placeholder: "me", help: "Type \"me\" to post as yourself, or paste the company page's admin link (linkedin.com/company/123…/admin)." },
+  reddit: { label: "Reddit username", placeholder: "avatar_psy", help: "The name after reddit.com/user/. Add the subreddit it usually posts to." },
+  facebook: { label: "Facebook page", placeholder: "Paste the Meta Business Suite link", help: "Open the page in Meta Business Suite and copy the address bar: it has asset_id=… and business_id=…." },
+};
+
+export interface BrowserPostResult {
+  ok: boolean;
+  draftId: string;
+  platforms: string[];
+  status: string;
+  message: string;
+  desktop?: DesktopStatus;
+}
+
+/** Send the post to the person's computer, to go out from its posting browser. The Publish click is the approval. */
+export async function postFromBrowser(params: {
+  avatarId: string;
+  platforms: string[];
+  videoUrl: string;
+  thumbnailUrl?: string;
+  caption: string;
+  title?: string;
+  decision: "approve" | "schedule";
+  baseId?: string;
+  projectId?: string;
+}): Promise<BrowserPostResult> {
+  const base = getApiBase();
+  const headers = await getAuthHeaders();
+  const res = await fetch(`${base}/api/studio/publish-browser`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      avatar_id: params.avatarId,
+      platforms: params.platforms,
+      content_type: "video",
+      video_url: params.videoUrl,
+      thumbnail_url: params.thumbnailUrl || undefined,
+      caption: params.caption,
+      title: params.title || undefined,
+      decision: params.decision,
+      base_id: params.baseId || undefined,
+      project_id: params.projectId || undefined,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(String(data?.statusMessage || data?.message || `Could not send the post (${res.status}).`));
+  return data as BrowserPostResult;
+}
+
+// ---------------------------------------------------------------------------
 // Check draft status
 // ---------------------------------------------------------------------------
 

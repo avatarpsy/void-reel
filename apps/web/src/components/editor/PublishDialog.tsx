@@ -5,9 +5,16 @@
  *   1. Video rendered to blob (by Toolbar export-to-blob)
  *   2. User previews the full video in this dialog
  *   3. User selects platforms, writes caption, optionally picks schedule time
- *   4. Upload to Firebase Storage → create draft → approve/schedule
+ *   4. Upload to Firebase Storage → Voidspace (native) + the avatar's own
+ *      accounts, posted from the person's computer (browser post)
  *
- * Mirrors Flutter's PublishPlatformDialog + scheduling flow.
+ * ── THE AVATAR'S OWN ACCOUNTS (4 Nov 2026) ─────────────────────────────────
+ * Upload-Post connections are retired, and this dialog listed only those, so
+ * a reel could not reach Instagram from here. Instagram, YouTube, X,
+ * LinkedIn, Facebook and Reddit are now offered as the accounts set on the
+ * avatar (the ones a post's review card shows), and go out from the desktop
+ * app's posting browser (website /api/studio/publish-browser). The Publish
+ * click is the approval; a missing account is set up right here.
  */
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
@@ -54,6 +61,14 @@ import {
   publishToVoidspaceNative,
   scheduleDraft,
   getOptimalTimes,
+  getAvatarAccounts,
+  setAvatarAccount,
+  getDesktopStatus,
+  postFromBrowser,
+  accountLabel,
+  ACCOUNT_HELP,
+  BROWSER_VIDEO_PLATFORMS,
+  type DesktopStatus,
   type ScheduleSlot,
 } from "../../services/voidspace-publish";
 import { toast } from "../../stores/notification-store";
@@ -169,6 +184,16 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resultMessage, setResultMessage] = useState<string | null>(null);
 
+  // The avatar's own accounts (null = loading) and whether a desktop can post.
+  const [accounts, setAccounts] = useState<Record<string, unknown> | null>(null);
+  const [accountsAvatarName, setAccountsAvatarName] = useState("");
+  const [desktop, setDesktop] = useState<DesktopStatus | null>(null);
+  const [setupFor, setSetupFor] = useState("");
+  const [setupValue, setSetupValue] = useState("");
+  const [setupSubreddit, setSetupSubreddit] = useState("");
+  const [setupError, setSetupError] = useState("");
+  const [savingSetup, setSavingSetup] = useState(false);
+
   // Video preview
   const videoRef = useRef<HTMLVideoElement>(null);
   const [videoBlobUrl, setVideoBlobUrl] = useState<string | null>(null);
@@ -187,34 +212,90 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
   );
 
   // ---------------------------------------------------------------------------
-  // Available platforms: Voidspace (always) + connected external
+  // Available platforms: Voidspace (always) + the avatar's own accounts,
+  // posted from the person's computer
   // ---------------------------------------------------------------------------
 
-  const availablePlatforms = useMemo(() => {
-    const connected = avatar?.connectedPlatforms?.map((p) => p.platformId) ?? [];
-    return SOCIAL_PLATFORMS.filter(
-      (p) => ("alwaysAvailable" in p && p.alwaysAvailable) || connected.includes(p.id),
-    );
-  }, [avatar]);
+  const postingAvatarId = sceneList?.avatarId || avatar?.avatarId || "";
 
-  /** Map platform ID → account details for quick lookup */
+  const availablePlatforms = useMemo(
+    () => [
+      SOCIAL_PLATFORMS[0],
+      ...BROWSER_VIDEO_PLATFORMS
+        .map((id) => SOCIAL_PLATFORMS.find((p) => p.id === id))
+        .filter((p): p is (typeof SOCIAL_PLATFORMS)[number] => !!p),
+    ],
+    [],
+  );
+
+  /** Platform → who the avatar posts as there ("@avatar.psy"), when it is set. */
   const platformDetails = useMemo(() => {
-    const map = new Map<string, { username?: string; displayName?: string; status?: string; socialImage?: string }>();
-    for (const p of avatar?.connectedPlatforms ?? []) {
-      map.set(p.platformId, {
-        username: p.username,
-        displayName: p.displayName,
-        status: p.status,
-        socialImage: p.socialImage,
-      });
+    const map = new Map<string, { username?: string; socialImage?: string }>();
+    for (const id of BROWSER_VIDEO_PLATFORMS) {
+      const label = accounts ? accountLabel(id, accounts[id], accountsAvatarName) : null;
+      if (label) map.set(id, { username: label });
     }
     return map;
-  }, [avatar]);
+  }, [accounts, accountsAvatarName]);
 
-  const hasExternalPlatforms = useMemo(
-    () => availablePlatforms.some((p) => !("alwaysAvailable" in p)),
-    [availablePlatforms],
+  /** A picked outside platform with no account set for this avatar yet. */
+  const needsSetup = useCallback(
+    (id: string) => id !== "voidspace" && accounts !== null && !!postingAvatarId && !platformDetails.has(id),
+    [accounts, postingAvatarId, platformDetails],
   );
+  const unsetSelected = useMemo(
+    () => availablePlatforms.filter((p) => selectedPlatforms.has(p.id) && needsSetup(p.id)),
+    [availablePlatforms, selectedPlatforms, needsSetup],
+  );
+  const outsideSelected = useMemo(
+    () => Array.from(selectedPlatforms).some((p) => p !== "voidspace"),
+    [selectedPlatforms],
+  );
+
+  const hasExternalPlatforms = availablePlatforms.length > 1;
+
+  // Which account the avatar posts as, and whether its computer is on.
+  useEffect(() => {
+    if (!isOpen) return;
+    let live = true;
+    setAccounts(null);
+    setSetupFor("");
+    if (!postingAvatarId) {
+      setAccounts({});
+    } else {
+      getAvatarAccounts(postingAvatarId)
+        .then((r) => {
+          if (!live) return;
+          setAccounts(r.accounts);
+          setAccountsAvatarName(r.avatarName);
+        })
+        .catch(() => { if (live) setAccounts({}); });
+    }
+    getDesktopStatus().then((d) => { if (live) setDesktop(d); });
+    return () => { live = false; };
+  }, [isOpen, postingAvatarId]);
+
+  const saveSetup = useCallback(async () => {
+    const id = setupFor;
+    if (!id || !postingAvatarId || !setupValue.trim()) return;
+    const input: Record<string, string> = id === "facebook"
+      ? { url: setupValue.trim() }
+      : id === "reddit"
+        ? { account: setupValue.trim(), ...(setupSubreddit.trim() ? { subreddit: setupSubreddit.trim() } : {}) }
+        : { account: setupValue.trim() };
+    setSavingSetup(true);
+    setSetupError("");
+    try {
+      setAccounts(await setAvatarAccount(postingAvatarId, id, input));
+      setSetupFor("");
+      setSetupValue("");
+      setSetupSubreddit("");
+    } catch (err) {
+      setSetupError(err instanceof Error ? err.message : "Could not save. Try again.");
+    } finally {
+      setSavingSetup(false);
+    }
+  }, [setupFor, setupValue, setupSubreddit, postingAvatarId]);
 
   // ---------------------------------------------------------------------------
   // Init / reset
@@ -365,6 +446,13 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
       toast.error("Select platforms", "Please select at least one platform to publish to.");
       return;
     }
+    if (unsetSelected.length) {
+      toast.error(
+        "Set up the account first",
+        `${unsetSelected.map((p) => p.name).join(", ")}: set up which account posts here first, or turn it off.`,
+      );
+      return;
+    }
 
     if (mode === "schedule" && (!scheduleDate || !scheduleTime)) {
       toast.error("Schedule required", "Please select a date and time for scheduling.");
@@ -405,46 +493,70 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
       const externalPlatforms = platforms.filter((p) => p !== "voidspace");
 
       if (mode === "schedule") {
-        // ── Schedule flow (external scheduler path) ──
-        const newDraftId = `studio-${uuidv4()}`;
-        draftIdRef.current = newDraftId;
+        // ── Schedule flow ──
+        // Voidspace on its own draft (server scheduler); the avatar's own
+        // accounts on a browser draft that the scheduler hands to the
+        // person's computer at that time.
+        const messages: string[] = [];
+        if (includesVoidspace) {
+          const newDraftId = `studio-${uuidv4()}`;
+          draftIdRef.current = newDraftId;
 
-        await createSocialDraft({
-          userId,
-          draftId: newDraftId,
-          avatarId,
-          avatarName,
-          platforms,
-          videoUrl,
-          thumbnailUrl: previewThumbnailUrl || undefined,
-          caption: effectiveCaption,
-          uploadPostProfile: avatar?.uploadPostProfile || "",
-          scheduledTime,
-        });
-
-        setUploadProgress(85);
-
-        // Step 1: Approve as "schedule" — sets status to approved_scheduled
-        const result = await publishDraft({
-          userId,
-          draftId: newDraftId,
-          platforms,
-          caption: effectiveCaption,
-          decision: "schedule",
-        });
-        // Step 2: If user chose a specific time, override the auto-computed time
-        if (scheduledTime) {
-          await scheduleDraft({
+          await createSocialDraft({
             userId,
             draftId: newDraftId,
-            publishAtUtc: scheduledTime,
+            avatarId,
+            avatarName,
+            platforms: ["voidspace"],
+            videoUrl,
+            thumbnailUrl: previewThumbnailUrl || undefined,
+            caption: effectiveCaption,
+            uploadPostProfile: avatar?.uploadPostProfile || "",
+            scheduledTime,
           });
+
+          setUploadProgress(80);
+
+          // Step 1: Approve as "schedule" — sets status to approved_scheduled
+          const result = await publishDraft({
+            userId,
+            draftId: newDraftId,
+            platforms: ["voidspace"],
+            caption: effectiveCaption,
+            decision: "schedule",
+          });
+          // Step 2: If user chose a specific time, override the auto-computed time
+          if (scheduledTime) {
+            await scheduleDraft({
+              userId,
+              draftId: newDraftId,
+              publishAtUtc: scheduledTime,
+            });
+          }
+          messages.push(
+            scheduledTime
+              ? `Video scheduled for ${new Date(scheduledTime).toLocaleString()}`
+              : (result.message || "Video scheduled for optimal time!"),
+          );
         }
-        setResultMessage(
-          scheduledTime
-            ? `Video scheduled for ${new Date(scheduledTime).toLocaleString()}`
-            : (result.message || "Video scheduled for optimal time!"),
-        );
+        if (externalPlatforms.length > 0) {
+          const browser = await postFromBrowser({
+            avatarId,
+            platforms: externalPlatforms,
+            videoUrl,
+            thumbnailUrl: previewThumbnailUrl || undefined,
+            caption: effectiveCaption,
+            decision: "schedule",
+            baseId: sceneList?.sceneListId,
+            projectId: sceneList?.sceneListId,
+          });
+          draftIdRef.current = browser.draftId;
+          if (scheduledTime) {
+            await scheduleDraft({ userId, draftId: browser.draftId, publishAtUtc: scheduledTime });
+          }
+          messages.push(browser.message);
+        }
+        setResultMessage(messages.join(" ") || "Video scheduled.");
       } else {
         // ── Publish-now flow (Flutter parity): Voidspace native path + external path ──
         const messages: string[] = [];
@@ -462,30 +574,20 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
         }
 
         if (externalPlatforms.length > 0) {
-          const newDraftId = `studio-${uuidv4()}`;
-          draftIdRef.current = newDraftId;
-
-          await createSocialDraft({
-            userId,
-            draftId: newDraftId,
+          // From the person's computer, as the avatar's own accounts.
+          setUploadProgress(85);
+          const browser = await postFromBrowser({
             avatarId,
-            avatarName,
             platforms: externalPlatforms,
             videoUrl,
             thumbnailUrl: previewThumbnailUrl || undefined,
             caption: effectiveCaption,
-            uploadPostProfile: avatar?.uploadPostProfile || "",
+            decision: "approve",
+            baseId: sceneList?.sceneListId,
+            projectId: sceneList?.sceneListId,
           });
-
-          setUploadProgress(85);
-
-          const result = await publishDraft({
-            userId,
-            draftId: newDraftId,
-            platforms: externalPlatforms,
-            caption: effectiveCaption,
-          });
-          messages.push(result.message || `Published to ${externalPlatforms.join(", ")}`);
+          draftIdRef.current = browser.draftId;
+          messages.push(browser.message);
         }
 
         setResultMessage(messages.join(". ") || "Video published successfully!");
@@ -505,7 +607,7 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
       setStep("error");
       toast.error("Publish failed", err instanceof Error ? err.message : "Unknown error");
     }
-  }, [resolvedVideoBlob, userId, avatar, sceneList, selectedPlatforms, caption, initialCaption, resolvedVideoFilename, mode, scheduleDate, scheduleTime, previewThumbnailUrl]);
+  }, [resolvedVideoBlob, userId, avatar, sceneList, selectedPlatforms, caption, initialCaption, resolvedVideoFilename, mode, scheduleDate, scheduleTime, previewThumbnailUrl, unsetSelected]);
 
   // ---------------------------------------------------------------------------
   // Video preview play/pause
@@ -697,9 +799,9 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
                   const isSelected = selectedPlatforms.has(platform.id);
                   const isVoidspace = platform.id === "voidspace";
                   const detail = platformDetails.get(platform.id);
-                  const accountLabel =
-                    detail?.username || detail?.displayName || null;
-                  const isActive = !detail?.status || detail.status === "active";
+                  const shownAccount = detail?.username || null;
+                  const isActive = true;
+                  const missing = !isVoidspace && needsSetup(platform.id);
                   return (
                     <button
                       key={platform.id}
@@ -719,16 +821,14 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
                         {isVoidspace && (
                           <div className="text-[10px] text-primary">Always included</div>
                         )}
-                        {!isVoidspace && accountLabel && (
+                        {!isVoidspace && shownAccount && (
                           <div className="text-[10px] text-text-muted truncate">
-                            {accountLabel}
+                            {shownAccount}
                           </div>
                         )}
-                        {!isVoidspace && !isActive && detail?.status && (
+                        {missing && (
                           <div className="text-[10px] text-amber-400 truncate">
-                            {detail.status === "manual_login_required"
-                              ? "Needs re-login"
-                              : detail.status.replace(/_/g, " ")}
+                            No account set
                           </div>
                         )}
                       </div>
@@ -740,16 +840,72 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
                 })}
               </div>
 
-              {loadingPlatforms && (
+              {(loadingPlatforms || accounts === null) && (
                 <p className="text-xs text-text-muted mt-2 flex items-center gap-1.5">
                   <Loader2 size={12} className="animate-spin" />
-                  Loading connected accounts…
+                  Checking accounts…
                 </p>
               )}
 
-              {!loadingPlatforms && !hasExternalPlatforms && (
+              {/* Set up: which account this avatar posts as on a platform it has none for. */}
+              {unsetSelected.map((p) => (
+                <div key={`setup-${p.id}`} className="mt-2 p-2.5 rounded-lg border border-amber-400/30 bg-amber-400/5 text-xs space-y-2">
+                  {setupFor !== p.id ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-text-primary">{p.name}: set up which account posts here first, or turn it off.</span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => { setSetupFor(p.id); setSetupValue(""); setSetupSubreddit(""); setSetupError(""); }}
+                      >
+                        Set up
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <label className="block text-text-secondary">{ACCOUNT_HELP[p.id]?.label || "Account"}</label>
+                      <input
+                        value={setupValue}
+                        onChange={(e) => setSetupValue(e.target.value)}
+                        placeholder={ACCOUNT_HELP[p.id]?.placeholder || ""}
+                        className="w-full px-3 py-2 rounded-lg border border-border bg-background text-text-primary text-sm focus:outline-none focus:border-primary"
+                      />
+                      {p.id === "reddit" && (
+                        <input
+                          value={setupSubreddit}
+                          onChange={(e) => setSetupSubreddit(e.target.value)}
+                          placeholder="Usual subreddit, e.g. VoidspaceAI"
+                          className="w-full px-3 py-2 rounded-lg border border-border bg-background text-text-primary text-sm focus:outline-none focus:border-primary"
+                        />
+                      )}
+                      <p className="text-text-muted">
+                        {ACCOUNT_HELP[p.id]?.help} Accounts are saved on the avatar.
+                      </p>
+                      {setupError && <p className="text-error">{setupError}</p>}
+                      <div className="flex justify-end gap-2">
+                        <Button variant="outline" size="sm" disabled={savingSetup} onClick={() => setSetupFor("")}>
+                          Cancel
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={savingSetup || !setupValue.trim()}
+                          onClick={saveSetup}
+                          className="bg-primary hover:bg-primary-hover text-white"
+                        >
+                          Save
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ))}
+
+              {outsideSelected && (
                 <p className="text-xs text-text-muted mt-2">
-                  Connect social accounts in the dashboard to publish externally.
+                  Posts from your computer's browser. Your desktop app must be on.
+                  {desktop?.known && !desktop.online
+                    ? " It is not connected now, so the post waits until you open Voidspace on your computer."
+                    : ""}
                 </p>
               )}
             </div>
