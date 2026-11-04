@@ -25,6 +25,7 @@ import { getVoidspaceIdToken } from './voidspace-storage';
 import { projectDisplayName } from './project-name';
 import { compactProjectDocument } from './project-document';
 import { setCloudSaveStatus } from './project-cloud-status';
+import { sendToUploadSession } from '@openreel/asset-browser';
 
 const COVER_MAX = 384; // px, longest side — for the list tile
 const PAGE_MAX = 768; // px, longest side — for the cross-device flattened fallback
@@ -79,6 +80,29 @@ async function artboardThumb(project: Project, artboardId: string, maxSide: numb
   }
 }
 
+/**
+ * The document straight to storage (start → one PUT to the session → finish):
+ * an autosave of a project with photos in it is megabytes, and those bytes no
+ * longer cross our server. Answers with the same Response the one-request save
+ * gave, so the handling below is shared.
+ */
+async function saveDocumentDirect(token: string, projectId: string, body: string, updatedAt: number): Promise<Response> {
+  const headers = { authorization: `Bearer ${token}` };
+  const json = { 'content-type': 'application/json' };
+  const blob = new Blob([body], { type: 'application/json' });
+  const start = await fetch('/api/studio/image-doc/start', {
+    method: 'POST', headers: { ...headers, ...json },
+    body: JSON.stringify({ projectId, bytes: blob.size, updatedAt }),
+  });
+  if (!start.ok) return start;
+  const s = await start.json();
+  if (!s?.uploadUrl) return new Response(JSON.stringify(s), { status: 200, headers: json });
+  await sendToUploadSession('', headers, s.uploadUrl, blob);
+  return fetch('/api/studio/image-doc/finish', {
+    method: 'POST', headers: { ...headers, ...json }, body: JSON.stringify({ ticket: s.ticket }),
+  });
+}
+
 // Skip re-sending an unchanged project (same id + updatedAt as the last success).
 let lastSyncedKey = '';
 /** Same dedupe for the document, tracked separately: the listing needs a render
@@ -111,16 +135,18 @@ export async function saveProjectDocument(project: Project | null, opts: { leavi
       doc: compactProjectDocument(project),
       updatedAt: project.updatedAt ?? Date.now(),
     });
-    const res = await fetch('/api/studio/image-doc', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body,
-      // When the tab is closing, `keepalive` lets the request outlive the page.
-      // Browsers cap keepalive bodies at 64 KB, so a bigger document goes as a
-      // normal request (best effort) — the IndexedDB flush still holds it, and
-      // the next open uploads the newer local copy.
-      keepalive: !!opts.leaving && body.length < 60_000,
-    });
+    const res = opts.leaving
+      ? await fetch('/api/studio/image-doc', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body,
+        // When the tab is closing, `keepalive` lets the request outlive the page.
+        // Browsers cap keepalive bodies at 64 KB, so a bigger document goes as a
+        // normal request (best effort) — the IndexedDB flush still holds it, and
+        // the next open uploads the newer local copy.
+        keepalive: body.length < 60_000,
+      })
+      : await saveDocumentDirect(token, project.id, body, updatedAt);
     if (!res.ok) {
       const detail = await res.json().catch(() => ({}));
       setCloudSaveStatus(project.id, { state: 'error', updatedAt,

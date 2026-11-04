@@ -52,12 +52,19 @@ export async function loadProjectDocument(projectId: string): Promise<Project | 
   if (!token) return null;
   try {
     const res = await fetch(
-      `/api/studio/image-doc?project=${encodeURIComponent(projectId)}`,
+      `/api/studio/image-doc?project=${encodeURIComponent(projectId)}&as=url`,
       { headers: { authorization: `Bearer ${token}` } },
     );
     if (res.status === 404) return null;
     if (!res.ok) throw new Error('The editable project could not be loaded from your account. Check your connection and sign in, then retry.');
-    const doc = await res.json();
+    let doc = await res.json();
+    // A signed link to the stored document: read straight from storage, not
+    // through our server. (A shared project answers with the document itself.)
+    if (doc && typeof doc.url === 'string' && !Array.isArray(doc.artboards)) {
+      const stored = await fetch(doc.url, { cache: 'no-store' });
+      if (!stored.ok) throw new Error('The editable project could not be loaded from your account. Check your connection, then retry.');
+      doc = await stored.json();
+    }
     // A document with no artboards is not openable and would replace the user's
     // canvas with nothing — treat it as absent rather than as valid.
     if (!doc || !Array.isArray(doc.artboards) || !doc.artboards.length) throw new Error('The stored project could not be read. Retry before opening a flattened copy.');

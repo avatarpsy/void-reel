@@ -8,6 +8,7 @@ import { MediaPreviewOverlay, type PreviewKind } from "./MediaPreviewOverlay";
 import { usePlayableVideo } from "../../services/video-playback";
 import { loadBlocks, refreshBlocks, blockLoadError, cachedBlocks, type BlockInfo } from "../../services/blocks";
 import {
+  directUpload,
   searchBlocks, blocksForScope, lazyBlockPreview, ensureBlockPreviewStyles,
   desktopRendersBlocks, loadHyperframesCatalog,
 } from "@openreel/asset-browser";
@@ -1148,17 +1149,28 @@ export const LibraryPanel: React.FC = () => {
     const failures: string[] = [];
     try {
       const token = await useVoidspaceStore.getState().getIdToken();
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       for (const f of files) {
         try {
-          const fd = new FormData();
-          fd.append("file", f, f.name);
-          const res = await fetch(`${apiBase()}/api/media-library/upload`, {
-            method: "POST",
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-            body: fd,
-          });
+          // Media goes cloud first: the bytes go straight to storage (never
+          // through our server) and the file is one content-addressed copy in
+          // the Library. A server without cloud storage (the desktop app's own)
+          // answers 503, or 404 if older, and the file goes into its disk
+          // library — as do LUTs, fonts, 3D models and SVGs, which only it takes.
+          const media = /^(image|audio|video)\//.test(f.type) && !f.type.includes("svg");
+          let res = media
+            ? await directUpload(f, { purpose: "original", name: f.name, surface: "video", apiBase: apiBase(), headers })
+            : null;
+          if (!res || res.status === 503 || res.status === 404) {
+            const fd = new FormData();
+            fd.append("file", f, f.name);
+            res = await fetch(`${apiBase()}/api/media-library/upload`, { method: "POST", headers, body: fd });
+          }
           const j = await res.json().catch(() => ({}));
-          if (!res.ok) {
+          if (res.ok && j?.ok === false) {
+            // Storage full: the server's own words say so.
+            failures.push(`${f.name}: ${j?.note || "not saved"}`);
+          } else if (!res.ok) {
             // Surface the server's reason (unsupported type, no library, too big)
             // rather than a generic failure the user cannot act on.
             failures.push(`${f.name}: ${j?.statusMessage || j?.message || `HTTP ${res.status}`}`);

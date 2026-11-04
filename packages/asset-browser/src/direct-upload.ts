@@ -112,8 +112,11 @@ function putFrom(url: string, blob: Blob, offset: number, onProgress?: (f: numbe
   });
 }
 
-/** Send the bytes, resuming from where GCS got to after a dropped connection. */
-async function putResumable(
+/**
+ * Send the bytes to a GCS resumable session, resuming from where GCS got to
+ * after a dropped connection (asked through `/api/studio/uploads/status`).
+ */
+export async function sendToUploadSession(
   apiBase: string, headers: Record<string, string>, uploadUrl: string, blob: Blob,
   onProgress?: (f: number) => void, signal?: AbortSignal,
 ): Promise<void> {
@@ -166,7 +169,7 @@ export async function directUpload(file: Blob, opts: DirectUploadOptions): Promi
   if (!s?.ok || !s.uploadUrl) return json(s);
 
   try {
-    await putResumable(apiBase, headers, s.uploadUrl, blob, opts.onProgress, opts.signal);
+    await sendToUploadSession(apiBase, headers, s.uploadUrl, blob, opts.onProgress, opts.signal);
   } catch (e: any) {
     if (e?.name === 'AbortError') throw e;
     // The fetch-shaped failure callers already handle.

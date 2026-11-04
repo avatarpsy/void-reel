@@ -22,6 +22,7 @@
 // `EditSource` is a TYPE only, so this import is erased at build time and the
 // image-handoff -> voidspace-storage dependency stays one-way at runtime.
 import type { EditSource } from './image-handoff';
+import { directUpload } from '@openreel/asset-browser';
 
 const FB_DB = 'firebaseLocalStorageDb';
 const FB_STORE = 'firebaseLocalStorage';
@@ -299,19 +300,28 @@ export async function saveImageToVoidspaceLibrary(
   void opts;
   const ext = format === 'jpg' ? 'jpg' : format;
   const safeName = (name || 'image').replace(/[^\w.-]+/g, '-').slice(0, 60) || 'image';
-  const body = new FormData();
-  body.append('file', new File([blob], `${safeName}.${ext}`, { type: blob.type || `image/${ext === 'jpg' ? 'jpeg' : ext}` }));
-  const res = await fetch('/api/media-library/upload', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` }, // the browser sets the multipart boundary
-    body,
-  });
+  const file = new File([blob], `${safeName}.${ext}`, { type: blob.type || `image/${ext === 'jpg' ? 'jpeg' : ext}` });
+  // Cloud first, straight to storage (never through our server): one
+  // content-addressed copy in the Library. A server with no cloud storage (the
+  // desktop app's own) answers 503, or 404 if older: its disk library then.
+  let res = await directUpload(file, { purpose: 'original', name: file.name, surface: 'image', headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 503 || res.status === 404) {
+    const body = new FormData();
+    body.append('file', file);
+    res = await fetch('/api/media-library/upload', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }, // the browser sets the multipart boundary
+      body,
+    });
+  }
   if (!res.ok) {
     // The server says why (storage full, unsupported type); "400" alone does not.
     const why = await res.json().then((j) => j?.statusMessage || j?.message).catch(() => '');
     throw new Error(why ? String(why) : `save failed (${res.status})`);
   }
   const j = await res.json();
+  // Storage full: kept nowhere, and the server says so in the person's words.
+  if (j?.ok === false) throw new Error(j?.note || 'Your storage is full, so this was not saved.');
   if (!j?.url) throw new Error('save returned no url');
   return { url: j.url, permanentUrl: j.url };
 }

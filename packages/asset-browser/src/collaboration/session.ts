@@ -1,4 +1,5 @@
 import { applyChanges, changesBetween, type Change } from './changes.generated';
+import { sendToUploadSession } from '../direct-upload';
 
 export const sharedProjectId = () => new URLSearchParams(location.search).get('shared');
 export function installSharePreparation(prepare: () => Promise<{ kind: string; sourceId: string }>) {
@@ -17,9 +18,19 @@ export function installSharedTheme(onChange?: (mode: 'light' | 'dark') => void) 
 }
 export async function uploadSharedMedia(projectId: string, blob: Blob): Promise<string> {
   const token = await parentToken(); if (!token) throw new SharedError('Sign in to add media.', 401);
-  const response = await fetch(`/api/collaboration/${encodeURIComponent(projectId)}/media`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': blob.type || 'application/octet-stream' }, body: blob, signal: AbortSignal.timeout(120000) });
-  const result = await response.json(); if (!response.ok) throw new SharedError(result.statusMessage || 'Could not upload this media.', response.status);
-  return result.url;
+  const headers = { Authorization: `Bearer ${token}` };
+  const base = `/api/collaboration/${encodeURIComponent(projectId)}`;
+  const post = async (action: string, body: unknown) => {
+    const response = await fetch(`${base}/${action}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new SharedError(result.statusMessage || 'Could not upload this media.', response.status);
+    return result;
+  };
+  // Straight to storage: the bytes never cross our server (start, one PUT to the session, finish).
+  const started = await post('media-start', { contentType: blob.type || 'application/octet-stream', bytes: blob.size });
+  try { await sendToUploadSession('', headers, started.uploadUrl, blob); }
+  catch { throw new SharedError('The upload did not finish. Check your connection and try again.', 0); }
+  return (await post('media-finish', { ticket: started.ticket })).url;
 }
 export type SharedRole = 'owner' | 'editor' | 'viewer';
 export interface SharedMetadata { userId?: string | null; id: string; kind: 'image' | 'video' | 'board'; title: string; role: SharedRole; revision: number; epoch: number; /** The owner's own id for the source (owner only). */ sourceId?: string }
