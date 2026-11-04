@@ -41,3 +41,6 @@ export * from './block-preview/block-preview';
 /** Storage full → the host's sheet (`voidspace:storage-full`). See its header. */
 export * from './storage-full';
 export * from './collaboration/session';
+
+// Direct uploads: browser → GCS, never through our server.
+export * from './direct-upload';

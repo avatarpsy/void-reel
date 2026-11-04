@@ -29,7 +29,7 @@ import { EdgelessClipboardController } from '@blocksuite/affine/blocks/root';
 import { GfxControllerIdentifier, type GfxModel } from '@blocksuite/std/gfx';
 
 import type { MountedBoard } from '../blocksuite/editor';
-import { defaultApiBase } from '@openreel/asset-browser';
+import { defaultApiBase, directUpload } from '@openreel/asset-browser';
 import { getParentToken } from '../board/parent-auth';
 import { settleFrame } from './settle-frame';
 import { isolateForExport } from './screenshot-isolate';
@@ -411,17 +411,14 @@ const proxied = new WeakSet<object>();
  * useful.
  */
 async function uploadPng(blob: Blob, name: string): Promise<string> {
-  const send = async (token: string | null) => {
-    // A fresh FormData per attempt: a consumed body cannot be re-sent.
-    const form = new FormData();
-    form.append('file', new File([blob], name, { type: 'image/png' }));
-    form.append('purpose', 'look');
-    return fetch(`${defaultApiBase()}/api/studio/upload-temp`, {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: form,
-    });
-  };
+  // Straight to storage: the bytes never cross our server.
+  const send = async (token: string | null) => directUpload(new File([blob], name, { type: 'image/png' }), {
+    purpose: 'temp',
+    ttl: 'look',
+    name,
+    apiBase: defaultApiBase(),
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
 
   let token = await getParentToken().catch(() => null);
   let res = await send(token);

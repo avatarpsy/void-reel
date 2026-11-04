@@ -46,6 +46,9 @@ export interface TranscriptionConfig {
   ) => Promise<CloudflareWhisperResponse>;
 }
 
+/** The rate audio is sent for transcription at (speech needs no more). */
+const TRANSCRIBE_SAMPLE_RATE = 16_000;
+
 const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   fontFamily: "Arial",
   fontSize: 24,
@@ -164,7 +167,10 @@ export class TranscriptionService {
     const endSample = Math.floor((inPoint + duration) * sampleRate);
     const numSamples = endSample - startSample;
 
-    const offlineContext = new OfflineAudioContext(1, numSamples, sampleRate);
+    // Rendered at 16 kHz mono: all speech recognition needs, and a third of
+    // the bytes of 48 kHz on the way up (a minute is ~1.9 MB, not ~5.8 MB).
+    const outFrames = Math.max(1, Math.ceil((numSamples * TRANSCRIBE_SAMPLE_RATE) / sampleRate));
+    const offlineContext = new OfflineAudioContext(1, outFrames, TRANSCRIBE_SAMPLE_RATE);
     const source = offlineContext.createBufferSource();
 
     const trimmedBuffer = offlineContext.createBuffer(
@@ -173,10 +179,13 @@ export class TranscriptionService {
       sampleRate,
     );
     const channelData = trimmedBuffer.getChannelData(0);
-    const sourceData = audioBuffer.getChannelData(0);
+    // Every channel mixed down: a voice recorded on one side only still counts.
+    const channels = Array.from({ length: audioBuffer.numberOfChannels }, (_, c) => audioBuffer.getChannelData(c));
 
     for (let i = 0; i < numSamples; i++) {
-      channelData[i] = sourceData[startSample + i] || 0;
+      let sum = 0;
+      for (const ch of channels) sum += ch[startSample + i] || 0;
+      channelData[i] = sum / channels.length;
     }
 
     source.buffer = trimmedBuffer;

@@ -24,7 +24,7 @@
  * anything out.
  */
 import { getParentToken } from './parent-auth';
-import { defaultApiBase } from '@openreel/asset-browser';
+import { defaultApiBase, directUpload } from '@openreel/asset-browser';
 
 /**
  * TYPE-ONLY, so nothing about documents is in the entry bundle.
@@ -169,22 +169,22 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
  * refresh and the quota messages would have drifted within a week.
  */
 export async function uploadBlob(blob: Blob, fileName: string, purpose: 'durable' | 'provider' = 'durable'): Promise<string> {
-  const form = new FormData();
-  form.append('file', blob, fileName);
-
   let last: Response | null = null;
   for (const force of [false, true]) {
     const token = await withTimeout(getParentToken(force), TOKEN_WAIT_MS, 'token timeout')
       .catch(() => null);
     let res: Response;
     try {
+      // Straight to storage: the bytes never cross our server. A durable copy
+      // is the board's original (one content-addressed copy, stored as-is); a
+      // provider copy is temp scratch.
       res = await withTimeout(
-        fetch(`${defaultApiBase()}/api/studio/${purpose === 'provider' ? 'upload-temp' : 'upload-attachment'}`, {
-          method: 'POST',
-          // NO Content-Type: the browser must set the multipart boundary itself.
-          headers: { 'x-voidspace-durable-only': '1', 'x-voidspace-surface': 'board',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: form,
+        directUpload(blob, {
+          purpose: purpose === 'provider' ? 'temp' : 'original',
+          name: fileName,
+          surface: 'board',
+          apiBase: defaultApiBase(),
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
         }),
         uploadWaitMs(blob.size),
         'upload timeout',
@@ -222,9 +222,6 @@ export async function uploadBlob(blob: Blob, fileName: string, purpose: 'durable
 }
 
 export async function uploadDocument(doc: RenderedDocument): Promise<UploadedDocument> {
-  const form = new FormData();
-  form.append('file', doc.blob, doc.fileName);
-
   let last: Response | null = null;
   for (const force of [false, true]) {
     const token = await withTimeout(getParentToken(force), TOKEN_WAIT_MS, 'token timeout')
@@ -234,11 +231,12 @@ export async function uploadDocument(doc: RenderedDocument): Promise<UploadedDoc
       // A stalled connection must not hold the upload open either — the same
       // hang one layer down.
       res = await withTimeout(
-        fetch(`${defaultApiBase()}/api/studio/upload-attachment`, {
-          method: 'POST',
-          // NO Content-Type: the browser must set the multipart boundary itself.
+        directUpload(doc.blob, {
+          purpose: 'attachment',
+          name: doc.fileName,
+          surface: 'board',
+          apiBase: defaultApiBase(),
           headers: token ? { Authorization: `Bearer ${token}` } : {},
-          body: form,
         }),
         UPLOAD_WAIT_MS,
         'upload timeout',

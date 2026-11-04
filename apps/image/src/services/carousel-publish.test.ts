@@ -16,12 +16,14 @@ beforeEach(() => { fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('uploadDurablePage', () => {
-  it('uses the durable door and returns its url', async () => {
-    fetchMock.mockResolvedValue(json(200, { ok: true, placement: 'durable', url: 'https://cdn.test/p1.jpg' }));
+  it('keeps the page as a durable original and returns its url', async () => {
+    // Already stored (same bytes as before): start answers with the finished upload.
+    fetchMock.mockResolvedValue(json(200, { ok: true, done: { ok: true, placement: 'durable', url: 'https://cdn.test/p1.jpg' } }));
     expect(await uploadDurablePage(page(), token)).toBe('https://cdn.test/p1.jpg');
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe('/api/studio/upload-attachment');
-    expect(init.headers['x-voidspace-durable-only']).toBe('1');
+    expect(url).toBe('/api/studio/uploads/start');
+    expect(JSON.parse(init.body)).toMatchObject({ purpose: 'original', name: 'slide-1.jpg', bytes: 3 });
+    expect(JSON.parse(init.body).sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(init.headers.Authorization).toBe(`Bearer ${token}`);
   });
 

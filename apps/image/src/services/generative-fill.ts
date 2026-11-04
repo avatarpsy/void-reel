@@ -9,6 +9,7 @@
 // selection (non-destructive).
 // -----------------------------------------------------------------------------
 
+import { directUpload } from '@openreel/asset-browser';
 import { getVoidspaceIdToken, mintIdempotencyKey, NotSignedInError } from './voidspace-storage';
 
 /** Generative-fill failure, classified by HTTP status — NO server/provider text
@@ -187,13 +188,8 @@ export function fillEngine(id: FillModelId): 'fal' | 'kie' | 'local' {
 
 async function uploadTemp(blob: Blob, name: string, token: string): Promise<string> {
   const file = new File([blob], name, { type: blob.type || 'image/png' });
-  const form = new FormData();
-  form.append('file', file);
-  const res = await fetch('/api/studio/upload-temp', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
+  // Straight to our temp storage: the bytes never cross our server.
+  const res = await directUpload(file, { purpose: 'temp', name, headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error(`upload failed (${res.status})`);
   const j = await res.json();
   const url = j.url || j.fileUrl;

@@ -9,7 +9,10 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('@openreel/asset-browser', () => ({ defaultApiBase: () => 'https://api.test' }));
+vi.mock('@openreel/asset-browser', async () => {
+  const { directUpload } = await import('../../../../packages/asset-browser/src/direct-upload');
+  return { defaultApiBase: () => 'https://api.test', directUpload };
+});
 
 const getParentToken = vi.fn();
 vi.mock('./parent-auth', () => ({ getParentToken: (force?: boolean) => getParentToken(force) }));
@@ -135,16 +138,33 @@ describe('uploadDocument — the ONLY path that touches the network', () => {
     fileName: 'Report.pdf', format: 'pdf' as const, bytes: 1,
   };
 
-  it('posts multipart to the store-only endpoint, and lets the browser set the boundary', async () => {
-    (globalThis.fetch as any).mockResolvedValue(res(200, { ok: true, url: 'https://s.test/r.pdf' }));
+  it('sends the file straight to storage: start, one PUT to the session, finish', async () => {
+    const puts: Array<{ method: string; url: string; body?: unknown }> = [];
+    class FakeXHR {
+      status = 200;
+      upload: Record<string, unknown> = {};
+      onload: () => void = () => {};
+      onerror: () => void = () => {};
+      open(method: string, url: string) { puts.push({ method, url }); }
+      setRequestHeader() {}
+      send(body: unknown) { puts[puts.length - 1]!.body = body; this.onload(); }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXHR);
+    const session = 'https://storage.googleapis.com/upload/storage/v1/b/x/o?upload_id=1';
+    (globalThis.fetch as any)
+      .mockResolvedValueOnce(res(200, { ok: true, uploadUrl: session, ticket: 'tk' }))
+      .mockResolvedValueOnce(res(200, { ok: true, url: 'https://s.test/r.pdf' }));
     const out = await uploadDocument(made);
 
-    const [url, init] = (globalThis.fetch as any).mock.calls[0];
-    expect(url).toBe('https://api.test/api/studio/upload-attachment');
-    expect(init.body).toBeInstanceOf(FormData);
-    // A hand-set Content-Type omits the boundary and the upload silently fails.
-    expect(init.headers['Content-Type']).toBeUndefined();
-    expect(init.headers.Authorization).toBe('Bearer tok-1');
+    const [startUrl, startInit] = (globalThis.fetch as any).mock.calls[0];
+    expect(startUrl).toBe('https://api.test/api/studio/uploads/start');
+    expect(JSON.parse(startInit.body)).toMatchObject({ purpose: 'attachment', name: 'Report.pdf', bytes: 1 });
+    expect(startInit.headers.Authorization).toBe('Bearer tok-1');
+    // The bytes go to the storage session, never to our server.
+    expect(puts).toEqual([{ method: 'PUT', url: session, body: made.blob }]);
+    const [finishUrl, finishInit] = (globalThis.fetch as any).mock.calls[1];
+    expect(finishUrl).toBe('https://api.test/api/studio/uploads/finish');
+    expect(JSON.parse(finishInit.body)).toEqual({ ticket: 'tk' });
     expect(out.url).toBe('https://s.test/r.pdf');
   });
 

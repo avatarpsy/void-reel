@@ -19,6 +19,7 @@
  */
 
 import { v4 as uuidv4 } from "uuid";
+import { directUpload } from "@openreel/asset-browser";
 import { auth } from "../../config/firebase-config";
 import { useProjectStore } from "../../stores/project-store";
 import { reportIfOutOfCredits } from "../out-of-credits";
@@ -316,14 +317,8 @@ export async function uploadClipAudio(
         name = `${name}.mp3`;
       }
     }
-    const form = new FormData();
-    form.append("file", blob, name);
-    res = await fetch(`${base}/api/studio/upload-temp`, {
-      method: "POST",
-      headers,
-      body: form,
-      signal,
-    });
+    // Straight to our temp storage: the bytes never cross our server.
+    res = await directUpload(blob, { purpose: "temp", name, apiBase: base, headers, signal });
   } else if (item.originalUrl) {
     res = await fetch(`${base}/api/studio/upload-temp`, {
       method: "POST",

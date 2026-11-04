@@ -31,7 +31,7 @@ import { loadBlock, resolveComposition } from '../services/composition/block-sou
 import { bakeComposition, settleCompositions } from '../services/composition/bake';
 import { saveRegionToLibrary } from '../services/library-save';
 import { exportProjectToPdf, exportProjectToPptx, exportFileName } from '../services/pptx-export';
-import { uploadToLibrary } from '@openreel/asset-browser';
+import { directUpload, uploadToLibrary } from '@openreel/asset-browser';
 import { FontWeightSchema } from '@openreel/image-core';
 import type { SlotSpec } from '../services/composition/document';
 import type { Layer, Project, Artboard, MediaAsset, TextLayer, ShapeLayer, ImageLayer, CompositionSource } from '../types/project';
@@ -1614,12 +1614,12 @@ registerImageRpc('voidspace:img-export', async (msg: any) => {
 
   let url = '';
   try {
-    const form = new FormData();
-    form.append('file', new File([blob], fileName, { type: blob.type }));
-    const res = await fetch('/api/studio/upload-attachment', {
-      method: 'POST',
+    // Straight to storage: the bytes never cross our server.
+    const res = await directUpload(new File([blob], fileName, { type: blob.type }), {
+      purpose: 'attachment',
+      name: fileName,
+      surface: 'image',
       headers: { Authorization: `Bearer ${token}` },
-      body: form,
     });
     if (!res.ok) throw new Error(`upload failed (${res.status})`);
     const j = await res.json();

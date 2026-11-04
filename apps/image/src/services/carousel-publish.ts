@@ -16,6 +16,7 @@
 // Firebase SDK, and the rules let a user read their own subscription doc.
 // -----------------------------------------------------------------------------
 
+import { directUpload } from '@openreel/asset-browser';
 import { NotSignedInError } from './voidspace-storage';
 
 /** The server would not keep the page (storage full, file rejected). Its words are for the person. */
@@ -27,15 +28,14 @@ const STORAGE_FULL = 'Your storage is full, so the carousel pages could not be s
 
 /** Upload one rendered page so its url never expires. */
 export async function uploadDurablePage(file: File, token: string): Promise<string> {
-  const form = new FormData();
-  form.append('file', file, file.name);
   let res: Response;
   try {
-    res = await fetch('/api/studio/upload-attachment', {
-      method: 'POST',
-      // NO Content-Type: the browser sets the multipart boundary.
-      headers: { Authorization: `Bearer ${token}`, 'x-voidspace-durable-only': '1', 'x-voidspace-surface': 'image' },
-      body: form,
+    // Straight to storage: one content-addressed original, never through our server.
+    res = await directUpload(file, {
+      purpose: 'original',
+      name: file.name,
+      surface: 'image',
+      headers: { Authorization: `Bearer ${token}` },
     });
   } catch {
     throw new Error('The pages could not be uploaded. Check your connection and try again.');

@@ -19,6 +19,7 @@
  * `CloudflareWhisperResponse` shape so the transcription pipeline is unchanged.
  */
 
+import { directUpload } from "@openreel/asset-browser";
 import { auth } from "../config/firebase-config";
 import { reportIfOutOfCredits } from "./out-of-credits";
 import type {
@@ -93,12 +94,13 @@ export async function transcribeViaVoidspace(
     progress: 30,
     message: "Uploading audio...",
   });
-  const form = new FormData();
-  form.append("file", audioBlob, "caption-audio.wav");
-  const upRes = await fetch(`${base}/api/studio/upload-temp`, {
-    method: "POST",
+  // Straight to our temp storage (the bytes never cross our server); the
+  // server then hands ElevenLabs the link, so they never cross it either.
+  const upRes = await directUpload(audioBlob, {
+    purpose: "temp",
+    name: "caption-audio.wav",
+    apiBase: base,
     headers,
-    body: form,
   });
   if (!upRes.ok) {
     throw new Error(`Audio upload failed: ${await errorText(upRes)}`);
