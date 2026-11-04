@@ -129,10 +129,6 @@ export class TranscriptionService {
     clip: Clip,
     mediaItem: MediaItem,
   ): Promise<Blob> {
-    if (!this.audioContext) {
-      this.audioContext = new AudioContext();
-    }
-
     let arrayBuffer: ArrayBuffer;
 
     if (mediaItem.blob) {
@@ -156,7 +152,13 @@ export class TranscriptionService {
       throw new Error("No media source available for audio extraction");
     }
 
-    const audioBuffer = await this.audioContext.decodeAudioData(arrayBuffer);
+    // Decoded straight to 16 kHz: all speech recognition needs, and a third of
+    // the bytes of 48 kHz on the way up (a minute is ~1.9 MB, not ~5.8 MB).
+    // Decoding at the target rate lets the browser resample properly
+    // (band-limited), where playing a 48 kHz buffer into a 16 kHz context would
+    // fold the top of the spectrum into the speech band.
+    const context = new OfflineAudioContext(1, 1, TRANSCRIBE_SAMPLE_RATE);
+    const audioBuffer = await context.decodeAudioData(arrayBuffer);
 
     const inPoint = clip.inPoint || 0;
     const outPoint = clip.outPoint || audioBuffer.duration;
@@ -164,20 +166,10 @@ export class TranscriptionService {
 
     const sampleRate = audioBuffer.sampleRate;
     const startSample = Math.floor(inPoint * sampleRate);
-    const endSample = Math.floor((inPoint + duration) * sampleRate);
-    const numSamples = endSample - startSample;
+    const endSample = Math.min(audioBuffer.length, Math.floor((inPoint + duration) * sampleRate));
+    const numSamples = Math.max(1, endSample - startSample);
 
-    // Rendered at 16 kHz mono: all speech recognition needs, and a third of
-    // the bytes of 48 kHz on the way up (a minute is ~1.9 MB, not ~5.8 MB).
-    const outFrames = Math.max(1, Math.ceil((numSamples * TRANSCRIBE_SAMPLE_RATE) / sampleRate));
-    const offlineContext = new OfflineAudioContext(1, outFrames, TRANSCRIBE_SAMPLE_RATE);
-    const source = offlineContext.createBufferSource();
-
-    const trimmedBuffer = offlineContext.createBuffer(
-      1,
-      numSamples,
-      sampleRate,
-    );
+    const trimmedBuffer = context.createBuffer(1, numSamples, sampleRate);
     const channelData = trimmedBuffer.getChannelData(0);
     // Every channel mixed down: a voice recorded on one side only still counts.
     const channels = Array.from({ length: audioBuffer.numberOfChannels }, (_, c) => audioBuffer.getChannelData(c));
@@ -188,12 +180,7 @@ export class TranscriptionService {
       channelData[i] = sum / channels.length;
     }
 
-    source.buffer = trimmedBuffer;
-    source.connect(offlineContext.destination);
-    source.start(0);
-
-    const renderedBuffer = await offlineContext.startRendering();
-    return this.audioBufferToWav(renderedBuffer);
+    return this.audioBufferToWav(trimmedBuffer);
   }
 
   private audioBufferToWav(buffer: AudioBuffer): Blob {
