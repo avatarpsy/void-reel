@@ -152,6 +152,8 @@ const LEGIBLE_SPAN = MAX_EDGE / LEGIBLE_SCALE;
  * and for free.
  */
 const MAX_TILES = 6;
+/** The most cards one picture draws: each is one html2canvas pass (see `captureNow`). */
+const MAX_PIECES = 120;
 
 /** The box that contains all of them, in model space, as DRAWN (`drawnBox`). */
 function unionBox(models: GfxModel[]): { x: number; y: number; w: number; h: number } | null {
@@ -274,18 +276,18 @@ function subjectsFor(board: MountedBoard, scope: ShotScope, ids?: string[]): Gfx
 
   if (scope === 'selection') {
     const sel = new Set(gfx.selection.selectedIds);
-    return all.filter(m => sel.has((m as unknown as { id: string }).id));
+    return withFrameContents(all.filter(m => sel.has((m as unknown as { id: string }).id)), all);
   }
 
   // VIEWPORT — what the user is looking at right now, which is what they mean
   // when they ask "what do you see". Intersection, not containment: a shot card
   // half on screen is part of what is being looked at.
   const vb = gfx.viewport.viewportBounds;
-  return all.filter(m => {
+  return withFrameContents(all.filter(m => {
     const b = boundsOf(m);
     if (!b) return false;
     return b.x < vb.x + vb.w && b.x + b.w > vb.x && b.y < vb.y + vb.h && b.y + b.h > vb.y;
-  });
+  }), all);
 }
 
 export interface PlannedRegion {
@@ -648,11 +650,19 @@ const EXPORT_PAD = 5;
 
 /**
  * The board, rendered block by block and composited — see the note where it
- * is called. A FRAME is exported the old way, in one call, because BlockSuite
- * draws a frame's contents as part of it and doing them separately as well
- * would draw everything inside twice.
+ * is called.
+ *
+ * A FRAME IS DRAWN HERE, from its own style, not by BlockSuite. A frame is a
+ * box: a background, a 1px border, a 2px corner. BlockSuite's export of one
+ * also re-draws everything inside it, and this file only ever did that in ONE
+ * call for the whole picture, so every html2canvas clone carried every
+ * subject: 24 notes took 4 s, and the same 24 with one frame around six of
+ * them ran past the 30 s bound (measured on the built board, 5 Nov). A frame's
+ * contents are subjects in their own right (`withFrameContents`) and are drawn
+ * once, as pieces, above it.
+ *
+ * Exported for the tests, which drive it with a stand-in clipboard.
  */
-/** Exported for the tests, which drive it with a stand-in clipboard. */
 export async function renderInPieces(
   board: Pick<MountedBoard, 'std'>,
   clipboard: EdgelessClipboardController,
@@ -675,8 +685,11 @@ export async function renderInPieces(
    * with a width or height of 0" for the WHOLE capture. Such a block is named
    * in `undrawn` and the rest of the picture is still taken.
    */
+  const isFrame = (b: GfxModel) => (b as unknown as { flavour?: string }).flavour === 'affine:frame';
   const ready: GfxModel[] = [];
   for (const b of blocks) {
+    // A frame is drawn from its model and style below; it needs no layout.
+    if (isFrame(b)) continue;
     const el = elOf(b);
     if (!el) { undrawn.push({ id: idOf(b), reason: 'it is not rendered on this board yet' }); continue; }
     if (!hasBox(el)) {
@@ -688,27 +701,7 @@ export async function renderInPieces(
   const render = (bs: GfxModel[], es: GfxModel[], opts: { dpr: number; background?: string }) =>
     withRenderScale(scale, () => clipboard.toCanvas(bs.map(asDrawn) as never, es as never, opts));
 
-  const isFrame = (b: GfxModel) => (b as unknown as { flavour?: string }).flavour === 'affine:frame';
-  let pieceBlocks = ready;
-  if (ready.some(isFrame)) {
-    const els = ready.map(elOf).filter((el): el is Element => !!el);
-    const release = isolateForExport(els);
-    try {
-      const whole = await render(ready, elements, { dpr: scale, background });
-      if (drawable(whole)) return whole;
-    } catch {
-      // One block inside a frame that cannot be drawn fails BlockSuite's whole
-      // frame export. Fall back to the pieces: the cards are still in the
-      // picture; the frame outlines are not (their titles still are).
-    } finally {
-      release();
-    }
-    if (isStopped()) throw new Error('The screenshot was stopped.');
-    for (const f of ready.filter(isFrame)) {
-      undrawn.push({ id: idOf(f), reason: 'its outline could not be drawn; the cards inside it are in the picture' });
-    }
-    pieceBlocks = ready.filter(b => !isFrame(b));
-  }
+  const pieceBlocks = ready;
 
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round((box.w + EXPORT_PAD * 2) * scale));
@@ -719,6 +712,13 @@ export async function renderInPieces(
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   let drawn = 0;
+  // Frames first: they sit under everything, as on the board.
+  for (const frame of blocks.filter(isFrame)) {
+    const at = boundsOf(frame);
+    if (!at) continue;
+    drawFrameBox(ctx, elOf(frame), at, box, scale);
+    drawn++;
+  }
   // Bottom to top, as BlockSuite orders them (fractional `index`).
   const ordered = [...pieceBlocks].sort((a, b) => {
     const ia = String((a as unknown as { index?: string }).index ?? '');
@@ -776,6 +776,84 @@ export async function renderInPieces(
   return canvas;
 }
 
+const isClear = (c: string | undefined | null) =>
+  !c || c === 'transparent' || /^rgba\([^)]*,\s*0\)$/.test(c);
+
+/**
+ * A frame's box the way `affine-frame` draws it (`.affine-frame-container`:
+ * its background, a 1px border, a 2px corner), read from its computed style so
+ * the theme's colours are the ones in the picture.
+ */
+function drawFrameBox(
+  ctx: CanvasRenderingContext2D,
+  el: Element | null,
+  at: { x: number; y: number; w: number; h: number },
+  origin: { x: number; y: number },
+  scale: number,
+): void {
+  const inner = (el?.querySelector?.('.affine-frame-container') ?? el) as Element | null;
+  let bg: string | undefined;
+  let border = 'rgba(128,128,128,0.55)';
+  let width = 1;
+  try {
+    if (inner) {
+      const cs = getComputedStyle(inner);
+      bg = cs.backgroundColor;
+      if (cs.borderTopStyle === 'none') width = 0;
+      else if (parseFloat(cs.borderTopWidth) > 0) {
+        border = cs.borderTopColor || border;
+        width = parseFloat(cs.borderTopWidth);
+      }
+    }
+  } catch { /* the defaults above */ }
+  // The picture's origin is the box less BlockSuite's export padding, as for every piece.
+  const x = (at.x - origin.x + EXPORT_PAD) * scale;
+  const y = (at.y - origin.y + EXPORT_PAD) * scale;
+  const w = at.w * scale;
+  const h = at.h * scale;
+  ctx.save();
+  if (!isClear(bg)) {
+    ctx.fillStyle = bg!;
+    ctx.fillRect(x, y, w, h);
+  }
+  if (width > 0 && !isClear(border)) {
+    ctx.strokeStyle = border;
+    ctx.lineWidth = Math.max(1, width * scale);
+    ctx.strokeRect(x, y, w, h);
+  }
+  ctx.restore();
+}
+
+/**
+ * A frame in the picture brings what is inside it, by centre, the way `ids`
+ * always has: "this section" means its cards, and since the frame no longer
+ * draws them itself (see `renderInPieces`), a frame shot alone would be an
+ * empty box.
+ */
+function withFrameContents(subjects: GfxModel[], all: GfxModel[]): GfxModel[] {
+  const frames = subjects.filter(m => (m as unknown as { flavour?: string }).flavour === 'affine:frame');
+  if (!frames.length) return subjects;
+  const have = new Set(subjects.map(m => (m as unknown as { id: string }).id));
+  const out = [...subjects];
+  for (const frame of frames) {
+    const fb = boundsOf(frame);
+    if (!fb) continue;
+    for (const m of all) {
+      const id = (m as unknown as { id: string }).id;
+      if (have.has(id)) continue;
+      const b = boundsOf(m);
+      if (!b) continue;
+      const cx = b.x + b.w / 2;
+      const cy = b.y + b.h / 2;
+      if (cx >= fb.x && cx <= fb.x + fb.w && cy >= fb.y && cy <= fb.y + fb.h) {
+        have.add(id);
+        out.push(m);
+      }
+    }
+  }
+  return out;
+}
+
 /** The bound BlockSuite uses for canvas elements: `elementBound`, else `xywh`. */
 function elementsBound(models: GfxModel[]): { x: number; y: number } | null {
   let x = Infinity, y = Infinity;
@@ -826,6 +904,19 @@ async function captureNow(
     throw new Error(
       `That is ${Math.round(box.w)}x${Math.round(box.h)} of board, too big to draw as one picture. `
       + 'Use scope "auto" (it splits the board into readable regions) or "ids" for the part you need.',
+    );
+  }
+  /**
+   * AND IN PIECES. Each card is one html2canvas pass (about 0.2 s measured on
+   * the built board), so a picture of several hundred would only reach the
+   * render bound and fail after 30 s. Said at once instead; `auto` cuts the
+   * board into regions that each fit.
+   */
+  const pieces = blocks.filter(b => (b as unknown as { flavour?: string }).flavour !== 'affine:frame').length;
+  if (pieces > MAX_PIECES) {
+    throw new Error(
+      `That is ${pieces} cards in one picture, more than one screenshot can draw in time (${MAX_PIECES}). `
+      + 'Use scope "auto" (it splits the board into regions) or "ids" for the part you need.',
     );
   }
 

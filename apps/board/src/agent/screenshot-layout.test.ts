@@ -177,6 +177,44 @@ describe('one block that cannot be drawn', () => {
     )).rejects.toThrow(/Nothing in that part of the board could be drawn.*background window/);
   });
 
+  /**
+   * 24 notes took 4 s; the same 24 with one frame around six ran past the 30 s
+   * bound, because a frame sent the whole picture through one BlockSuite call
+   * in which every clone carried every subject. A frame is now drawn as its own
+   * box and never handed to the renderer.
+   */
+  it('draws a frame as a box and never sends it to the renderer', async () => {
+    const rects: Array<[number, number, number, number]> = [];
+    HTMLCanvasElement.prototype.getContext = function () {
+      return {
+        fillStyle: '', strokeStyle: '', lineWidth: 1,
+        fillRect: () => {}, save: () => {}, restore: () => {},
+        strokeRect: (x: number, y: number, w: number, h: number) => rects.push([x, y, w, h]),
+        drawImage: () => {},
+      };
+    } as never;
+    const els: Record<string, Element> = { n1: sized(100, 100), n2: sized(100, 100) };
+    const board = { std: { view: { getBlock: (id: string) => els[id] ?? null } } };
+    const rendered: string[] = [];
+    const clipboard = {
+      toCanvas: async (bs: Array<{ id: string }>) => { rendered.push(...bs.map(b => b.id)); return { width: 10, height: 10 }; },
+    };
+    const undrawn: Array<{ id: string; reason: string }> = [];
+    await renderInPieces(
+      board as never, clipboard as never,
+      [
+        { id: 'f', flavour: 'affine:frame', index: 'a0', xywh: '[0,0,1000,500]' },
+        block('n1', '[100,100,100,100]'),
+        block('n2', '[400,100,100,100]'),
+      ] as never,
+      [], { x: 0, y: 0, w: 1000, h: 500 }, 0.5, '#000', () => false, undrawn,
+    );
+    expect(rendered.sort()).toEqual(['n1', 'n2']);
+    expect(undrawn).toEqual([]);
+    // At the frame's place in the picture: (0 + export padding 5) * 0.5.
+    expect(rects).toEqual([[2.5, 2.5, 500, 250]]);
+  });
+
   it('hands a note over at the height it draws, not the 100 it stores', async () => {
     fakeCanvas();
     const note = {
