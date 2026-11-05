@@ -251,6 +251,13 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
     () => Array.from(selectedPlatforms).some((p) => p !== "voidspace"),
     [selectedPlatforms],
   );
+  /**
+   * The avatar's accounts are still being read. `needsSetup` cannot answer
+   * until they arrive (it is false while `accounts` is null), so a Publish
+   * pressed in that moment skipped the set-up check. Wait for them; a
+   * Voidspace-only post does not need them.
+   */
+  const accountsLoading = accounts === null && !!postingAvatarId && outsideSelected;
 
   const hasExternalPlatforms = availablePlatforms.length > 1;
 
@@ -446,6 +453,7 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
       toast.error("Select platforms", "Please select at least one platform to publish to.");
       return;
     }
+    if (accountsLoading) return;
     if (unsetSelected.length) {
       toast.error(
         "Set up the account first",
@@ -607,7 +615,7 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
       setStep("error");
       toast.error("Publish failed", err instanceof Error ? err.message : "Unknown error");
     }
-  }, [resolvedVideoBlob, userId, avatar, sceneList, selectedPlatforms, caption, initialCaption, resolvedVideoFilename, mode, scheduleDate, scheduleTime, previewThumbnailUrl, unsetSelected]);
+  }, [resolvedVideoBlob, userId, avatar, sceneList, selectedPlatforms, caption, initialCaption, resolvedVideoFilename, mode, scheduleDate, scheduleTime, previewThumbnailUrl, unsetSelected, accountsLoading]);
 
   // ---------------------------------------------------------------------------
   // Video preview play/pause
@@ -1022,7 +1030,8 @@ export const PublishDialog: React.FC<PublishDialogProps> = ({
                 </Button>
                 <Button
                   onClick={handleSubmit}
-                  disabled={isWorking}
+                  disabled={isWorking || accountsLoading}
+                  title={accountsLoading ? "Checking which accounts this avatar posts as…" : undefined}
                   className="gap-2 bg-primary hover:bg-primary-hover text-white"
                 >
                   {mode === "schedule" ? (
