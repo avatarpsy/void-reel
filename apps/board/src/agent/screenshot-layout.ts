@@ -121,25 +121,45 @@ export function resleepOutside(host: ParentNode | null | undefined): void {
  * block at 2x to draw it into a picture at 0.3x was most of the cost of a
  * capture, and on a big board it was the hang. If the property cannot be
  * overridden here, the work runs as before.
+ *
+ * ONE OVERRIDE AT A TIME, AND IT CAN ALWAYS BE TAKEN BACK. The real descriptor
+ * is saved once, by the first override, and `restoreRenderScale` puts it back
+ * whoever is holding it. A render that never finishes never reaches its own
+ * `finally`, so without that the page would keep the picture's ratio for good
+ * (the abandoned-capture cleanup in `screenshot.ts` calls it). Each override
+ * takes a ticket, and a late `finally` from an abandoned render does not undo
+ * a newer capture's override.
  */
+let realRatio: { desc: PropertyDescriptor | undefined } | null = null;
+let ticket = 0;
+
+export function restoreRenderScale(): void {
+  if (!realRatio) return;
+  const w = window as unknown as Record<string, unknown>;
+  try {
+    if (realRatio.desc) Object.defineProperty(w, 'devicePixelRatio', realRatio.desc);
+    else delete w.devicePixelRatio;
+  } catch { /* leave it */ }
+  realRatio = null;
+  ticket++;
+}
+
 export async function withRenderScale<T>(scale: number, work: () => Promise<T>): Promise<T> {
   const w = typeof window === 'undefined' ? null : (window as unknown as Record<string, unknown>);
   if (!w || !(scale > 0) || !Number.isFinite(scale)) return work();
-  const own = Object.getOwnPropertyDescriptor(w, 'devicePixelRatio');
-  let overridden = false;
+  const saved = realRatio ?? { desc: Object.getOwnPropertyDescriptor(w, 'devicePixelRatio') };
+  let mine = -1;
   try {
     Object.defineProperty(w, 'devicePixelRatio', { configurable: true, get: () => scale });
-    overridden = (w as { devicePixelRatio?: number }).devicePixelRatio === scale;
+    if ((w as { devicePixelRatio?: number }).devicePixelRatio === scale) {
+      realRatio = saved;
+      mine = ++ticket;
+    }
   } catch { /* not overridable: render at the device's ratio */ }
   try {
     return await work();
   } finally {
-    if (overridden) {
-      try {
-        if (own) Object.defineProperty(w, 'devicePixelRatio', own);
-        else delete w.devicePixelRatio;
-      } catch { /* leave it; the next capture overrides it again */ }
-    }
+    if (mine === ticket) restoreRenderScale();
   }
 }
 

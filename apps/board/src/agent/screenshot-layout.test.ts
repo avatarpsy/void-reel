@@ -13,7 +13,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  MAX_PICTURE_PIXELS, capScale, drawable, hasBox, layoutProblem, usableBox, wakeSubjects, withRenderScale,
+  MAX_PICTURE_PIXELS, capScale, drawable, hasBox, layoutProblem, restoreRenderScale, usableBox, wakeSubjects,
+  withRenderScale,
 } from './screenshot-layout';
 import { renderInPieces } from './screenshot';
 
@@ -91,6 +92,38 @@ describe('rendering at the scale of the picture', () => {
   it('puts it back when the render throws', async () => {
     const before = window.devicePixelRatio;
     await expect(withRenderScale(0.5, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    expect(window.devicePixelRatio).toBe(before);
+  });
+});
+
+describe('a render that never finishes', () => {
+  /**
+   * Pre-deploy review: a render parked forever never reaches its `finally`, so
+   * the page kept the picture's ratio for good; the abandoned-capture cleanup
+   * did not put it back. `restoreRenderScale` does, and a late finish from the
+   * abandoned render does not undo the next capture's override.
+   */
+  it('can be made to give the real device ratio back', async () => {
+    const before = window.devicePixelRatio;
+    let finishStuck: () => void = () => {};
+    const stuck = withRenderScale(0.3, () => new Promise<void>(res => { finishStuck = res; }));
+    await Promise.resolve();
+    expect(window.devicePixelRatio).toBe(0.3);
+
+    restoreRenderScale(); // what the cleanup does after ABANDON_MS
+    expect(window.devicePixelRatio).toBe(before);
+
+    // The next capture overrides again; the stuck one finishing must not undo it.
+    let seen = 0;
+    let finishNext: () => void = () => {};
+    const next = withRenderScale(0.5, () => new Promise<void>(res => { seen = window.devicePixelRatio; finishNext = res; }));
+    await Promise.resolve();
+    finishStuck();
+    await stuck;
+    expect(seen).toBe(0.5);
+    expect(window.devicePixelRatio).toBe(0.5);
+    finishNext();
+    await next;
     expect(window.devicePixelRatio).toBe(before);
   });
 });

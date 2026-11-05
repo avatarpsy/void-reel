@@ -37,7 +37,8 @@ import { gateImages, type MissingPicture } from './screenshot-images';
 import { BROWSER_ONLY_MESSAGE } from '../board/native-media';
 import { noteHeight } from '../board/note-height';
 import {
-  capScale, drawable, hasBox, layoutProblem, resleepOutside, usableBox, wakeSubjects, withRenderScale,
+  capScale, drawable, hasBox, layoutProblem, resleepOutside, restoreRenderScale, usableBox, wakeSubjects,
+  withRenderScale,
 } from './screenshot-layout';
 
 export type ShotScope = 'viewport' | 'all' | 'selection' | 'ids' | 'auto';
@@ -592,6 +593,9 @@ function refuseBesideAbandoned(): void {
     );
   }
   abandoned = null;
+  // The device pixel ratio it was rendering at: it never reached the `finally`
+  // that puts the real one back (see `withRenderScale`).
+  restoreRenderScale();
   // html2canvas's clone of the page, left behind by the render that never finished.
   try {
     document.querySelectorAll('iframe.html2canvas-container').forEach(f => f.remove());
