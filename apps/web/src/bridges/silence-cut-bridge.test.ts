@@ -7,12 +7,17 @@
  * split an offset where `clip/split` wants a timeline time, so every cut on a
  * later piece was refused and skipped while the toast said it was done.
  *
- * The cut is driven through the REAL project store and action executor, so a
- * green run means the splits and ripples were accepted, not that a mock was
- * called.
+ * Pre-deploy review, two more: a sped-up piece was garbled (`clip/split` moves
+ * the in point by the timeline offset and ignores speed), and a cut made after
+ * the timeline changed landed at the silences' OLD timeline positions.
+ *
+ * Everything below runs through the REAL project store and action executor,
+ * and the last block runs the analysis AND the cut, with only the audio decode
+ * stood in. A green run means the splits and ripples were accepted.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Clip, Project } from "@openreel/core";
+import { getAudioEngine, getSpeedEngine } from "@openreel/core";
 
 vi.mock("../services/auto-save", () => ({
   autoSaveManager: {
@@ -34,7 +39,8 @@ vi.mock("./media-bridge", () => ({
 import { useProjectStore } from "../stores/project-store";
 import {
   DEFAULT_SILENCE_SETTINGS,
-  getSilenceCutBridge,
+  SilenceCutBridge,
+  isRetimedNow,
   silenceOnPieces,
   takePieces,
 } from "./silence-cut-bridge";
@@ -46,7 +52,7 @@ const clip = (id: string, trackId: string, mediaId: string, startTime: number, d
   startTime,
   duration,
   inPoint,
-  outPoint: inPoint + duration,
+  outPoint: inPoint + duration * (extra.speed ?? 1),
   effects: [],
   audioEffects: [],
   transform: {
@@ -73,6 +79,26 @@ const track = (id: string, type: "video" | "audio", clips: Clip[]) => ({
   solo: false,
 });
 
+function project(tracks: ReturnType<typeof track>[], media: string[] = ["take"]): Project {
+  return {
+    id: "p",
+    name: "Take",
+    createdAt: 0,
+    modifiedAt: 0,
+    settings: { width: 1920, height: 1080, frameRate: 30, sampleRate: 48000, channels: 2 },
+    mediaLibrary: {
+      items: media.map((id) => ({
+        id,
+        name: `${id}.webm`,
+        type: "video",
+        // Only `arrayBuffer` is read; the decode itself is stood in below.
+        blob: { arrayBuffer: async () => new ArrayBuffer(8) },
+      })),
+    },
+    timeline: { tracks, subtitles: [], duration: 30, markers: [] },
+  } as unknown as Project;
+}
+
 /**
  * A 20 s take cut by its words into three pieces on the picture track:
  *   piece A plays source 0-6 at timeline 0-6
@@ -80,31 +106,22 @@ const track = (id: string, type: "video" | "audio", clips: Clip[]) => ({
  *   piece C plays source 16-20 at timeline 12-16
  * and a music bed on its own track under the whole thing.
  */
-function project(): Project {
-  return {
-    id: "p",
-    name: "Take",
-    createdAt: 0,
-    modifiedAt: 0,
-    settings: { width: 1920, height: 1080, frameRate: 30, sampleRate: 48000, channels: 2 },
-    mediaLibrary: { items: [] },
-    timeline: {
-      tracks: [
-        track("t-video", "video", [
-          clip("A", "t-video", "take", 0, 6, 0),
-          clip("B", "t-video", "take", 6, 6, 8),
-          clip("C", "t-video", "take", 12, 4, 16),
-        ]),
-        track("t-music", "audio", [clip("M", "t-music", "music", 0, 16, 0)]),
-      ],
-      subtitles: [],
-      duration: 16,
-      markers: [],
-    },
-  } as unknown as Project;
-}
+const threePieces = () => project([
+  track("t-video", "video", [
+    clip("A", "t-video", "take", 0, 6, 0),
+    clip("B", "t-video", "take", 6, 6, 8),
+    clip("C", "t-video", "take", 12, 4, 16),
+  ]),
+  track("t-music", "audio", [clip("M", "t-music", "music", 0, 16, 0)]),
+], ["take", "music"]);
 
 const NO_PAD = { ...DEFAULT_SILENCE_SETTINGS, paddingBefore: 0, paddingAfter: 0, minSilenceDuration: 0.3 };
+const TAKE = { trackId: "t-video", mediaId: "take" };
+
+const clipsOf = (trackId: string) =>
+  useProjectStore.getState().project.timeline.tracks.find((t) => t.id === trackId)!.clips
+    .map((c) => ({ start: +c.startTime.toFixed(3), dur: +c.duration.toFixed(3), in: +c.inPoint.toFixed(3), media: c.mediaId }))
+    .sort((a, b) => a.start - b.start);
 
 describe("the pieces of a take", () => {
   it("are every clip of the same file on the same track, in timeline order", () => {
@@ -119,7 +136,33 @@ describe("the pieces of a take", () => {
     ];
     const take = takePieces(tracks, "c2");
     expect(take?.trackId).toBe("t1");
+    expect(take?.mediaId).toBe("take");
     expect(take?.pieces.map((p) => p.id)).toEqual(["c1", "c2"]);
+    expect(take?.skipped).toBe(0);
+  });
+
+  it("leaves out sped-up and reversed pieces, the selected one included", () => {
+    const tracks = [{ id: "t1", clips: [
+      { id: "fast", mediaId: "take", startTime: 0, duration: 3, inPoint: 0, speed: 2 },
+      { id: "back", mediaId: "take", startTime: 3, duration: 3, inPoint: 6, reversed: true },
+      { id: "plain", mediaId: "take", startTime: 6, duration: 3, inPoint: 9 },
+    ] }];
+    for (const selected of ["fast", "back", "plain"]) {
+      const take = takePieces(tracks, selected)!;
+      expect(take.pieces.map((p) => p.id)).toEqual(["plain"]);
+      expect(take.skipped).toBe(2);
+    }
+  });
+
+  it("counts a clip retimed in the speed engine as retimed", () => {
+    const engine = getSpeedEngine();
+    engine.setClipSpeed("ramped", 1.5, 4);
+    try {
+      expect(isRetimedNow({ id: "ramped", mediaId: "take", startTime: 0, duration: 4, inPoint: 0 })).toBe(true);
+      expect(isRetimedNow({ id: "untouched", mediaId: "take", startTime: 0, duration: 4, inPoint: 0 })).toBe(false);
+    } finally {
+      engine.removeClip("ramped");
+    }
   });
 
   it("is nothing for a clip that is on no track", () => {
@@ -134,7 +177,7 @@ describe("silences placed on the pieces", () => {
   ];
 
   it("finds the pauses in every piece, in timeline seconds", () => {
-    // Source silences: 2-3 (in A), 6-8 (the end of A + the part cut out), 10-11.5 (in B).
+    // Source silences: 2-3 (in A), 5-8 (the end of A + the part cut out), 10-11.5 (in B).
     const out = silenceOnPieces([{ start: 2, end: 3 }, { start: 5, end: 8 }, { start: 10, end: 11.5 }], pieces, NO_PAD);
     expect(out.map((r) => [r.clipId, r.start, r.end])).toEqual([
       ["A", 2, 3],
@@ -157,74 +200,161 @@ describe("silences placed on the pieces", () => {
   it("drops pauses shorter than the minimum", () => {
     expect(silenceOnPieces([{ start: 2, end: 2.2 }], pieces, NO_PAD)).toEqual([]);
   });
-
-  it("maps a sped-up piece through its speed", () => {
-    const fast = [{ id: "F", mediaId: "take", startTime: 10, duration: 5, inPoint: 0, speed: 2 }];
-    const [r] = silenceOnPieces([{ start: 4, end: 6 }], fast, NO_PAD);
-    expect(r.start).toBeCloseTo(12);
-    expect(r.end).toBeCloseTo(13);
-  });
 });
 
-describe("cutting the silence out of every piece", () => {
+describe("cutting timeline regions out of the take", () => {
   beforeEach(() => {
-    useProjectStore.getState().loadProject(project());
+    useProjectStore.getState().loadProject(threePieces());
   });
-
-  const clipsOf = (trackId: string) =>
-    useProjectStore.getState().project.timeline.tracks.find((t) => t.id === trackId)!.clips
-      .map((c) => ({ start: +c.startTime.toFixed(3), dur: +c.duration.toFixed(3), in: +c.inPoint.toFixed(3) }))
-      .sort((a, b) => a.start - b.start);
+  const bridge = new SilenceCutBridge();
 
   it("cuts pauses in pieces that do not start at 0 and ripples the take", async () => {
     // One pause inside A (1-2), one inside B (timeline 8-9 = source 10-11),
     // one inside C (timeline 13-14 = source 17-18).
-    const regions = [
+    const res = await bridge.cutRegions(TAKE, [
       { start: 1, end: 2, duration: 1 },
       { start: 8, end: 9, duration: 1 },
       { start: 13, end: 14, duration: 1 },
-    ];
-    const res = await getSilenceCutBridge().cutSilence("A", regions);
+    ]);
 
     expect(res.success).toBe(true);
     expect(res.cut).toBe(3);
     expect(res.removed).toBeCloseTo(3);
     // 16 s of take, 3 s of pauses gone, nothing left in a hole.
-    expect(clipsOf("t-video")).toEqual([
-      { start: 0, dur: 1, in: 0 },
-      { start: 1, dur: 4, in: 2 },
-      { start: 5, dur: 2, in: 8 },
-      { start: 7, dur: 3, in: 11 },
-      { start: 10, dur: 1, in: 16 },
-      { start: 11, dur: 2, in: 18 },
+    expect(clipsOf("t-video").map(({ start, dur, in: i }) => [start, dur, i])).toEqual([
+      [0, 1, 0], [1, 4, 2], [5, 2, 8], [7, 3, 11], [10, 1, 16], [11, 2, 18],
     ]);
     // The music on the other track is not this clip and is never touched.
-    expect(clipsOf("t-music")).toEqual([{ start: 0, dur: 16, in: 0 }]);
+    expect(clipsOf("t-music").map(({ start, dur }) => [start, dur])).toEqual([[0, 16]]);
   });
 
   it("cuts a pause that runs to a piece's edge", async () => {
-    const res = await getSilenceCutBridge().cutSilence("B", [{ start: 10, end: 12, duration: 2 }]);
+    const res = await bridge.cutRegions(TAKE, [{ start: 10, end: 12, duration: 2 }]);
     expect(res.cut).toBe(1);
     expect(clipsOf("t-video").map((c) => [c.start, c.dur])).toEqual([[0, 6], [6, 4], [10, 4]]);
   });
 
   it("is one undo step for the whole take", async () => {
-    await getSilenceCutBridge().cutSilence("A", [
+    await bridge.cutRegions(TAKE, [
       { start: 1, end: 2, duration: 1 },
       { start: 8, end: 9, duration: 1 },
     ]);
     expect(clipsOf("t-video")).toHaveLength(5);
     await useProjectStore.getState().undo();
-    expect(clipsOf("t-video")).toEqual([
-      { start: 0, dur: 6, in: 0 },
-      { start: 6, dur: 6, in: 8 },
-      { start: 12, dur: 4, in: 16 },
+    expect(clipsOf("t-video").map(({ start, dur, in: i }) => [start, dur, i])).toEqual([
+      [0, 6, 0], [6, 6, 8], [12, 4, 16],
     ]);
   });
 
-  it("refuses a clip that is not on the timeline", async () => {
-    const res = await getSilenceCutBridge().cutSilence("ghost", [{ start: 1, end: 2, duration: 1 }]);
+  it("refuses a take whose track is gone", async () => {
+    const res = await bridge.cutRegions({ trackId: "ghost", mediaId: "take" }, [{ start: 1, end: 2, duration: 1 }]);
     expect(res.success).toBe(false);
     expect(res.cut).toBe(0);
+  });
+});
+
+/**
+ * Analysis AND cut, with only the decode stood in: `AudioContext` returns a
+ * buffer and the audio engine's `detectSilence` returns the source silences.
+ */
+describe("analyse, then cut", () => {
+  const realAudioContext = (globalThis as { AudioContext?: unknown }).AudioContext;
+  let silences: Array<{ start: number; end: number }> = [];
+
+  beforeEach(() => {
+    (globalThis as { AudioContext?: unknown }).AudioContext = class {
+      async decodeAudioData() { return { duration: 30 }; }
+      close() { return Promise.resolve(); }
+    };
+    vi.spyOn(getAudioEngine(), "detectSilence").mockImplementation(() => silences as never);
+  });
+  afterEach(() => {
+    (globalThis as { AudioContext?: unknown }).AudioContext = realAudioContext;
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * S4. Piece B plays at 2x. A cut through it went through `clip/split`, which
+   * moves the in point by the TIMELINE offset, so the piece after a cut started
+   * at the wrong place in the file. B is left alone; A and C are cut where
+   * their silences are.
+   */
+  it("leaves a sped-up piece whole and cuts the others where the file is silent", async () => {
+    useProjectStore.getState().loadProject(project([
+      track("t-video", "video", [
+        clip("A", "t-video", "take", 0, 6, 0),
+        clip("B", "t-video", "take", 6, 3, 8, { speed: 2 }), // source 8-14
+        clip("C", "t-video", "take", 9, 4, 16),
+      ]),
+    ]));
+    silences = [{ start: 1, end: 2 }, { start: 10, end: 11 }, { start: 17, end: 18 }];
+    const bridge = new SilenceCutBridge();
+
+    const analysis = await bridge.analyzeClip("B", NO_PAD);
+    expect(analysis.pieceCount).toBe(2);
+    expect(analysis.skipped).toBe(1);
+    const res = await bridge.cutSilence(analysis);
+
+    expect(res.cut).toBe(2);
+    expect(clipsOf("t-video").map(({ start, dur, in: i }) => [start, dur, i])).toEqual([
+      [0, 1, 0], [1, 4, 2], // A, its 1-2 s pause gone
+      [5, 3, 8], // B, untouched: still source 8 for 3 s at 2x
+      [8, 1, 16], [9, 2, 18], // C, its 17-18 s pause gone
+    ]);
+  });
+
+  it("refuses a take that only has retimed clips, with a reason", async () => {
+    useProjectStore.getState().loadProject(project([
+      track("t-video", "video", [clip("R", "t-video", "take", 0, 6, 0, { reversed: true })]),
+    ]));
+    silences = [{ start: 1, end: 2 }];
+    await expect(new SilenceCutBridge().analyzeClip("R", NO_PAD)).rejects.toThrow(/normal speed, forwards/);
+  });
+
+  /**
+   * S5. The result of Analyze was kept in timeline seconds and cut later. Trim
+   * or remove something earlier on the track in between and the cuts landed in
+   * speech, or on a clip of another file. The cut now places the SOURCE
+   * silences on the take as it is at that moment, and splits only the take.
+   */
+  it("cuts where the silences are now, after the timeline changed", async () => {
+    useProjectStore.getState().loadProject(project([
+      track("t-video", "video", [
+        clip("A", "t-video", "take", 0, 6, 0),
+        clip("X", "t-video", "other", 6, 4, 0), // another file between the pieces
+        clip("B", "t-video", "take", 10, 6, 8),
+        clip("C", "t-video", "take", 16, 4, 16),
+      ]),
+    ], ["take", "other"]));
+    silences = [{ start: 1, end: 2 }, { start: 10, end: 11 }, { start: 17, end: 18 }];
+    const bridge = new SilenceCutBridge();
+
+    const analysis = await bridge.analyzeClip("B", NO_PAD);
+    // At analysis time: A 1-2, B 12-13, C 17-18.
+    expect(analysis.silentRegions.map((r) => [r.start, r.end])).toEqual([[1, 2], [12, 13], [17, 18]]);
+
+    // Then the person removes piece A: everything after it moves 6 s left.
+    // The old cut would now split X at 1-2 and C's speech at 12-13.
+    await useProjectStore.getState().rippleDeleteClip("A");
+
+    const res = await bridge.cutSilence(analysis);
+    expect(res.success).toBe(true);
+    expect(res.cut).toBe(2);
+    expect(clipsOf("t-video").map(({ start, dur, in: i, media }) => [media, start, dur, i])).toEqual([
+      ["other", 0, 4, 0], // X: never split
+      ["take", 4, 2, 8], ["take", 6, 3, 11], // B, source 10-11 gone
+      ["take", 9, 1, 16], ["take", 10, 2, 18], // C, source 17-18 gone
+    ]);
+  });
+
+  it("says so when the take has gone since Analyze", async () => {
+    useProjectStore.getState().loadProject(threePieces());
+    silences = [{ start: 1, end: 2 }];
+    const bridge = new SilenceCutBridge();
+    const analysis = await bridge.analyzeClip("A", NO_PAD);
+    for (const id of ["A", "B", "C"]) await useProjectStore.getState().rippleDeleteClip(id);
+    const res = await bridge.cutSilence(analysis);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/no longer on its track/);
   });
 });

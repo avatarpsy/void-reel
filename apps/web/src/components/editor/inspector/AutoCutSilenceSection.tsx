@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import { Scissors, Search, Loader2, Volume2 } from "lucide-react";
 import { Slider } from "@openreel/ui";
 import { useProjectStore } from "../../../stores/project-store";
@@ -36,6 +36,13 @@ export const AutoCutSilenceSection: React.FC<AutoCutSilenceSectionProps> = ({
     setSettings((prev) => ({ ...prev, ...updates }));
     setAnalysisResult(null);
   }, []);
+
+  // A result belongs to the clip it was made for. The section stays mounted
+  // when the selection moves to another clip, and Cut must not then remove
+  // pauses from a take the person is no longer looking at.
+  useEffect(() => {
+    setAnalysisResult(null);
+  }, [clipId]);
 
   const handleAnalyze = useCallback(async () => {
     if (!clipId) return;
@@ -79,23 +86,24 @@ export const AutoCutSilenceSection: React.FC<AutoCutSilenceSectionProps> = ({
 
     try {
       const bridge = getSilenceCutBridge();
-      const result = await bridge.cutSilence(
-        clipId,
-        analysisResult.silentRegions,
-        (prog, msg) => {
-          setProgress(prog);
-          setProgressMessage(msg);
-        },
-      );
+      // The analysis carries SOURCE times; the bridge places them on the take
+      // as the timeline is now, so an edit made after Analyze cannot misplace
+      // the cuts.
+      const result = await bridge.cutSilence(analysisResult, (prog, msg) => {
+        setProgress(prog);
+        setProgressMessage(msg);
+      });
 
       if (result.success) {
         // What was actually cut, not what was planned: a region that could
         // not be isolated is skipped, and the toast must not claim it.
         const pieces = analysisResult.pieceCount;
+        const left = analysisResult.skipped;
         toast.success(
           "Silence Removed",
           `Removed ${result.cut} silent section${result.cut === 1 ? "" : "s"}` +
-            (pieces > 1 ? ` across ${pieces} clips of this take` : ""),
+            (pieces > 1 ? ` across ${pieces} clips of this take` : "") +
+            (left > 0 ? `. ${left} sped-up or reversed clip${left === 1 ? " was" : "s were"} left alone` : ""),
         );
         setAnalysisResult(null);
       } else {

@@ -29,7 +29,9 @@ describe("auto-cut-silence edits the clip it was given", () => {
     // One live lookup, and it takes the track. The cut itself runs against the
     // real store in bridges/silence-cut-bridge.test.ts, with a second track
     // that must come through untouched.
-    expect(src).toContain("private trackClips(trackId: string)");
+    expect(src).toContain("private takeClips(take: TakeRef)");
+    // ...and to the take's own FILE, so a neighbouring clip is never split.
+    expect(src).toMatch(/c\.mediaId === take\.mediaId/);
     expect(src).not.toContain("findClipContainingTime");
   });
 

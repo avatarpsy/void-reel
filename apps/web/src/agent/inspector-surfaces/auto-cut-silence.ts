@@ -98,9 +98,13 @@ export const surface: InspectorSurface<AutoCutSilenceConfig> = {
       const analysis = await bridge.analyzeClip(clip.id, settings);
       const found = analysis.silentRegions.length;
       const across = analysis.pieceCount > 1 ? ` across ${analysis.pieceCount} clips of this take` : "";
+      // Retimed pieces are never cut (clip/split does not know speed); say so.
+      const leftAlone = analysis.skipped > 0
+        ? ` ${analysis.skipped} clip${analysis.skipped === 1 ? "" : "s"} of this take ${analysis.skipped === 1 ? "is" : "are"} sped up, slowed or reversed and ${analysis.skipped === 1 ? "was" : "were"} left alone.`
+        : "";
 
       if (found === 0) {
-        return { ok: true, note: `No silence found at this threshold${across} — nothing cut.` };
+        return { ok: true, note: `No silence found at this threshold${across} — nothing cut.${leftAlone}` };
       }
 
       const summary = (n: number, sec: number) =>
@@ -110,23 +114,24 @@ export const surface: InspectorSurface<AutoCutSilenceConfig> = {
       if (cfg.dryRun) {
         return {
           ok: true,
-          note: `Would cut ${summary(found, analysis.totalSilenceDuration)} (dry run — timeline unchanged).`,
+          note: `Would cut ${summary(found, analysis.totalSilenceDuration)} (dry run — timeline unchanged).${leftAlone}`,
         };
       }
 
-      const res = await bridge.cutSilence(clip.id, analysis.silentRegions);
+      const res = await bridge.cutSilence(analysis);
       if (!res.success) {
         return { ok: false, error: res.error || "Silence cut failed" };
       }
       // Report what was really removed. A gap that could not be isolated is
       // skipped; saying it was cut would put a claim in the chat the timeline
       // does not back up.
-      const skipped = found - res.cut;
+      const notIsolated = res.planned - res.cut;
       return {
         ok: true,
         note:
           `Cut ${summary(res.cut, res.removed)}.` +
-          (skipped > 0 ? ` ${skipped} gap${skipped === 1 ? "" : "s"} could not be isolated and were left.` : "") +
+          (notIsolated > 0 ? ` ${notIsolated} gap${notIsolated === 1 ? "" : "s"} could not be isolated and were left.` : "") +
+          leftAlone +
           (res.cut > 0 ? " The cut pieces have new clip ids; call read_timeline before the next edit." : ""),
       };
     } catch (e) {
