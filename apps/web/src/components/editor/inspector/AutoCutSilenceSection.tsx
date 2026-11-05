@@ -89,9 +89,13 @@ export const AutoCutSilenceSection: React.FC<AutoCutSilenceSectionProps> = ({
       );
 
       if (result.success) {
+        // What was actually cut, not what was planned: a region that could
+        // not be isolated is skipped, and the toast must not claim it.
+        const pieces = analysisResult.pieceCount;
         toast.success(
           "Silence Removed",
-          `Removed ${analysisResult.silentRegions.length} silent section${analysisResult.silentRegions.length > 1 ? "s" : ""}`,
+          `Removed ${result.cut} silent section${result.cut === 1 ? "" : "s"}` +
+            (pieces > 1 ? ` across ${pieces} clips of this take` : ""),
         );
         setAnalysisResult(null);
       } else {

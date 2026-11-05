@@ -9,15 +9,22 @@ export interface SilenceSettings {
 }
 
 export interface SilentRegion {
+  /** TIMELINE seconds. */
   start: number;
   end: number;
   duration: number;
+  /** The piece of the take this silence is in. */
+  clipId?: string;
 }
 
 export interface SilenceAnalysisResult {
+  /** Every silence found, on every piece of the take, in timeline seconds. */
   silentRegions: SilentRegion[];
   totalSilenceDuration: number;
+  /** Timeline length of all the pieces analysed together. */
   clipDuration: number;
+  /** How many clips of the take were analysed (1 for an uncut clip). */
+  pieceCount: number;
 }
 
 export const DEFAULT_SILENCE_SETTINGS: SilenceSettings = {
@@ -32,6 +39,90 @@ export type SilenceProgressCallback = (
   message: string,
 ) => void;
 
+/** What a silence pass needs to know about one clip. */
+export interface TakePiece {
+  id: string;
+  mediaId: string;
+  startTime: number;
+  duration: number;
+  inPoint: number;
+  speed?: number;
+  reversed?: boolean;
+}
+
+interface TrackLike {
+  id: string;
+  clips: readonly TakePiece[];
+}
+
+/**
+ * ── THE WHOLE TAKE, NOT THE ONE PIECE THAT IS SELECTED ─────────────────────
+ *
+ * After the agent cuts a take by its words, the take is several clips of ONE
+ * file side by side on one track. Analysing only the selected clip left every
+ * pause in the other pieces in place, so a student pressing Auto Cut Silence
+ * once got a fraction of the job (captions had the same gap; see
+ * `services/caption-pieces.ts`).
+ *
+ * A piece is a clip of the same file on the same track. The same track because
+ * a cut ripples only its own track: cutting a piece somewhere else would edit a
+ * different layer than the one the person is looking at. Reversed pieces are
+ * left out: their source time runs backwards, and a silence in them cannot be
+ * placed by the forward mapping below.
+ */
+export function takePieces(
+  tracks: readonly TrackLike[],
+  clipId: string,
+): { trackId: string; pieces: TakePiece[] } | null {
+  const track = tracks.find((t) => t.clips.some((c) => c.id === clipId));
+  const clip = track?.clips.find((c) => c.id === clipId);
+  if (!track || !clip) return null;
+  const pieces = track.clips
+    .filter((c) => c.mediaId === clip.mediaId && (c.id === clip.id || !c.reversed))
+    .slice()
+    .sort((a, b) => a.startTime - b.startTime);
+  return { trackId: track.id, pieces };
+}
+
+const speedOf = (p: TakePiece) => (p.speed && p.speed > 0 ? p.speed : 1);
+
+/**
+ * Silences found in the SOURCE file, placed on every piece that plays them.
+ *
+ * Padding keeps a breath beside speech: it comes off the ends of a silence
+ * where it touches sound, not at a piece's own edge, where the sound was
+ * already cut away. Lengths are compared in timeline seconds, which is what
+ * the viewer hears. Sorted by timeline position.
+ */
+export function silenceOnPieces(
+  sourceSilences: ReadonlyArray<{ start: number; end: number }>,
+  pieces: readonly TakePiece[],
+  settings: SilenceSettings,
+): SilentRegion[] {
+  const out: SilentRegion[] = [];
+  for (const p of pieces) {
+    const speed = speedOf(p);
+    const from = p.inPoint;
+    const to = p.inPoint + p.duration * speed;
+    for (const s of sourceSilences) {
+      const cutFrom = Math.max(from, s.start + settings.paddingBefore);
+      const cutTo = Math.min(to, s.end - settings.paddingAfter);
+      if (!(cutTo > cutFrom)) continue;
+      const start = p.startTime + (cutFrom - from) / speed;
+      const end = Math.min(p.startTime + p.duration, p.startTime + (cutTo - from) / speed);
+      const duration = end - start;
+      if (duration <= 0 || duration < settings.minSilenceDuration) continue;
+      out.push({ start, end, duration, clipId: p.id });
+    }
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+/** A split closer than this to a clip edge is skipped: the edge already is the cut. */
+const EDGE_EPS = 0.01;
+/** How close the split pieces must land for the middle one to count as the silence. */
+const MATCH_TOL = 0.05;
+
 export class SilenceCutBridge {
   private audioContext: AudioContext | null = null;
 
@@ -42,6 +133,12 @@ export class SilenceCutBridge {
     return this.audioContext;
   }
 
+  /**
+   * Find the silences in every piece of the take `clipId` belongs to.
+   *
+   * The file is decoded ONCE: every piece plays a stretch of the same source,
+   * so one waveform answers for all of them.
+   */
   async analyzeClip(
     clipId: string,
     settings: SilenceSettings,
@@ -52,6 +149,11 @@ export class SilenceCutBridge {
 
     if (!clip) {
       throw new Error("Clip not found");
+    }
+
+    const take = takePieces(store.project.timeline.tracks, clipId);
+    if (!take) {
+      throw new Error("Clip is not on any track");
     }
 
     const mediaItem = store.getMediaItem(clip.mediaId);
@@ -75,80 +177,60 @@ export class SilenceCutBridge {
 
     onProgress?.(60, "Processing results...");
 
-    const inPoint = clip.inPoint ?? 0;
-    const outPoint = clip.outPoint ?? audioBuffer.duration;
-    const clipDuration = outPoint - inPoint;
-
-    const filteredRegions = rawSilentRanges
-      .map((range) => {
-        const relativeStart = range.start - inPoint;
-        const relativeEnd = range.end - inPoint;
-
-        const adjustedStart = Math.max(
-          0,
-          relativeStart + settings.paddingBefore,
-        );
-        const adjustedEnd = Math.min(
-          clipDuration,
-          relativeEnd - settings.paddingAfter,
-        );
-
-        return {
-          start: adjustedStart,
-          end: adjustedEnd,
-          duration: adjustedEnd - adjustedStart,
-        };
-      })
-      .filter(
-        (region) =>
-          region.duration >= settings.minSilenceDuration &&
-          region.start >= 0 &&
-          region.end <= clipDuration &&
-          region.start < region.end,
-      );
+    const silentRegions = silenceOnPieces(rawSilentRanges, take.pieces, settings);
 
     onProgress?.(90, "Finalizing...");
 
-    const totalSilenceDuration = filteredRegions.reduce(
+    const totalSilenceDuration = silentRegions.reduce(
       (sum, region) => sum + region.duration,
       0,
     );
+    const clipDuration = take.pieces.reduce((sum, p) => sum + p.duration, 0);
 
     onProgress?.(100, "Complete");
 
     return {
-      silentRegions: filteredRegions,
+      silentRegions,
       totalSilenceDuration,
       clipDuration,
+      pieceCount: take.pieces.length,
     };
   }
 
+  /**
+   * Cut `silentRegions` (TIMELINE seconds, from `analyzeClip`) out of the
+   * track `clipId` is on and ripple the rest left, as one undo group.
+   *
+   * Back to front, so each ripple moves only what comes AFTER it and every
+   * earlier region keeps its time. Split times are timeline seconds, because
+   * `clip/split` takes the moment on the timeline, not an offset into the clip.
+   * The old code passed the offset, which only matched for a clip that starts
+   * at 0: on every later piece the split was refused and the cut skipped, and
+   * the toast still said the silence was removed.
+   */
   async cutSilence(
     clipId: string,
     silentRegions: SilentRegion[],
     onProgress?: SilenceProgressCallback,
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; error?: string; cut: number; removed: number }> {
     if (silentRegions.length === 0) {
-      return { success: true };
+      return { success: true, cut: 0, removed: 0 };
     }
 
     const store = useProjectStore.getState();
-    const initialClip = store.getClip(clipId);
-
-    if (!initialClip) {
-      return { success: false, error: "Clip not found" };
+    if (!store.getClip(clipId)) {
+      return { success: false, error: "Clip not found", cut: 0, removed: 0 };
     }
 
-    // Every lookup below is scoped to THIS clip's track — see the comment on
-    // `findClipContainingTime`. Without it the cuts land on whatever clip
-    // happens to share the timecode on another track.
+    // Every lookup below is scoped to THIS clip's track. Without it the cuts
+    // land on whatever clip shares the timecode on another track (normally the
+    // picture), destructively, while the result still says `ok`.
     const trackId = store.project.timeline.tracks
       .find((t) => t.clips.some((c) => c.id === clipId))?.id;
     if (!trackId) {
-      return { success: false, error: "Clip is not on any track" };
+      return { success: false, error: "Clip is not on any track", cut: 0, removed: 0 };
     }
 
-    const clipStartTime = initialClip.startTime;
     const sortedRegions = [...silentRegions].sort((a, b) => b.start - a.start);
 
     onProgress?.(0, "Preparing cuts...");
@@ -156,112 +238,55 @@ export class SilenceCutBridge {
     const actionHistory = store.actionHistory;
     actionHistory.beginGroup("Cut silence");
 
+    let cut = 0;
+    let removed = 0;
     try {
       for (let i = 0; i < sortedRegions.length; i++) {
-        const region = sortedRegions[i];
+        const { start, end } = sortedRegions[i];
         const progress = Math.round(((i + 1) / sortedRegions.length) * 100);
         onProgress?.(progress, `Cutting section ${i + 1}/${sortedRegions.length}`);
 
-        const absoluteStart = clipStartTime + region.start;
-        const absoluteEnd = clipStartTime + region.end;
+        const inside = (t: number) => (c: { startTime: number; duration: number }) =>
+          c.startTime < t - EDGE_EPS && c.startTime + c.duration > t + EDGE_EPS;
 
-        const currentClip = this.findClipContainingTime(absoluteStart, trackId);
-        if (!currentClip) {
-          continue;
+        const atEnd = this.trackClips(trackId).find(inside(end));
+        if (atEnd) {
+          const r = await useProjectStore.getState().splitClip(atEnd.id, end);
+          if (!r.success) continue;
         }
-
-        const clipRelativeEnd = absoluteEnd - currentClip.startTime;
-
-        if (clipRelativeEnd < currentClip.duration) {
-          const splitResult = await store.splitClip(
-            currentClip.id,
-            clipRelativeEnd,
-          );
-          if (!splitResult.success) {
-            continue;
-          }
+        const atStart = this.trackClips(trackId).find(inside(start));
+        if (atStart) {
+          const r = await useProjectStore.getState().splitClip(atStart.id, start);
+          if (!r.success) continue;
         }
-
-        const clipAfterFirstSplit = this.findClipContainingTime(absoluteStart, trackId);
-        if (!clipAfterFirstSplit) {
-          continue;
-        }
-
-        const newRelativeStart = absoluteStart - clipAfterFirstSplit.startTime;
-
-        if (newRelativeStart > 0) {
-          const splitResult = await store.splitClip(
-            clipAfterFirstSplit.id,
-            newRelativeStart,
-          );
-          if (!splitResult.success) {
-            continue;
-          }
-        }
-
-        const silentClip = this.findClipInTimeRange(
-          absoluteStart,
-          absoluteEnd,
-          trackId,
+        const silent = this.trackClips(trackId).find(
+          (c) => Math.abs(c.startTime - start) < MATCH_TOL
+            && Math.abs(c.startTime + c.duration - end) < MATCH_TOL,
         );
-        if (silentClip) {
-          await store.rippleDeleteClip(silentClip.id);
+        if (!silent) continue;
+        const length = silent.duration;
+        const r = await useProjectStore.getState().rippleDeleteClip(silent.id);
+        if (r.success) {
+          cut++;
+          removed += length;
         }
       }
 
       onProgress?.(100, "Complete");
-      return { success: true };
+      return { success: true, cut, removed };
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Unknown error occurred";
-      return { success: false, error: message };
+      return { success: false, error: message, cut, removed };
     } finally {
       actionHistory.endGroup();
     }
   }
 
-  /**
-   * ── THESE TWO LOOKUPS MUST BE SCOPED TO ONE TRACK ──────────────────────────
-   *
-   * Both used to walk EVERY track and return the FIRST clip whose time range
-   * matched, with no reference to the clip being cut. On a one-track timeline
-   * that is the right answer by luck. On any real project it is not: "cut the
-   * silence out of this narration" would find whatever clip sits at that moment
-   * on the first track — normally the PICTURE — then split it twice and ripple
-   * delete the middle, and report success.
-   *
-   * So the failure was not "nothing happened". It was silently editing a
-   * different clip than the one named, destructively, and answering `ok`.
-   * Measured on a live editor: a 6.0s speech clip, note "Cut 2 silent gaps,
-   * 2.6s of 6.0s", speech clip still 6.03s — the cuts had landed elsewhere.
-   *
-   * `trackId` is now required. A lookup that cannot be scoped is a bug, not a
-   * convenience.
-   */
-  private findClipContainingTime(time: number, trackId: string) {
+  /** The clips on ONE track, read live: every split and ripple changes them. */
+  private trackClips(trackId: string) {
     const { project } = useProjectStore.getState();
-    const track = project.timeline.tracks.find((t) => t.id === trackId);
-    if (!track) return null;
-    for (const clip of track.clips) {
-      const clipEnd = clip.startTime + clip.duration;
-      if (time >= clip.startTime && time < clipEnd) {
-        return clip;
-      }
-    }
-    return null;
-  }
-
-  private findClipInTimeRange(start: number, end: number, trackId: string) {
-    const { project } = useProjectStore.getState();
-    const track = project.timeline.tracks.find((t) => t.id === trackId);
-    if (!track) return null;
-    for (const clip of track.clips) {
-      const clipMidpoint = clip.startTime + clip.duration / 2;
-      if (clipMidpoint >= start && clipMidpoint < end) {
-        return clip;
-      }
-    }
-    return null;
+    return project.timeline.tracks.find((t) => t.id === trackId)?.clips ?? [];
   }
 
   dispose(): void {

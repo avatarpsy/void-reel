@@ -42,7 +42,7 @@ interface AutoCutSilenceConfig {
 export const surface: InspectorSurface<AutoCutSilenceConfig> = {
   name: "auto-cut-silence",
   description:
-    "Detect silent gaps in a recorded clip's audio and ripple-delete them, tightening pauses and dead air. On-device waveform analysis — exact, free, and far more precise than cutting from a transcript. Use for 'remove the pauses', 'tighten this up', 'cut the dead air' on a webcam/screen/uploaded take.",
+    "Detect silent gaps in a recorded take's audio and ripple-delete them, tightening pauses and dead air. Covers EVERY clip of the same file on the clip's track, so a take already cut into pieces (e.g. by its words) is cleaned in one call — target any one piece. On-device waveform analysis — exact, free, and far more precise than cutting from a transcript. Use for 'remove the pauses', 'tighten this up', 'cut the dead air' on a webcam/screen/uploaded take.",
   appliesTo: ["video", "audio"],
   schema: {
     type: "object",
@@ -93,27 +93,42 @@ export const surface: InspectorSurface<AutoCutSilenceConfig> = {
 
     try {
       const bridge = getSilenceCutBridge();
+      // The WHOLE TAKE: every clip of this file on this track. After a cut by
+      // words that is several pieces, and one call covers all of them.
       const analysis = await bridge.analyzeClip(clip.id, settings);
       const found = analysis.silentRegions.length;
+      const across = analysis.pieceCount > 1 ? ` across ${analysis.pieceCount} clips of this take` : "";
 
       if (found === 0) {
-        return { ok: true, note: "No silence found at this threshold — nothing cut." };
+        return { ok: true, note: `No silence found at this threshold${across} — nothing cut.` };
       }
 
-      const removed = analysis.totalSilenceDuration;
-      const summary =
-        `${found} silent gap${found === 1 ? "" : "s"}, ` +
-        `${removed.toFixed(1)}s of ${analysis.clipDuration.toFixed(1)}s`;
+      const summary = (n: number, sec: number) =>
+        `${n} silent gap${n === 1 ? "" : "s"}${across}, ` +
+        `${sec.toFixed(1)}s of ${analysis.clipDuration.toFixed(1)}s`;
 
       if (cfg.dryRun) {
-        return { ok: true, note: `Would cut ${summary} (dry run — timeline unchanged).` };
+        return {
+          ok: true,
+          note: `Would cut ${summary(found, analysis.totalSilenceDuration)} (dry run — timeline unchanged).`,
+        };
       }
 
       const res = await bridge.cutSilence(clip.id, analysis.silentRegions);
       if (!res.success) {
         return { ok: false, error: res.error || "Silence cut failed" };
       }
-      return { ok: true, note: `Cut ${summary}.` };
+      // Report what was really removed. A gap that could not be isolated is
+      // skipped; saying it was cut would put a claim in the chat the timeline
+      // does not back up.
+      const skipped = found - res.cut;
+      return {
+        ok: true,
+        note:
+          `Cut ${summary(res.cut, res.removed)}.` +
+          (skipped > 0 ? ` ${skipped} gap${skipped === 1 ? "" : "s"} could not be isolated and were left.` : "") +
+          (res.cut > 0 ? " The cut pieces have new clip ids; call read_timeline before the next edit." : ""),
+      };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       // The common, actionable failure: the clip's bytes aren't in the browser.

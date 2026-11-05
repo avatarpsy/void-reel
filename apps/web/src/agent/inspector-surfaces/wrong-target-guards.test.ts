@@ -25,11 +25,12 @@ describe("auto-cut-silence edits the clip it was given", () => {
    * success. Measured: a 6.0s speech clip, note "Cut 2 silent gaps, 2.6s of
    * 6.0s", speech clip still 6.03s.
    */
-  it("scopes both clip lookups to one track", () => {
-    expect(src).toContain("private findClipContainingTime(time: number, trackId: string)");
-    expect(src).toContain("private findClipInTimeRange(start: number, end: number, trackId: string)");
-    expect(src).not.toMatch(/findClipContainingTime\(\s*absoluteStart\s*\)/);
-    expect(src).not.toMatch(/findClipInTimeRange\(\s*absoluteStart,\s*absoluteEnd,\s*\)/);
+  it("scopes every clip lookup to one track", () => {
+    // One live lookup, and it takes the track. The cut itself runs against the
+    // real store in bridges/silence-cut-bridge.test.ts, with a second track
+    // that must come through untouched.
+    expect(src).toContain("private trackClips(trackId: string)");
+    expect(src).not.toContain("findClipContainingTime");
   });
 
   it("refuses to cut a clip that is on no track, rather than guessing", () => {
