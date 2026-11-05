@@ -35,6 +35,10 @@ import { settleFrame } from './settle-frame';
 import { isolateForExport } from './screenshot-isolate';
 import { gateImages, type MissingPicture } from './screenshot-images';
 import { BROWSER_ONLY_MESSAGE } from '../board/native-media';
+import { noteHeight } from '../board/note-height';
+import {
+  capScale, drawable, hasBox, layoutProblem, resleepOutside, usableBox, wakeSubjects, withRenderScale,
+} from './screenshot-layout';
 
 export type ShotScope = 'viewport' | 'all' | 'selection' | 'ids' | 'auto';
 
@@ -78,6 +82,12 @@ export interface ScreenshotResult {
    * generator or other device can read them until the person uploads them.
    */
   browserOnly?: { ids: string[]; note: string };
+  /**
+   * Blocks in frame that could not be drawn (no size on the page, or the
+   * renderer refused them). Their place in the picture is empty; do not
+   * describe them from it.
+   */
+  undrawn?: Array<{ id: string; reason: string }>;
   /**
    * HOW LONG EACH STEP TOOK, in milliseconds.
    *
@@ -143,11 +153,11 @@ const LEGIBLE_SPAN = MAX_EDGE / LEGIBLE_SCALE;
  */
 const MAX_TILES = 6;
 
-/** The box that contains all of them, in model space. */
+/** The box that contains all of them, in model space, as DRAWN (`drawnBox`). */
 function unionBox(models: GfxModel[]): { x: number; y: number; w: number; h: number } | null {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const m of models) {
-    const b = boundsOf(m);
+    const b = drawnBox(m);
     if (!b) continue;
     x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y);
     x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h);
@@ -182,6 +192,43 @@ function boundsOf(model: unknown): { x: number; y: number; w: number; h: number 
   } catch {
     return null;
   }
+}
+
+/**
+ * The box as DRAWN. A note's stored height is often short of its text (100 on
+ * a fresh note, measured on Module 2); its card is as tall as what it says.
+ * Capturing the stored box cut the note off, and BlockSuite squashed the rest
+ * of it into the stored height.
+ */
+function drawnBox(model: unknown): { x: number; y: number; w: number; h: number } | null {
+  const b = boundsOf(model);
+  if (!b || (model as { flavour?: string })?.flavour !== 'affine:note') return b;
+  try {
+    return { ...b, h: noteHeight(model, b) };
+  } catch {
+    return b;
+  }
+}
+
+/**
+ * The model as `toCanvas` should see it: a note whose drawn height is taller
+ * than its stored one is handed over with the drawn box, so the piece is cut
+ * at the size the card really is. Everything else is the model itself.
+ */
+function asDrawn(model: GfxModel): GfxModel {
+  const stored = boundsOf(model);
+  const drawn = drawnBox(model);
+  if (!stored || !drawn || drawn.h <= stored.h) return model;
+  const xywh = `[${drawn.x},${drawn.y},${drawn.w},${drawn.h}]`;
+  return new Proxy(model as object, {
+    // Getters run on the real model (BlockSuite models keep private state that
+    // a proxy receiver cannot read); only the box is answered differently.
+    get(target, prop) {
+      if (prop === 'xywh') return xywh;
+      const v = Reflect.get(target, prop);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  }) as GfxModel;
 }
 
 /** Everything in frame, for the scope asked for. */
@@ -512,6 +559,44 @@ function withStage<T>(work: Promise<T>, ms: number, stage: string, remedy: strin
 }
 
 /**
+ * ── A RENDER THAT WOULD NOT STOP KEEPS THE NEXT ONE OUT ─────────────────────
+ *
+ * The queue above lets the next capture start once an overrun render has been
+ * asked to stop and given `STOP_MS`. A render that is still going after that
+ * (html2canvas parked on its clone, in a window that runs no frames) used to
+ * have a second one started beside it, and a third: that is the "after a
+ * couple of failures the tab stops answering any tool" of Module 2. Now the
+ * next capture is refused, at once and with a reason, until the stuck one
+ * finishes or `ABANDON_MS` passes; then whatever html2canvas left in the page
+ * is removed. Reads and edits never wait on any of this.
+ */
+const ABANDON_MS = 60_000;
+let abandoned: { since: number } | null = null;
+
+function abandon(rendering: Promise<unknown>): void {
+  const mark = { since: Date.now() };
+  abandoned = mark;
+  rendering.then(() => undefined, () => undefined).then(() => {
+    if (abandoned === mark) abandoned = null;
+  });
+}
+
+function refuseBesideAbandoned(): void {
+  if (!abandoned) return;
+  if (Date.now() - abandoned.since < ABANDON_MS) {
+    throw new Error(
+      'The last screenshot on this board is still finishing in the background, so another '
+      + 'one cannot start yet. Try again in a minute; reading and editing the board are not affected.',
+    );
+  }
+  abandoned = null;
+  // html2canvas's clone of the page, left behind by the render that never finished.
+  try {
+    document.querySelectorAll('iframe.html2canvas-container').forEach(f => f.remove());
+  } catch { /* nothing to clean */ }
+}
+
+/**
  * One capture of one box. The primitive every scope is expressed in.
  *
  * Kept separate from `captureBoard` because `auto` needs to call it several
@@ -567,8 +652,9 @@ const EXPORT_PAD = 5;
  * draws a frame's contents as part of it and doing them separately as well
  * would draw everything inside twice.
  */
-async function renderInPieces(
-  board: MountedBoard,
+/** Exported for the tests, which drive it with a stand-in clipboard. */
+export async function renderInPieces(
+  board: Pick<MountedBoard, 'std'>,
   clipboard: EdgelessClipboardController,
   blocks: GfxModel[],
   elements: GfxModel[],
@@ -576,18 +662,52 @@ async function renderInPieces(
   scale: number,
   background: string,
   isStopped: () => boolean,
+  undrawn: Array<{ id: string; reason: string }>,
 ): Promise<HTMLCanvasElement | undefined> {
+  const idOf = (m: GfxModel) => (m as unknown as { id: string }).id;
   const elOf = (m: GfxModel) =>
-    board.std.view.getBlock((m as unknown as { id: string }).id) as unknown as Element | null;
+    board.std.view.getBlock(idOf(m)) as unknown as Element | null;
+  const why = (e: unknown) => String((e as Error)?.message || e || 'the renderer refused it').slice(0, 160);
 
-  if (blocks.some((b) => (b as unknown as { flavour?: string }).flavour === 'affine:frame')) {
-    const els = blocks.map(elOf).filter((el): el is Element => !!el);
+  /**
+   * MEASURE FIRST. A block with no box on the page cannot be drawn: html2canvas
+   * measures it at nothing, and drawing that nothing threw "canvas element
+   * with a width or height of 0" for the WHOLE capture. Such a block is named
+   * in `undrawn` and the rest of the picture is still taken.
+   */
+  const ready: GfxModel[] = [];
+  for (const b of blocks) {
+    const el = elOf(b);
+    if (!el) { undrawn.push({ id: idOf(b), reason: 'it is not rendered on this board yet' }); continue; }
+    if (!hasBox(el)) {
+      undrawn.push({ id: idOf(b), reason: 'it has no size on the page (the board is not being laid out)' });
+      continue;
+    }
+    ready.push(b);
+  }
+  const render = (bs: GfxModel[], es: GfxModel[], opts: { dpr: number; background?: string }) =>
+    withRenderScale(scale, () => clipboard.toCanvas(bs.map(asDrawn) as never, es as never, opts));
+
+  const isFrame = (b: GfxModel) => (b as unknown as { flavour?: string }).flavour === 'affine:frame';
+  let pieceBlocks = ready;
+  if (ready.some(isFrame)) {
+    const els = ready.map(elOf).filter((el): el is Element => !!el);
     const release = isolateForExport(els);
     try {
-      return await clipboard.toCanvas(blocks as never, elements as never, { dpr: scale, background });
+      const whole = await render(ready, elements, { dpr: scale, background });
+      if (drawable(whole)) return whole;
+    } catch {
+      // One block inside a frame that cannot be drawn fails BlockSuite's whole
+      // frame export. Fall back to the pieces: the cards are still in the
+      // picture; the frame outlines are not (their titles still are).
     } finally {
       release();
     }
+    if (isStopped()) throw new Error('The screenshot was stopped.');
+    for (const f of ready.filter(isFrame)) {
+      undrawn.push({ id: idOf(f), reason: 'its outline could not be drawn; the cards inside it are in the picture' });
+    }
+    pieceBlocks = ready.filter(b => !isFrame(b));
   }
 
   const canvas = document.createElement('canvas');
@@ -598,8 +718,9 @@ async function renderInPieces(
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+  let drawn = 0;
   // Bottom to top, as BlockSuite orders them (fractional `index`).
-  const ordered = [...blocks].sort((a, b) => {
+  const ordered = [...pieceBlocks].sort((a, b) => {
     const ia = String((a as unknown as { index?: string }).index ?? '');
     const ib = String((b as unknown as { index?: string }).index ?? '');
     return ia < ib ? -1 : ia > ib ? 1 : 0;
@@ -607,23 +728,50 @@ async function renderInPieces(
   for (const block of ordered) {
     if (isStopped()) throw new Error('The screenshot was stopped.');
     const el = elOf(block);
-    const at = boundsOf(block);
+    const at = drawnBox(block);
     if (!el || !at) continue;
     const release = isolateForExport([el]);
     let piece: HTMLCanvasElement | undefined;
     try {
-      piece = await clipboard.toCanvas([block] as never, [] as never, { dpr: scale });
+      piece = await render([block], [], { dpr: scale });
+    } catch (e) {
+      // One block the renderer refuses costs that block, not the picture.
+      undrawn.push({ id: idOf(block), reason: why(e) });
+      continue;
     } finally {
       release();
     }
+    if (!drawable(piece)) {
+      undrawn.push({ id: idOf(block), reason: 'it rendered at no size' });
+      continue;
+    }
     // Each piece's origin is its own bound minus the same padding as ours.
-    if (piece) ctx.drawImage(piece, (at.x - box.x) * scale, (at.y - box.y) * scale);
+    ctx.drawImage(piece!, (at.x - box.x) * scale, (at.y - box.y) * scale);
+    drawn++;
   }
 
   if (elements.length && !isStopped()) {
-    const piece = await clipboard.toCanvas([] as never, elements as never, { dpr: scale });
-    const eb = elementsBound(elements);
-    if (piece && eb) ctx.drawImage(piece, (eb.x - box.x) * scale, (eb.y - box.y) * scale);
+    try {
+      const piece = await render([], elements, { dpr: scale });
+      const eb = elementsBound(elements);
+      if (drawable(piece) && eb) {
+        ctx.drawImage(piece!, (eb.x - box.x) * scale, (eb.y - box.y) * scale);
+        drawn++;
+      } else {
+        for (const m of elements) undrawn.push({ id: idOf(m), reason: 'it rendered at no size' });
+      }
+    } catch (e) {
+      for (const m of elements) undrawn.push({ id: idOf(m), reason: why(e) });
+    }
+  }
+
+  if (!drawn) {
+    const first = undrawn[0]?.reason ?? 'nothing in frame could be drawn';
+    throw new Error(
+      `Nothing in that part of the board could be drawn (${first}). Nothing was changed. `
+      + 'If the board is in a background window or a hidden pane, open it on screen and try again; '
+      + 'board_canvas_read and board_map work without a picture.',
+    );
   }
   return canvas;
 }
@@ -645,6 +793,7 @@ async function captureNow(
   scope: ShotScope,
   maxEdge: number,
 ): Promise<ScreenshotResult> {
+  refuseBesideAbandoned();
   ensureImageProxy(board);
 
   const clipboard = board.std.getOptional(EdgelessClipboardController);
@@ -654,10 +803,38 @@ async function captureNow(
   const box = unionBox(subjects);
   if (!box) throw new Error('Those elements have no position on the canvas.');
 
+  /**
+   * NOT LAID OUT IS A FAST, NAMED FAILURE, before anything is touched. See
+   * `screenshot-layout.ts`: with no size there is nothing to draw, and moving
+   * a 0x0 viewport and back wrote NaN into it for every later tool.
+   */
+  const hostRect = board.host?.getBoundingClientRect?.();
+  const notLaidOut = layoutProblem({
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    hostWidth: hostRect?.width ?? 0,
+    hostHeight: hostRect?.height ?? 0,
+  });
+  if (notLaidOut) throw new Error(notLaidOut);
+
+  // Scale so the long edge lands near `maxEdge`. `dpr` is the only size control
+  // `toCanvas` offers, and it multiplies the model-space bound. Capped in
+  // pixels, so a whole-board picture of a very big board stays one picture a
+  // tab can make.
+  const scale = capScale(box, maxEdge);
+  if (scale === null) {
+    throw new Error(
+      `That is ${Math.round(box.w)}x${Math.round(box.h)} of board, too big to draw as one picture. `
+      + 'Use scope "auto" (it splits the board into readable regions) or "ids" for the part you need.',
+    );
+  }
+
   const vp = board.std.get(GfxControllerIdentifier).viewport as unknown as FramingViewport;
-  const restoreTo = vp?.viewportBounds
-    ? { ...vp.viewportBounds }
-    : null;
+  const restoreTo = usableBox(vp?.viewportBounds) ? { ...vp.viewportBounds } : null;
+  const subjectIds = subjects.map(m => (m as unknown as { id: string }).id);
+  let gate: Awaited<ReturnType<typeof gateImages>> | null = null;
+  const t0 = Date.now();
+  try {
   if (vp?.setViewportByBound) {
     // A margin, so a note at the very edge is not rendered half-clipped.
     vp.setViewportByBound(
@@ -667,16 +844,14 @@ async function captureNow(
     );
     for (let i = 0; i < SETTLE_FRAMES; i++) await settleFrame();
   }
+  // In a window that runs no animation frames, BlockSuite never draws the
+  // blocks that just came into view. Draw them now, then let Lit finish.
+  wakeSubjects(board.host, subjectIds);
+  await settleBlocks(board, subjectIds);
 
-  // Scale so the long edge lands near `maxEdge`. `dpr` is the only size control
-  // `toCanvas` offers, and it multiplies the model-space bound.
-  const scale = Math.min(2, Math.max(0.2, maxEdge / Math.max(box.w, box.h)));
-
-  const t0 = Date.now();
   // Before html2canvas sees the document: see `screenshot-images.ts`. Released
   // in the `finally` below, whatever happens.
-  const gate = await gateImages(board, subjects.map(m => (m as unknown as { id: string }).id));
-  try {
+  gate = await gateImages(board, subjectIds);
   /**
    * NOTHING DRAWABLE IS A FAST, NAMED FAILURE. When every subject is a picture
    * and none of them loaded, the capture would be a sheet of empty cards that
@@ -702,7 +877,10 @@ async function captureNow(
    */
   const background = getComputedStyle(document.body).backgroundColor || '#1b1d21';
   let stopped = false;
-  const rendering = renderInPieces(board, clipboard, blocks, elements, box, scale, background, () => stopped);
+  const undrawn: Array<{ id: string; reason: string }> = [];
+  const rendering = renderInPieces(
+    board, clipboard, blocks, elements, box, scale, background, () => stopped, undrawn,
+  );
   let canvas: HTMLCanvasElement | undefined;
   try {
     canvas = await withStage(
@@ -716,7 +894,10 @@ async function captureNow(
     // Overran: stop at the next block, and hold the capture queue until it has
     // (bounded — a render parked on a promise costs nothing).
     stopped = true;
-    await withStage(rendering.then(() => undefined, () => undefined), STOP_MS, 'stopping', '').catch(() => {});
+    const settled = await withStage(rendering.then(() => true, () => true), STOP_MS, 'stopping', '')
+      .catch(() => false);
+    // Still running: no new capture may start beside it (see `abandon`).
+    if (!settled) abandon(rendering);
     throw e;
   }
   if (!canvas) throw new Error('The board could not be rendered to an image.');
@@ -746,6 +927,7 @@ async function captureNow(
     legible: scale >= LEGIBLE_SCALE,
     ...(gate.missing.length ? { missing: gate.missing } : {}),
     ...(gate.browserOnly.length ? { browserOnly: { ids: gate.browserOnly, note: gate.browserOnlyNote || BROWSER_ONLY_MESSAGE } } : {}),
+    ...(undrawn.length ? { undrawn } : {}),
     timing: {
       render: rendered - t0,
       upload: Date.now() - rendered,
@@ -753,14 +935,33 @@ async function captureNow(
     },
   };
   } finally {
-    gate.release();
+    gate?.release();
     // The user's framing is theirs. Restored even when the capture failed —
     // especially then, because a failure they did not ask for should not also
-    // move their board.
+    // move their board. Never to a box with no size: that writes NaN.
     if (restoreTo && vp?.setViewportByBound) {
       vp.setViewportByBound(restoreTo, [0, 0, 0, 0], false);
     }
+    resleepOutside(board.host);
   }
+}
+
+/**
+ * Lit finishes a block's render in a microtask after it is woken; a block's
+ * `updateComplete` says when. Bounded: a block that never settles is measured
+ * as it is, and named if it has no size.
+ */
+async function settleBlocks(board: MountedBoard, ids: string[]): Promise<void> {
+  const waits = ids
+    .map(id => (board.std.view.getBlock(id) as unknown as { updateComplete?: Promise<unknown> } | null)?.updateComplete)
+    .filter((p): p is Promise<unknown> => !!p && typeof (p as Promise<unknown>).then === 'function');
+  if (waits.length) {
+    await Promise.race([
+      Promise.allSettled(waits),
+      new Promise(resolve => setTimeout(resolve, 1_000)),
+    ]);
+  }
+  await settleFrame();
 }
 
 /**
