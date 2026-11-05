@@ -610,10 +610,18 @@ export function moveDown(
 ): void {
   const kids = (model as unknown as { childElements?: GfxModel[] }).childElements;
   if (Array.isArray(kids) && kids.length) {
-    // Each child all the way down: a child may be a group itself.
-    for (const kid of kids) shiftModel(gfx, kid, 0, dy);
+    // Each child all the way down: a child may be a group itself. Never the
+    // board's own blocks: a layout pass that moves a frame must not carry the
+    // shots inside it with it, because the filmstrip's position IS the film's
+    // order and only `relayoutShots` lays it out.
+    for (const kid of kids) {
+      const flavour = (kid as unknown as { flavour?: string }).flavour;
+      if (flavour && OWNED_FLAVOURS.has(flavour)) continue;
+      shiftModel(gfx, kid, 0, dy);
+    }
     return;
   }
+  if (OWNED_FLAVOURS.has((model as unknown as { flavour?: string }).flavour ?? '')) return;
   const b = boundsOf(model);
   if (b) gfx.updateElement(model as never, { xywh: `[${b.x},${b.y + dy},${b.w},${b.h}]` });
 }

@@ -1103,6 +1103,8 @@ export function drawOnCanvas(
    *  the same deferred pass that resolves overlaps, because a note's height and
    *  a mind map's bounds are both decided after this function returns. */
   const derivedFrames: Array<{ frameId: string; memberIds: string[] }> = [];
+  /** Every frame this call gave members to — their membership is settled below. */
+  const declaredFrames: Array<{ frameId: string; memberIds: string[]; derive: boolean }> = [];
   for (const pending of framesToFill) {
     const memberIds = pending.members
       .map(m => ('ref' in m ? refs[m.ref] : m.id))
@@ -1116,6 +1118,7 @@ export function drawOnCanvas(
     }
     if (!memberIds.length) continue;
     if (pending.derive) derivedFrames.push({ frameId: pending.frameId, memberIds });
+    declaredFrames.push({ frameId: pending.frameId, memberIds, derive: pending.derive });
     const adopted = adoptIntoFrame(std, pending.frameId, memberIds);
     if (adopted < memberIds.length) {
       problems.push(
@@ -1124,6 +1127,19 @@ export function drawOnCanvas(
       );
     }
   }
+  /**
+   * Each declared member in ONE frame, and a fitted frame holding only what it
+   * was given (see `releaseFromOtherFrames`). Now, because the frame manager
+   * adopted the blocks during the transaction; and once more after its own
+   * microtask, which is when it adopts canvas elements (shapes, text).
+   */
+  const createdSet = new Set(ids.filter((id): id is string => !!id));
+  const settleMembership = () => {
+    if (!declaredFrames.length || std.store.readonly) return;
+    try { settleFrameMembership(std, declaredFrames, createdSet); } catch { /* never break a draw over membership */ }
+  };
+  settleMembership();
+  if (declaredFrames.length) queueMicrotask(settleMembership);
 
   /**
    * RESOLVE OVERLAPS ONCE EVERYTHING HAS SIZED ITSELF.
@@ -1187,6 +1203,7 @@ export function drawOnCanvas(
         if (clearOfExisting(std, madeIds)) clearOfOwned(std, madeIds);
       } catch { /* never break a draw over layout */ }
       try { relaxOverlaps(std, madeIds); } catch { /* never break a draw over layout */ }
+      settleMembership();
       // LAST, because it measures what the two passes above just moved. A frame
       // fitted before them wraps where its members USED to be.
       try { fitFramesToMembers(std, derivedFrames); } catch { /* layout is never fatal */ }
@@ -1352,6 +1369,24 @@ export function clearOfOwned(std: BlockStdScope, createdIds: string[]): number {
     mine.push({ model, box });
   }
 
+  /**
+   * ── A FRAME DRAWN AROUND THE STORYBOARD IS ABOUT THE STORYBOARD ───────────
+   *
+   * Module 2 of the Creator Course: `board_draw` of one frame around the shots
+   * (`contains` the shot ids) pushed every shot down to y 9552. The frame
+   * overlaps the strip by design, so this pass moved it — and moving a frame
+   * moves its members, which were the shots themselves; the band then moved
+   * with them and the next settle pass did it again. A batch whose frame holds
+   * anything that was already on the board is anchored to that work and stays
+   * where it was drawn (the rule `clearOfExisting` already follows).
+   */
+  const adoptsExisting = mine.some(({ model }) => {
+    if ((model as unknown as { flavour?: string }).flavour !== 'affine:frame') return false;
+    const kids = (model as unknown as { childElements?: Array<{ id: string }> }).childElements ?? [];
+    return kids.some(k => !created.has(k.id));
+  });
+  if (adoptsExisting) return 0;
+
   // `ownedBand` already grows the strip by `SPINE_MARGIN`, which is the whole
   // reason this cannot be done from a read: the brackets and scene labels are an
   // SVG overlay and appear in no read at all.
@@ -1367,7 +1402,17 @@ export function clearOfOwned(std: BlockStdScope, createdIds: string[]): number {
   const dy = band.y + band.h - batch.y;
   if (dy <= 0) return 0;
 
-  for (const m of mine) moveDown(gfx as never, m.model, dy);
+  for (const m of mine) {
+    moveDown(gfx as never, m.model, dy);
+    // `moveDown` moves a frame's MEMBERS; the frame's own box goes with them,
+    // or the batch arrives with its section boxes left behind on the strip.
+    const kids = (m.model as unknown as { childElements?: unknown[] }).childElements;
+    if ((m.model as unknown as { flavour?: string }).flavour === 'affine:frame'
+        && Array.isArray(kids) && kids.length) {
+      const b = boundsOf(m.model);
+      if (b) gfx.updateElement(m.model as never, { xywh: `[${b.x},${b.y + dy},${b.w},${b.h}]` });
+    }
+  }
   return mine.length;
 }
 
@@ -1498,6 +1543,8 @@ export function adoptIntoFrame(
   for (const id of memberIds) {
     const el = gfx.surface?.getElementById(id) ?? std.store.getBlock(id)?.model;
     if (!el) continue;
+    // ONE FRAME PER ELEMENT. See `releaseFromOtherFrames`.
+    releaseFromOtherFrames(std, frameId, id);
     if (typeof frame.addChild === 'function') {
       // AFFiNE's own door. It refuses a cycle (`canSafeAddToContainer`) and keeps
       // the surface index in step, neither of which a direct write would do.
@@ -1510,6 +1557,91 @@ export function adoptIntoFrame(
     added++;
   }
   return added;
+}
+
+/** Every frame on the board, as the models whose membership can be edited. */
+function allFrames(std: BlockStdScope): Array<{
+  id: string;
+  removeChild?: (el: unknown) => void;
+  props?: { childElementIds?: Record<string, boolean> };
+}> {
+  const gfx = std.get(GfxControllerIdentifier);
+  return (gfx.gfxElements as GfxModel[])
+    .filter(m => (m as unknown as { flavour?: string }).flavour === 'affine:frame') as never;
+}
+
+function dropChild(std: BlockStdScope, frame: ReturnType<typeof allFrames>[number], id: string): void {
+  const gfx = std.get(GfxControllerIdentifier);
+  const el = gfx.surface?.getElementById(id) ?? std.store.getBlock(id)?.model;
+  if (el && typeof frame.removeChild === 'function') frame.removeChild(el);
+  else if (frame.props?.childElementIds) {
+    const { [id]: _gone, ...rest } = frame.props.childElementIds;
+    frame.props.childElementIds = rest;
+  }
+}
+
+/**
+ * ── AN ELEMENT BELONGS TO ONE FRAME ──────────────────────────────────────────
+ *
+ * Measured on Module 2 of the Creator Course, and reproduced in a test board:
+ * two frames drawn with `contains` came apart after a reload. AFFiNE's frame
+ * manager adopts every block CREATED inside a frame's box. A frame that takes
+ * its box from its members is created at a placeholder box first, so it
+ * swallowed the notes of the NEXT frame drawn in the same call; then
+ * `contains` added them to their own frame too. Each note was listed by two
+ * frames, `group` answered whichever registered first (it differed from run to
+ * run), and the frame you dragged did not move its own notes.
+ *
+ * So adopting a member releases it from every other frame first, and a frame
+ * that was told exactly what it holds sheds what it was given by accident.
+ */
+export function releaseFromOtherFrames(std: BlockStdScope, keepFrameId: string, memberId: string): void {
+  for (const frame of allFrames(std)) {
+    if (frame.id === keepFrameId) continue;
+    if (frame.props?.childElementIds?.[memberId]) dropChild(std, frame, memberId);
+  }
+}
+
+/**
+ * Remove from a frame everything in `strays` it holds but does not list in
+ * `memberIds`: elements created in the same call that the frame manager put
+ * in it because they were drawn inside its placeholder box. Returns how many.
+ */
+export function shedStrays(
+  std: BlockStdScope,
+  frameId: string,
+  memberIds: readonly string[],
+  strays: ReadonlySet<string>,
+): number {
+  const frame = allFrames(std).find(f => f.id === frameId);
+  const held = Object.keys(frame?.props?.childElementIds ?? {});
+  const keep = new Set(memberIds);
+  let shed = 0;
+  for (const id of held) {
+    if (keep.has(id) || !strays.has(id)) continue;
+    dropChild(std, frame!, id);
+    shed++;
+  }
+  return shed;
+}
+
+/**
+ * Membership for the frames one draw made: each declared member in its own
+ * frame only, and a frame fitted to its members (`derive`) holding exactly
+ * them among what this call created. Idempotent, so it can run again after
+ * the frame manager's own microtask adoption of canvas elements.
+ */
+function settleFrameMembership(
+  std: BlockStdScope,
+  frames: ReadonlyArray<{ frameId: string; memberIds: string[]; derive: boolean }>,
+  created: ReadonlySet<string>,
+): void {
+  for (const f of frames) {
+    for (const id of f.memberIds) releaseFromOtherFrames(std, f.frameId, id);
+  }
+  for (const f of frames) {
+    if (f.derive) shedStrays(std, f.frameId, f.memberIds, created);
+  }
 }
 
 /**
@@ -1534,9 +1666,14 @@ function toMindmapNode(
 
 // ── Editing ──────────────────────────────────────────────────────────────────
 
+/**
+ * Every field of a geometry op is optional on the wire (the tool schema lists
+ * x, y, w and h for every op), so each one is read on its own: a missing one
+ * keeps the element's current value. See `geometryPatch`.
+ */
 export type EditOp =
-  | { id: string; op: 'move'; x: number; y: number }
-  | { id: string; op: 'resize'; w: number; h: number }
+  | { id: string; op: 'move'; x?: number; y?: number }
+  | { id: string; op: 'resize'; w?: number; h?: number; x?: number; y?: number }
   | { id: string; op: 'text'; text: string }
   | { id: string; op: 'color'; fill?: string; stroke?: string }
   | { id: string; op: 'delete' };
@@ -1546,6 +1683,51 @@ export interface EditResult {
   problems: string[];
   /** Ids in the batch that are not on the canvas. When set, NOTHING was applied. */
   missing?: string[];
+}
+
+/** A finite number, or nothing. A string of digits counts; NaN and Infinity do not. */
+function finiteOrUndefined(v: unknown): number | undefined {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * ── A MISSING FIELD KEEPS WHAT IS THERE; IT NEVER BECOMES NaN ───────────────
+ *
+ * Measured on Module 2 of the Creator Course: `resize { w: 800 }` with no `h`
+ * (or a resize without x and y) wrote `[x,y,800,NaN]`. BlockSuite cannot
+ * parse that, falls back to `[0,0,0,0]`, and the card jumped to the origin
+ * with no width, with the result saying `changed: 1`. Every field is read on
+ * its own and a missing one keeps the element's current value; a move or
+ * resize that names no usable number at all is refused, with a sentence.
+ *
+ * `resize` also takes x and y, because "make it wider and keep its right edge"
+ * is one change, and `width`/`height` are accepted for the names a model
+ * reaches for first.
+ */
+export function geometryPatch(
+  op: { op: 'move' | 'resize'; x?: unknown; y?: unknown; w?: unknown; h?: unknown; width?: unknown; height?: unknown },
+  bound: Box | null,
+): { xywh: string } | { problem: string } {
+  if (!bound || ![bound.x, bound.y, bound.w, bound.h].every(Number.isFinite)) {
+    return { problem: 'it has no position on the canvas to change.' };
+  }
+  const x = finiteOrUndefined(op.x);
+  const y = finiteOrUndefined(op.y);
+  if (op.op === 'move') {
+    if (x === undefined && y === undefined) {
+      return { problem: 'a move needs x and/or y as numbers. Nothing was changed.' };
+    }
+    return { xywh: `[${x ?? bound.x},${y ?? bound.y},${bound.w},${bound.h}]` };
+  }
+  const w = finiteOrUndefined(op.w ?? op.width);
+  const h = finiteOrUndefined(op.h ?? op.height);
+  if (w === undefined && h === undefined) {
+    return { problem: 'a resize needs w and/or h as numbers. Nothing was changed.' };
+  }
+  return {
+    xywh: `[${x ?? bound.x},${y ?? bound.y},${Math.max(1, w ?? bound.w)},${Math.max(1, h ?? bound.h)}]`,
+  };
 }
 
 /**
@@ -1615,10 +1797,13 @@ export function editCanvas(std: BlockStdScope, ops: EditOp[]): EditResult {
         const bound = boundsOf(model);
         const patch: Record<string, unknown> = {};
 
-        if (op.op === 'move' && bound) {
-          patch.xywh = `[${op.x},${op.y},${bound.w},${bound.h}]`;
-        } else if (op.op === 'resize' && bound) {
-          patch.xywh = `[${bound.x},${bound.y},${Math.max(1, op.w)},${Math.max(1, op.h)}]`;
+        if (op.op === 'move' || op.op === 'resize') {
+          const geometry = geometryPatch(op, bound);
+          if ('problem' in geometry) {
+            problems.push(`${op.id}: ${geometry.problem}`);
+            continue;
+          }
+          patch.xywh = geometry.xywh;
         } else if (op.op === 'text') {
           // A note keeps its words in child blocks, so "set the text" means
           // replacing them — an in-place edit of a Y.Text would append.
@@ -1707,9 +1892,13 @@ export function fitFramesToMembers(
     } | undefined;
     if (!frame) continue;
 
+    // As DRAWN (`drawnBounds`), the way `arrange.ts` measures them. A note's
+    // stored height is often far short of its text and is corrected when it
+    // renders, so a frame fitted to the stored box looked right until the next
+    // open, when the notes spilled out of its bottom edge.
     const boxes = memberIds
       .map(id => surface.getElementById(id) ?? std.store.getBlock(id)?.model)
-      .map(el => (el ? boundsOf(el) : null))
+      .map(el => (el ? drawnBounds(el) : null))
       .filter((b): b is Box => !!b);
     if (!boxes.length) continue;
 

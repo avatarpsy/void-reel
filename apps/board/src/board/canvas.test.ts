@@ -16,7 +16,7 @@ import {
   canvasDigest, clearOfOwned, drawOnCanvas, editCanvas, fitFramesToMembers, measureLabel, readCanvas,
   relaxOverlaps,
 } from './canvas';
-import { THINKING_EDGE, overlaps } from './space';
+import { THINKING_EDGE, drawnBounds, overlaps } from './space';
 
 describe('drawing on the open canvas', () => {
   it('creates a sticky note carrying its text', () => {
@@ -375,6 +375,53 @@ describe('editing the canvas', () => {
     expect(readCanvas(board.std).some(i => i.id === shotId)).toBe(true);
   });
 
+  /**
+   * MODULE 2: `resize` with only a width (or without x and y) wrote NaN into
+   * the box. BlockSuite read that as [0,0,0,0]: the card jumped to the origin
+   * with no width, and the result still said `changed: 1`.
+   */
+  it('keeps the current value for every field a move or resize leaves out', () => {
+    const board = makeTestBoard();
+    const r = drawOnCanvas(board.std, [{ kind: 'shape', text: 'x', x: 120, y: 340, w: 200, h: 100 }]);
+    const id = r.ids[0]!;
+    const box = () => {
+      const i = readCanvas(board.std).find(item => item.id === id)!;
+      return [i.x, i.y, i.w, i.h];
+    };
+
+    expect(editCanvas(board.std, [{ id, op: 'resize', w: 500 }]).changed).toBe(1);
+    expect(box()).toEqual([120, 340, 500, 100]);
+
+    expect(editCanvas(board.std, [{ id, op: 'resize', h: 260 }]).changed).toBe(1);
+    expect(box()).toEqual([120, 340, 500, 260]);
+
+    expect(editCanvas(board.std, [{ id, op: 'move', y: 900 }]).changed).toBe(1);
+    expect(box()).toEqual([120, 900, 500, 260]);
+
+    // A resize may also say where; and the names a model reaches for first work.
+    expect(editCanvas(board.std, [{ id, op: 'resize', x: 0, width: 640 } as never]).changed).toBe(1);
+    expect(box()).toEqual([0, 900, 640, 260]);
+  });
+
+  it('refuses a move or resize with no usable number, and changes nothing', () => {
+    const board = makeTestBoard();
+    const r = drawOnCanvas(board.std, [{ kind: 'note', text: 'stay', x: 50, y: 60, w: 300, h: 200 }]);
+    const id = r.ids[0]!;
+    const xywh = () => (board.store.getBlock(id)!.model as unknown as { xywh: string }).xywh;
+    const before = xywh();
+
+    const resized = editCanvas(board.std, [{ id, op: 'resize' } as never]);
+    expect(resized.changed).toBe(0);
+    expect(resized.problems[0]).toMatch(/resize needs w and\/or h/);
+
+    const moved = editCanvas(board.std, [{ id, op: 'move', x: Number.NaN } as never]);
+    expect(moved.changed).toBe(0);
+    expect(moved.problems[0]).toMatch(/move needs x and\/or y/);
+
+    expect(xywh()).toBe(before);
+    expect(xywh()).not.toContain('NaN');
+  });
+
   it('names an id it cannot find instead of failing silently', () => {
     const board = makeTestBoard();
     const r = editCanvas(board.std, [{ id: 'ghost', op: 'delete' }]);
@@ -667,6 +714,53 @@ describe('an agent batch never lands on the storyboard', () => {
     expect(after).toBe(before);
   });
 
+  /**
+   * MODULE 2: a frame drawn AROUND the shots (`contains` the shot ids) pushed
+   * every shot down to y 9552. The frame overlaps the strip by design; moving
+   * it moved its members, which were the shots, and the next settle pass did
+   * it again. Content never moves by itself.
+   */
+  it('never moves the shots when a frame is drawn around them', async () => {
+    const board = makeTestBoard();
+    const shotIds = createShots(board.std, board.surfaceId, ['A', 'B', 'C']);
+    const where = () => readCanvas(board.std).filter(i => i.owned).map(i => [i.id, i.x, i.y]);
+    const before = where();
+
+    const r = drawOnCanvas(board.std, [
+      { kind: 'frame', title: 'The shots', contains: shotIds.map(id => ({ id })) },
+    ]);
+    expect(r.problems).toEqual([]);
+    await new Promise(res => setTimeout(res, 1000));
+
+    expect(where()).toEqual(before);
+    // And the frame went round them, where they are.
+    const [fx, fy, fw, fh] = JSON.parse(
+      (board.store.getBlock(r.ids[0]!)!.model as unknown as { xywh: string }).xywh,
+    ) as number[];
+    for (const s of readCanvas(board.std).filter(i => i.owned)) {
+      expect(s.x!).toBeGreaterThanOrEqual(fx);
+      expect(s.y!).toBeGreaterThanOrEqual(fy);
+      expect(s.x! + s.w!).toBeLessThanOrEqual(fx + fw);
+      expect(s.y! + s.h!).toBeLessThanOrEqual(fy + fh);
+    }
+  });
+
+  it('moves a framed batch with its frame box, not without it', () => {
+    const board = makeTestBoard();
+    createShots(board.std, board.surfaceId, ['A']);
+    const r = drawOnCanvas(board.std, [
+      { kind: 'note', ref: 'n', text: 'inside', x: 100, y: 100, w: 300, h: 300 },
+      { kind: 'frame', title: 'S', x: 0, y: 0, w: 600, h: 600, contains: [{ ref: 'n' }] },
+    ]);
+    const made = r.ids.filter(Boolean) as string[];
+    const at = (id: string) => readCanvas(board.std).find(i => i.id === id)!;
+    const noteBefore = at(made[0]).y!;
+    const frameBefore = at(made[1]).y!;
+    expect(clearOfOwned(board.std, made)).toBeGreaterThan(0);
+    expect(at(made[0]).y! - noteBefore).toBe(at(made[1]).y! - frameBefore);
+    expect(at(made[1]).y! - frameBefore).toBeGreaterThan(0);
+  });
+
   it('does nothing on a board with no storyboard on it', () => {
     const board = makeTestBoard();
     const r = drawOnCanvas(board.std, [{ kind: 'note', text: 'anywhere', x: 0, y: 0 }]);
@@ -691,9 +785,11 @@ describe('an agent batch never lands on the storyboard', () => {
 describe('a frame that names its members', () => {
   it('wraps them, with room for the title bar AFFiNE draws above the box', () => {
     const board = makeTestBoard();
+    // Stored heights taller than their one word draws, so the drawn box IS the
+    // stored box and the geometry can be checked exactly.
     const r = drawOnCanvas(board.std, [
-      { kind: 'note', ref: 'a', text: 'left', x: 0, y: 0, w: 400, h: 200 },
-      { kind: 'note', ref: 'b', text: 'right', x: 600, y: 300, w: 400, h: 200 },
+      { kind: 'note', ref: 'a', text: 'left', x: 0, y: 0, w: 400, h: 300 },
+      { kind: 'note', ref: 'b', text: 'right', x: 600, y: 300, w: 400, h: 300 },
       { kind: 'frame', title: 'SECTION', contains: [{ ref: 'a' }, { ref: 'b' }] },
     ]);
     expect(r.problems).toEqual([]);
@@ -705,11 +801,89 @@ describe('a frame that names its members', () => {
       (board.store.getBlock(frameId)!.model as unknown as { xywh: string }).xywh,
     ) as number[];
     const [x, y, w, h] = box;
-    // Members span x 0..1000, y 0..500. One pad all round, plus the title bar.
+    // Members span x 0..1000, y 0..600. One pad all round, plus the title bar.
     expect(x).toBe(-56);
     expect(y).toBe(-56 - 48);
     expect(w).toBe(1000 + 112);
-    expect(h).toBe(500 + 112 + 48);
+    expect(h).toBe(600 + 112 + 48);
+  });
+
+  /**
+   * A note's stored height is often short of its text and is corrected when it
+   * renders. A frame fitted to the STORED box looked right until the board was
+   * opened again, and then the notes spilled out of its bottom edge.
+   */
+  it('wraps a note at the height it draws, not the height it stores', () => {
+    const board = makeTestBoard();
+    const long = Array.from({ length: 12 }, (_, i) => `Line ${i + 1} of a note that is much taller than it says.`).join('\n\n');
+    const r = drawOnCanvas(board.std, [
+      { kind: 'note', ref: 'a', text: long, x: 0, y: 0, w: 400, h: 100 },
+      { kind: 'frame', title: 'SECTION', contains: [{ ref: 'a' }] },
+    ]);
+    const note = board.store.getBlock(r.ids[0]!)!.model;
+    const drawn = drawnBounds(note)!;
+    expect(drawn.h).toBeGreaterThan(100);
+
+    fitFramesToMembers(board.std, [{ frameId: r.ids[1]!, memberIds: [r.ids[0]!] }]);
+    const [, fy, , fh] = JSON.parse(
+      (board.store.getBlock(r.ids[1]!)!.model as unknown as { xywh: string }).xywh,
+    ) as number[];
+    expect(fy + fh).toBeGreaterThanOrEqual(drawn.y + drawn.h);
+  });
+
+  /**
+   * ── MODULE 2: TWO FRAMES DRAWN WITH `contains` CAME APART ────────────────
+   * Both fitted frames start at the same placeholder box, and AFFiNE's frame
+   * manager adopts every block created inside a frame's box. So the first
+   * frame swallowed the second frame's notes, `contains` added them to the
+   * second as well, and each note was listed by two frames. `group` answered
+   * whichever registered first, so dragging a frame moved the wrong notes, and
+   * which one it was could change on the next open.
+   */
+  it('puts each member in its own frame only', async () => {
+    const board = makeTestBoard();
+    const r = drawOnCanvas(board.std, [
+      { kind: 'frame', ref: 'f1', title: 'ONE', contains: [{ ref: 'a' }, { ref: 'b' }] },
+      { kind: 'frame', ref: 'f2', title: 'TWO', contains: [{ ref: 'c' }, { ref: 'd' }] },
+      { kind: 'note', ref: 'a', text: 'a' },
+      { kind: 'note', ref: 'b', text: 'b' },
+      { kind: 'note', ref: 'c', text: 'c' },
+      { kind: 'note', ref: 'd', text: 'd' },
+    ]);
+    const [f1, f2, a, b, c, d] = r.ids as string[];
+    const held = (frameId: string) => Object.keys(
+      (board.store.getBlock(frameId)!.model.props as { childElementIds?: Record<string, boolean> }).childElementIds ?? {},
+    ).sort();
+    const groupOf = (id: string) =>
+      (board.std.get(GfxControllerIdentifier).getElementById(id) as unknown as { group?: { id: string } | null })?.group?.id;
+
+    const check = () => {
+      expect(held(f1)).toEqual([a, b].sort());
+      expect(held(f2)).toEqual([c, d].sort());
+      expect([a, b].map(groupOf)).toEqual([f1, f1]);
+      expect([c, d].map(groupOf)).toEqual([f2, f2]);
+    };
+    check();
+    // And still after the deferred settle passes.
+    await new Promise(res => setTimeout(res, 1000));
+    check();
+  });
+
+  it('takes a member out of the frame it was in when another frame claims it', () => {
+    const board = makeTestBoard();
+    const first = drawOnCanvas(board.std, [
+      { kind: 'note', ref: 'n', text: 'moving house', x: 0, y: 0, w: 300, h: 300 },
+      { kind: 'frame', title: 'OLD', x: -100, y: -100, w: 600, h: 600, contains: [{ ref: 'n' }] },
+    ]);
+    const [noteId, oldFrame] = first.ids as string[];
+    const second = drawOnCanvas(board.std, [
+      { kind: 'frame', title: 'NEW', contains: [{ id: noteId }] },
+    ]);
+    const held = (frameId: string) => Object.keys(
+      (board.store.getBlock(frameId)!.model.props as { childElementIds?: Record<string, boolean> }).childElementIds ?? {},
+    );
+    expect(held(second.ids[0]!)).toEqual([noteId]);
+    expect(held(oldFrame)).toEqual([]);
   });
 
   /**
