@@ -147,6 +147,37 @@ const lastRebuildUrlByClip = new Map<string, string>();
 // (The map and recordLiveSwap live in services/live-swap-authority.ts so the
 // timeline's own take replacement can record a swap too.)
 
+/**
+ * ── WHICH SAVED TIMELINE THIS EDITOR'S COPY IS BUILT ON (bug A7, 12 Nov 2026) ──
+ *
+ * A second editor open on the same project (another tab, or the browser that
+ * compile_to_video opened) takes in a newer save only through the ADDITIVE
+ * merge: new media and captions arrive, a restyled caption or a swapped take
+ * does not. The merge itself changed the project, so that editor then saved
+ * its whole older copy over the newer save — captions back to the default
+ * style, placeholder takes back on the timeline — and the editor that made the
+ * edits never noticed, because its own copy was right.
+ *
+ * So every save says which save it is built on (`savedAt`: from the load, then
+ * from each save's ack) and whether THIS editor changed anything itself since;
+ * the server refuses an unedited copy built on an older save
+ * (timeline-state.post.ts). "Changed itself": `modifiedAt` moved to a value that
+ * is neither the base's nor one a merge stamped. Edits stamp Date.now(), merges
+ * stamp the server's value, runtime patches (blobs, waveforms, filmstrips) stamp
+ * nothing. `savedAt: null` (a copy recovered from this browser, or unknown) =
+ * no base is sent and the server saves as before.
+ */
+const saveBase = {
+  savedAt: null as string | null,
+  modifiedAt: null as number | null,
+  mergedModifiedAt: null as number | null,
+  /** Own edits whose stamp a later merge overwrote, and how many are saved. */
+  editsUnderMerges: 0,
+  editsUnderMergesSaved: 0,
+};
+const isOwnEditStamp = (modifiedAt: number): boolean =>
+  modifiedAt !== saveBase.modifiedAt && modifiedAt !== saveBase.mergedModifiedAt;
+
 const isCaptionTextClip = (tc: import("@openreel/core").TextClip): boolean =>
   tc.trackId === "track-captions" || tc.id.startsWith("caption-");
 
@@ -283,6 +314,7 @@ function applyAdditiveMerge(freshIn: import("@openreel/core").Project): Additive
   const store = useProjectStore.getState();
   const openId = store.sequenceFrame?.compoundId ?? null;
   const tabs = store.sequenceTabs;
+  const stampBefore = store.project.modifiedAt;
   if (openId) store.openSequence(null, { silent: true });
   try {
     const fresh = reconcileFreshSequences(freshIn, useProjectStore.getState().project);
@@ -291,6 +323,13 @@ function applyAdditiveMerge(freshIn: import("@openreel/core").Project): Additive
     if (openId) {
       useProjectStore.getState().openSequence(openId, { silent: true });
       useProjectStore.setState({ sequenceTabs: tabs });
+    }
+    // The merge (and the sequence fold around it) stamps modifiedAt; that stamp
+    // is not an edit made here, and an own edit it covered stays counted.
+    const stampAfter = useProjectStore.getState().project.modifiedAt;
+    if (stampAfter !== stampBefore) {
+      if (isOwnEditStamp(stampBefore)) saveBase.editsUnderMerges++;
+      saveBase.mergedModifiedAt = stampAfter;
     }
   }
 }
@@ -4227,11 +4266,14 @@ function LocalApp() {
             return;
           }
           const requestId = `sync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-          const ack = new Promise<{ ok: boolean; error?: string }>((resolve) => {
+          // Built on which save, and edited here since? See `saveBase`.
+          const underMerges = saveBase.editsUnderMerges;
+          const edited = underMerges !== saveBase.editsUnderMergesSaved || isOwnEditStamp(project.modifiedAt);
+          const ack = new Promise<{ ok: boolean; error?: string; savedAt?: string }>((resolve) => {
             const onMsg = (e: MessageEvent) => {
               if (e.data?.type === "voidspace:save-project:ack" && e.data.requestId === requestId) {
                 window.removeEventListener("message", onMsg);
-                resolve({ ok: !!e.data.ok, error: e.data.error });
+                resolve({ ok: !!e.data.ok, error: e.data.error, savedAt: e.data.savedAt });
               }
             };
             window.addEventListener("message", onMsg);
@@ -4271,10 +4313,17 @@ function LocalApp() {
             // were 16.4 MB of the master's 16.6 MB saved timeline.
             project: slimForSave(project),
             history: historyPayload,
+            ...(saveBase.savedAt !== null ? { baseSavedAt: saveBase.savedAt, edited } : {}),
           }, "*");
           const r = await ack;
           if (!r.ok) {
             throw new Error(`remote sync failed: ${r.error || "unknown"}`);
+          }
+          // This copy is now the saved one.
+          if (typeof r.savedAt === "string") {
+            saveBase.savedAt = r.savedAt;
+            saveBase.modifiedAt = project.modifiedAt;
+            saveBase.editsUnderMergesSaved = underMerges;
           }
           // Saving timeline metadata is NOT consent to upload source media.
           // Local footage stays on this device, even after a successful sync.
@@ -4693,7 +4742,14 @@ function LocalApp() {
               const boardId = (project as any).__sourceBoardId as string | undefined;
               if ((project as any).__sourceBoardId) delete (project as any).__sourceBoardId;
               if (boardId) sourceBoardIdRef.current = boardId;
+              // The save this copy is built on — see `saveBase`.
+              const loadedSavedAt = (project as any).__stateSavedAt as string | undefined;
+              delete (project as any).__stateSavedAt;
               loadProject(project);
+              saveBase.savedAt = typeof loadedSavedAt === "string" ? loadedSavedAt : null;
+              saveBase.modifiedAt = useProjectStore.getState().project.modifiedAt;
+              saveBase.mergedModifiedAt = null;
+              saveBase.editsUnderMergesSaved = saveBase.editsUnderMerges;
               if (persistedHistory) {
                 try {
                   const h = useProjectStore.getState().actionHistory as any;

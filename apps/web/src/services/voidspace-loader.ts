@@ -929,6 +929,9 @@ export async function maybeAuthStamp(url: string): Promise<string> {
 async function fetchProjectStateBlob(
   sceneListId: string,
   inline: { json?: string; history?: string } | undefined,
+  /** Gets the server's `savedAt` for what was returned ('' = no timeline yet),
+   *  when the server's answer is what the loader uses — see App.tsx `saveBase`. */
+  meta: { savedAt?: string } = {},
 ): Promise<{ json?: string; history?: string } | undefined> {
   try {
     const u = auth.currentUser;
@@ -938,15 +941,19 @@ async function fetchProjectStateBlob(
       { headers: token ? { Authorization: `Bearer ${token}` } : {} },
     );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = (await res.json()) as { hasBlob?: boolean; json?: string | null; history?: string | null };
+    const body = (await res.json()) as { hasBlob?: boolean; json?: string | null; history?: string | null; savedAt?: string | null };
     if (body?.hasBlob && typeof body.json === "string" && body.json) {
+      if (typeof body.savedAt === "string") meta.savedAt = body.savedAt;
       return { json: body.json, ...(typeof body.history === "string" ? { history: body.history } : {}) };
     }
     // An authoritative "this project has no timeline yet" — a project the
     // pipeline created that nobody has opened in the editor. Returning the
     // inline field here would resurrect a blob the server has superseded, so
     // return nothing and let the per-scene rebuild do its job.
-    if (body && body.hasBlob === false && !inline?.json) return undefined;
+    if (body && body.hasBlob === false && !inline?.json) {
+      if (typeof body.savedAt === "string") meta.savedAt = body.savedAt;
+      return undefined;
+    }
     if (body && body.hasBlob === false) {
       console.warn(
         "[voidspace-loader] server reports no timeline blob but the document still carries an inline one — using the inline copy (pre-migration project)",
@@ -1837,10 +1844,21 @@ export async function loadSceneListAsProject(
   // the field used to have — deliberately, so none of the validation below had
   // to change — and falls back to the inline field for a project that has not
   // been migrated yet or when the fetch fails.
+  const stateMeta: { savedAt?: string } = {};
   const projectStateRaw = await fetchProjectStateBlob(
     sceneListId,
     (slData as Record<string, unknown>).project_state as { json?: string; history?: string } | undefined,
+    stateMeta,
   );
+  // Which saved timeline this project is built on, carried like `__historyData`
+  // and peeled off by App.tsx (its `saveBase`): a stale copy may not overwrite a
+  // newer save. Unset when unknown (fetch failed, inline fallback) — never a
+  // value that rode along inside an older saved blob.
+  const withStateSavedAt = <T extends Project>(p: T): T => {
+    delete (p as any).__stateSavedAt;
+    if (typeof stateMeta.savedAt === "string") (p as any).__stateSavedAt = stateMeta.savedAt;
+    return p;
+  };
   if (projectStateRaw && typeof projectStateRaw.json === "string" && projectStateRaw.json) {
     try {
       const parsed = JSON.parse(projectStateRaw.json) as Project;
@@ -2148,7 +2166,7 @@ export async function loadSceneListAsProject(
           console.log(`[voidspace-loader] Using project_state blob (${projectStateRaw.json.length} bytes${projectStateRaw.history ? `, +${projectStateRaw.history.length}b history` : ""})`);
           // Heal legacy '-fallback' media ids (cross-project IndexedDB
           // blob collisions) before the blob enters the store.
-          return migrateLegacyFallbackMediaIds(blended);
+          return withStateSavedAt(migrateLegacyFallbackMediaIds(blended));
         }
       } else {
         console.warn("[voidspace-loader] project_state blob malformed, falling back to per-scene bootstrap");
@@ -3797,10 +3815,10 @@ export async function loadSceneListAsProject(
     // The merge builds from the SAVED project, so anything stamped on the
     // rebuilt one has to be carried across explicitly.
     if (sourceBoardId) (merged as any).__sourceBoardId = sourceBoardId;
-    return merged;
+    return withStateSavedAt(merged);
   }
 
-  return project;
+  return withStateSavedAt(project);
 }
 
 /**
