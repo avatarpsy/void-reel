@@ -562,6 +562,42 @@ function withStage<T>(work: Promise<T>, ms: number, stage: string, remedy: strin
 }
 
 /**
+ * ── WHAT TO DO ABOUT A STALL, IN THIS WINDOW (B11, 12 Nov 2026) ─────────────
+ * In a background window the browser runs no animation frames and slows timers
+ * (to about once a minute after a few minutes hidden), and every wait in a
+ * capture, html2canvas's included, falls back to a timer. A stall there is the
+ * window, not a picture: the old remedy blamed "a url that never answers" on a
+ * board with no pictures at all.
+ */
+export function stallRemedy(
+  remedy: string,
+  hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden',
+): string {
+  return hidden
+    ? 'This board is in a background window, where the browser slows this work down, so a picture can take '
+      + 'minutes there. Bring its window to the front, or reload the tab, and try again; board_canvas_read '
+      + 'and board_map work without a picture.'
+    : remedy;
+}
+
+/** How long encoding the finished picture may take. */
+const ENCODE_MS = 15_000;
+
+/**
+ * The finished picture as a PNG, bounded. `toBlob` was the one wait in a capture
+ * with no bound: one that never called back held the capture queue (every later
+ * screenshot waited behind it) and skipped the clean-up that puts the view back.
+ */
+export function encodePng(canvas: HTMLCanvasElement, ms = ENCODE_MS): Promise<Blob | null> {
+  return withStage(
+    new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png')),
+    ms,
+    'encoding the picture',
+    stallRemedy('Try a smaller scope — `ids` for the part you care about.'),
+  );
+}
+
+/**
  * ── A RENDER THAT WOULD NOT STOP KEEPS THE NEXT ONE OUT ─────────────────────
  *
  * The queue above lets the next capture start once an overrun render has been
@@ -982,8 +1018,8 @@ async function captureNow(
       rendering,
       RENDER_MS,
       'drawing the board',
-      'A picture on the board may be pointing at a url that never answers. '
-        + 'Try a smaller scope — `ids` for the part you care about.',
+      stallRemedy('A picture on the board may be pointing at a url that never answers. '
+        + 'Try a smaller scope — `ids` for the part you care about.'),
     );
   } catch (e) {
     // Overran: stop at the next block, and hold the capture queue until it has
@@ -1000,7 +1036,7 @@ async function captureNow(
 
   drawFrameTitles(canvas, subjects, { x: box.x, y: box.y }, scale);
 
-  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+  const blob = await encodePng(canvas);
   if (!blob) throw new Error('The rendered image could not be read.');
 
   const url = await withStage(

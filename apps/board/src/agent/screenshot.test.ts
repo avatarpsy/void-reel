@@ -89,3 +89,29 @@ describe('planRegions', () => {
     expect(planRegions([], 6)).toEqual([]);
   });
 });
+
+/**
+ * B11 (Creator Course 4.2 prep): a whole-board screenshot in a background
+ * BrowserOS window stalled and the tab had to be reloaded. Every step of a
+ * capture had a bound except encoding the PNG: a `toBlob` that never called
+ * back held the capture queue (every later screenshot waited behind it) and
+ * skipped the clean-up that puts the user's view back. And in a background
+ * window the stall message blamed "a url that never answers" on a board with
+ * no pictures.
+ */
+describe('a capture always answers', () => {
+  it('encoding the picture is bounded and says so', async () => {
+    const { encodePng } = await import('./screenshot');
+    const never = { toBlob() { /* never calls back */ } } as unknown as HTMLCanvasElement;
+    await expect(encodePng(never, 20)).rejects.toThrow(/stalled while encoding the picture/);
+    const blob = new Blob(['png']);
+    const ok = { toBlob(cb: (b: Blob | null) => void) { cb(blob); } } as unknown as HTMLCanvasElement;
+    await expect(encodePng(ok, 20)).resolves.toBe(blob);
+  });
+
+  it('in a background window, a stall says so instead of blaming a picture', async () => {
+    const { stallRemedy } = await import('./screenshot');
+    expect(stallRemedy('A picture may be pointing at a url that never answers.', true)).toMatch(/background window/);
+    expect(stallRemedy('A picture may be pointing at a url that never answers.', false)).toMatch(/url that never answers/);
+  });
+});

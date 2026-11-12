@@ -87,6 +87,20 @@ describe('noteToMarkdown', () => {
     expect(back).toMatch(/nested/);             // and the nesting
   }, 60_000);
 
+  /**
+   * B12 (Creator Course 4.1 prep): a 40-row table came back with row 36 after
+   * row 9. Row keys past 36 ("aa"…) sort by code unit, and BlockSuite's markdown
+   * adapter sorts them with `localeCompare` (doc-tables.ts `tableOrderForExport`).
+   */
+  it('reads a 40-row table back in its own row order', async () => {
+    const board = makeTestBoard();
+    const rows = Array.from({ length: 40 }, (_, i) => `| Row ${i + 1} | ${i + 1} |`);
+    const { noteId } = await placeMarkdownDocument(board as any, ['| Post | N |', '| --- | --- |', ...rows].join('\n'));
+    const back = await noteToMarkdown(board as any, noteId);
+    const read = [...back.matchAll(/^\|\s*Row (\d+)\s*\|/gm)].map((m) => Number(m[1]));
+    expect(read).toEqual(Array.from({ length: 40 }, (_, i) => i + 1));
+  }, 60_000);
+
   it('is empty for a note that is gone, rather than throwing at an export button', async () => {
     const board = makeTestBoard();
     expect(await noteToMarkdown(board as any, 'no-such-block')).toBe('');

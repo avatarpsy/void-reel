@@ -252,3 +252,31 @@ export function withColumnComments(markdown: string, weights: Array<number[] | n
   }
   return out.join('\n');
 }
+
+/**
+ * ── A LONG TABLE CAME BACK OUT OF ORDER (B12, 12 Nov 2026) ─────────────────
+ * Rows and columns carry fractional-index keys ("a0".."a9", "aA".."aZ", "aa"…),
+ * which sort by code unit, as the table view sorts them. BlockSuite's markdown
+ * adapter sorts them with `localeCompare`, which folds case, so past 36 rows
+ * "aa" lands between "a9" and "aA": a 40-row table read back with row 36 after
+ * row 9. The EXPORT snapshot gets keys that sort the same both ways (zero-padded
+ * ranks in code-unit order); the table on the board keeps its own.
+ */
+export function tableOrderForExport(snapshot: any): void {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  if (snapshot.flavour === 'affine:table' && snapshot.props) {
+    for (const key of ['rows', 'columns'] as const) {
+      const map = snapshot.props[key];
+      if (!map || typeof map !== 'object') continue;
+      const ranked = Object.keys(map)
+        .filter((id) => typeof map[id]?.order === 'string')
+        .sort((a, b) => (map[a].order < map[b].order ? -1 : map[a].order > map[b].order ? 1 : 0));
+      const width = String(ranked.length).length;
+      snapshot.props[key] = Object.fromEntries(Object.entries(map).map(([id, v]: [string, any]) => {
+        const rank = ranked.indexOf(id);
+        return [id, rank < 0 ? v : { ...v, order: String(rank).padStart(width, '0') }];
+      }));
+    }
+  }
+  for (const child of snapshot.children ?? []) tableOrderForExport(child);
+}

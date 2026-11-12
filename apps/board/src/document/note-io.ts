@@ -42,7 +42,7 @@ import {
   commentsFromMarks,
   marksFromComments,
 } from './align-marks';
-import { applyTableWidthsWhenReady, tableWeights, weightsOfNote, withColumnComments }
+import { applyTableWidthsWhenReady, tableOrderForExport, tableWeights, weightsOfNote, withColumnComments }
   from './doc-tables';
 import {
   countImages,
@@ -322,6 +322,7 @@ export async function noteToMarkdown(board: MountedBoard, noteId: string): Promi
   const images = stripImages(snapshot as any);
   breaksToCarrierSnapshot(snapshot);
   attributesToMarkers(snapshot);
+  tableOrderForExport(snapshot);
   const { file } = await adapter.fromBlockSnapshot({
     snapshot,
     assets: transformer.assetsManager,
@@ -382,6 +383,7 @@ export async function sliceToMarkdown(board: MountedBoard, models: any[]): Promi
   const images = stripImages(snapshot);
   breaksToCarrierSnapshot(snapshot);
   attributesToMarkers(snapshot);
+  tableOrderForExport(snapshot);
   const { file } = await adapter.fromBlockSnapshot({
     snapshot,
     assets: transformer.assetsManager,
