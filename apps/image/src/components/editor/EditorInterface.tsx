@@ -9,6 +9,7 @@ import { LayerSeparationModal } from './inspector/LayerSeparationModal';
 import { HistoryPanel } from './panels/HistoryPanel';
 import { GuidePanel } from './panels/GuidePanel';
 import { PagesBar } from './pages/PagesBar';
+import { VideoUploadPill } from './VideoUploadPill';
 import { PanelCollapseButton, PanelRail } from '@openreel/ui';
 import { useUIStore } from '../../stores/ui-store';
 import { useProjectStore } from '../../stores/project-store';
@@ -230,6 +231,8 @@ export function EditorInterface({ readOnly = false }: { readOnly?: boolean }) {
           <PublishCarouselModal open={publishCarouselOpen} onClose={() => setPublishCarouselOpen(false)} />
         </Suspense>
       )}
+
+      <VideoUploadPill />
 
       {/* Lazy, and only mounted while presenting: it holds a live frame per
           slide, which must not exist behind the editor. */}

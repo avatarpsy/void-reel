@@ -34,7 +34,8 @@ import { exportProjectToPdf, exportProjectToPptx, exportFileName } from '../serv
 import { directUpload, uploadToLibrary } from '@openreel/asset-browser';
 import { FontWeightSchema } from '@openreel/image-core';
 import type { SlotSpec } from '../services/composition/document';
-import type { Layer, Project, Artboard, MediaAsset, TextLayer, ShapeLayer, ImageLayer, CompositionSource } from '../types/project';
+import type { Layer, Project, Artboard, MediaAsset, TextLayer, ShapeLayer, ImageLayer, CompositionSource, VideoSource } from '../types/project';
+import { isDurableVideoUrl, layerVideo, posterAsset, probeVideo, videoBox, type VideoProbe } from '../services/video-layer';
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
@@ -495,6 +496,135 @@ registerImageAsyncMutation(
     const layerId = useProjectStore.getState().addImageLayer(asset.id, placed);
 
     return { layerId, assetId: asset.id, pageId: page.id, bounds: placed };
+  },
+);
+
+// ── Videos ──────────────────────────────────────────────────────────────────
+
+/**
+ * PUT A VIDEO ON A SLIDE, OR MAKE A PICTURE PLAY ONE.
+ *
+ * Three shapes, one call:
+ *   url (+ placement)       a new layer: a frame of the video as its poster,
+ *                           the video playing in its place when presenting.
+ *   layerId + url           an EXISTING picture becomes that video's poster —
+ *                           how a still of a film on a slide becomes the film.
+ *   layerId + settings      change autoplay/loop/muted; `remove: true` turns
+ *                           it back into a plain picture.
+ *
+ * The url must be a durable https link (search_media / upload results). The
+ * poster is read from the video itself unless posterUrl/posterAssetId is given;
+ * when the host refuses a frame read, a drawn placeholder is used and the video
+ * still plays.
+ */
+type VideoPrep =
+  | { mode: 'remove'; layerId: string }
+  | { mode: 'attach'; layerId: string; video: VideoSource }
+  | { mode: 'place'; page: Artboard; poster: MediaAsset; video: VideoSource; size: { width: number; height: number } };
+
+function videoSettings(msg: any): Partial<VideoSource> {
+  return {
+    ...(typeof msg?.autoplay === 'boolean' ? { autoplay: msg.autoplay } : {}),
+    ...(typeof msg?.loop === 'boolean' ? { loop: msg.loop } : {}),
+    ...(typeof msg?.muted === 'boolean' ? { muted: msg.muted } : {}),
+    ...(typeof msg?.name === 'string' && msg.name ? { name: msg.name } : {}),
+  };
+}
+
+registerImageAsyncMutation<VideoPrep, Record<string, unknown>>(
+  'voidspace:img-place-video',
+  'Place video',
+  async (msg: any) => {
+    const project = useProjectStore.getState().project!;
+    const url = typeof msg?.url === 'string' ? msg.url.trim() : '';
+    if (url && !isDurableVideoUrl(url)) {
+      return fail('bad_url', 'Pass a durable https video link (a search_media or upload result). blob: and data: links only play in the tab that made them.');
+    }
+
+    if (typeof msg?.layerId === 'string' && msg.layerId) {
+      const layer = project.layers[msg.layerId];
+      if (!layer) return fail('layer_not_found', `No layer with id ${msg.layerId}`);
+      if (layer.type !== 'image') return fail('not_an_image', 'A video plays in place of a PICTURE layer; that layer is not one.');
+      if (msg?.remove === true) return { mode: 'remove', layerId: layer.id };
+      const existing = layerVideo(layer);
+      const target = url || existing?.url || '';
+      if (!target) return fail('bad_request', 'Pass url: that picture has no video yet.');
+      let meta: Partial<VideoSource> = {};
+      if (target !== existing?.url) {
+        // Size and length for the inspector and the agent; the picture stays the poster.
+        const probe = await probeVideo(target, { timeoutMs: 20_000 }).catch(() => null);
+        if (probe) {
+          meta = {
+            width: probe.width,
+            height: probe.height,
+            ...(probe.durationSec ? { durationSec: Math.round(probe.durationSec * 100) / 100 } : {}),
+          };
+        }
+      }
+      const video: VideoSource = {
+        autoplay: true,
+        loop: false,
+        muted: false,
+        ...(target === existing?.url ? existing : {}),
+        ...meta,
+        ...videoSettings(msg),
+        url: target,
+      };
+      return { mode: 'attach', layerId: layer.id, video };
+    }
+
+    if (!url) return fail('bad_request', 'Pass url (the video), or layerId to change a video already on the page.');
+    const page = resolvePage(project, msg?.pageId);
+    if (!page) return fail('page_not_found', `No page with id ${msg?.pageId}`);
+
+    let probe: VideoProbe;
+    try {
+      probe = await probeVideo(url, { name: msg?.name });
+    } catch (e: any) {
+      return fail('fetch_failed', `Could not load that video: ${e?.message ?? e}`);
+    }
+    let poster: MediaAsset;
+    if (msg?.posterUrl || msg?.posterAssetId) {
+      const found = await resolveImageAsset(project, {
+        assetId: msg?.posterAssetId, url: msg?.posterUrl, name: `${msg?.name || 'Video'} (poster)`,
+      });
+      if ((found as any).ok === false) return found as ReturnType<typeof fail>;
+      poster = found as MediaAsset;
+    } else {
+      poster = posterAsset(probe, String(msg?.name || 'Video'));
+    }
+    const video: VideoSource = {
+      url,
+      autoplay: true,
+      loop: false,
+      muted: false,
+      width: probe.width,
+      height: probe.height,
+      ...(probe.durationSec ? { durationSec: Math.round(probe.durationSec * 100) / 100 } : {}),
+      ...videoSettings(msg),
+    };
+    return { mode: 'place', page, poster, video, size: { width: probe.width, height: probe.height } };
+  },
+  (msg: any, prep) => {
+    const store = useProjectStore.getState();
+    if (prep.mode === 'remove') {
+      store.updateLayer<ImageLayer>(prep.layerId, { video: undefined });
+      return { layerId: prep.layerId, video: null };
+    }
+    if (prep.mode === 'attach') {
+      store.updateLayer<ImageLayer>(prep.layerId, { video: prep.video });
+      return { layerId: prep.layerId, video: { ...prep.video } };
+    }
+    const { page, poster, video, size } = prep;
+    const fallback = videoBox(page, size);
+    const box = resolveBox(page, msg ?? {}, { width: fallback.width, height: fallback.height });
+    const fit = (msg?.fit === 'cover' || msg?.fit === 'stretch') ? msg.fit : 'contain';
+    const placed = fitBox(size, box, fit);
+    if (page.id !== store.selectedArtboardId) store.selectArtboard(page.id);
+    if (!useProjectStore.getState().project!.assets[poster.id]) useProjectStore.getState().addAsset(poster);
+    const layerId = useProjectStore.getState().addImageLayer(poster.id, placed);
+    useProjectStore.getState().updateLayer<ImageLayer>(layerId, { name: video.name || 'Video', video });
+    return { layerId, assetId: poster.id, pageId: page.id, bounds: placed, video: { ...video } };
   },
 );
 

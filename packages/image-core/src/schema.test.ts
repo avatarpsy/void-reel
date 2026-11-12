@@ -264,6 +264,29 @@ describe('ProjectSchema', () => {
     expect(layer.composition).toEqual(composition);
   });
 
+  it('keeps a video on an image layer instead of stripping it', () => {
+    const video = {
+      url: 'https://storage.googleapis.com/bucket/film.mp4',
+      name: 'film.mp4',
+      mimeType: 'video/mp4',
+      durationSec: 30,
+      width: 1080,
+      height: 1920,
+      autoplay: true,
+      loop: false,
+      muted: false,
+    };
+    const project = projectWithComposition(undefined);
+    (project.layers['layer-1'] as Record<string, unknown>).video = video;
+    const result = parseProject(project);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    const layer = result.data.layers['layer-1'];
+    if (layer.type !== 'image') return;
+    expect(layer.video).toEqual(video);
+  });
+
   it('accepts a numeric poseTime as well as the settled end state', () => {
     const result = parseProject(projectWithComposition({ ...composition, poseTime: 1.5 }));
 

@@ -5,7 +5,7 @@
  * edges: which pages may be run as a live document, and how big to draw one.
  */
 import { describe, it, expect } from 'vitest';
-import { presentPieces, presentScale } from './PresentMode';
+import { presentPieces, presentScale, slideFromTyped } from './PresentMode';
 import type { Project, Artboard, Layer } from '../../../types/project';
 
 const PAGE: Artboard = {
@@ -117,6 +117,48 @@ describe('presentPieces', () => {
       { kind: 'raster', layerIds: ['Top'] },   // index 0 → drawn in front
       { kind: 'live', layerId: 'B' },
     ]);
+  });
+});
+
+describe('presentPieces — videos', () => {
+  const videoLayer = (id: string, url = 'https://cdn.example/film.mp4'): Layer => ({
+    ...(imageLayer(id) as any), video: { url, autoplay: true },
+  } as Layer);
+
+  it('plays a video layer as its own piece instead of drawing its poster', () => {
+    const p = make({ V: videoLayer('V') }, ['V']);
+    expect(presentPieces(p, p.artboards[0])).toEqual([{ kind: 'video', layerId: 'V' }]);
+  });
+
+  it('keeps a caption over a video in front of it, and the frame behind it behind', () => {
+    const p = make(
+      { T: textLayer(), V: videoLayer('V'), F: imageLayer('F') },
+      ['T', 'V', 'F'],
+    );
+    expect(presentPieces(p, p.artboards[0])).toEqual([
+      { kind: 'raster', layerIds: ['T'] },
+      { kind: 'video', layerId: 'V' },
+      { kind: 'raster', layerIds: ['F'] },
+    ]);
+  });
+
+  it('treats a video with no url as an ordinary picture', () => {
+    const p = make({ V: videoLayer('V', '') }, ['V']);
+    expect(presentPieces(p, p.artboards[0])).toEqual([{ kind: 'raster', layerIds: ['V'] }]);
+  });
+});
+
+describe('slideFromTyped', () => {
+  it('goes to the slide a typed number names, counting from 1', () => {
+    expect(slideFromTyped('1', 15)).toBe(0);
+    expect(slideFromTyped('12', 15)).toBe(11);
+    expect(slideFromTyped('15', 15)).toBe(14);
+  });
+
+  it('ignores a number past the end, zero, or nothing typed', () => {
+    expect(slideFromTyped('16', 15)).toBeNull();
+    expect(slideFromTyped('0', 15)).toBeNull();
+    expect(slideFromTyped('', 15)).toBeNull();
   });
 });
 

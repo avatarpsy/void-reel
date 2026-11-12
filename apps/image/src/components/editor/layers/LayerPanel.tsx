@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
-import { Eye, EyeOff, Lock, Unlock, Trash2, Copy, ChevronUp, ChevronDown, ChevronRight, CornerDownRight, ArrowUp, ArrowDown, ArrowUpToLine, ArrowDownToLine, Clipboard, ClipboardCopy, Scissors, Paintbrush, Search, X, Image, Type, Hexagon, Folder, FolderPlus, FolderOpen, ChevronsDown, SquareStack, Plus } from 'lucide-react';
+import { Eye, EyeOff, Lock, Unlock, Trash2, Copy, ChevronUp, ChevronDown, ChevronRight, CornerDownRight, ArrowUp, ArrowDown, ArrowUpToLine, ArrowDownToLine, Clipboard, ClipboardCopy, Scissors, Paintbrush, Search, X, Image, Type, Hexagon, Folder, FolderPlus, FolderOpen, ChevronsDown, SquareStack, Plus, Film } from 'lucide-react';
 import { useProjectStore } from '../../../stores/project-store';
+import { isVideoLayer } from '../../../services/video-layer';
 import { useSelectionStore } from '../../../stores/selection-store';
 import { useUIStore } from '../../../stores/ui-store';
 import { buildMaskData } from '../../../utils/mask-builder';
@@ -506,6 +507,11 @@ export function LayerPanel() {
                       {/* Clipped-to-layer-below indicator (Photoshop shows a down arrow). */}
                       {layer.clippingMask && (
                         <CornerDownRight size={12} className="shrink-0 text-muted-foreground" aria-label="Clipped to layer below" />
+                      )}
+                      {isVideoLayer(layer) && (
+                        <span title="Video: plays here when you present" className="shrink-0 inline-flex">
+                          <Film size={12} className="text-primary" aria-label="Video" />
+                        </span>
                       )}
 
                       {editingLayerId === layer.id ? (

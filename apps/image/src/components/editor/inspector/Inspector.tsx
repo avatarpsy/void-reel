@@ -8,9 +8,10 @@ import { EffectsSection } from './EffectsSection';
 import { ArtboardSection } from './ArtboardSection';
 import { PenSettingsSection } from './PenSettingsSection';
 import { ColorHarmonySection } from './ColorHarmonySection';
-import { ChevronRight, Sliders, Palette, Wand2, Sparkles, Image as ImageIcon, Layers, LayoutTemplate } from 'lucide-react';
+import { ChevronRight, Sliders, Palette, Wand2, Sparkles, Image as ImageIcon, Layers, LayoutTemplate, Film } from 'lucide-react';
 import { ScrollArea } from '@openreel/ui';
 import { isCompositionLayer } from '../../../services/composition/overlay-model';
+import { isVideoLayer } from '../../../services/video-layer';
 import type { Layer, ImageLayer, TextLayer, ShapeLayer } from '../../../types/project';
 import type { Tool } from '../../../stores/ui-store';
 
@@ -41,6 +42,7 @@ const PosterizeSection = lazy(() => import('./PosterizeSection').then(m => ({ de
 const ThresholdSection = lazy(() => import('./ThresholdSection').then(m => ({ default: m.ThresholdSection })));
 const MaskSection = lazy(() => import('./MaskSection').then(m => ({ default: m.MaskSection })));
 const CompositionSection = lazy(() => import('./CompositionSection').then(m => ({ default: m.CompositionSection })));
+const VideoSection = lazy(() => import('./VideoSection').then(m => ({ default: m.VideoSection })));
 const SelectionToolsPanel = lazy(() => import('./SelectionToolsPanel').then(m => ({ default: m.SelectionToolsPanel })));
 const EraserToolPanel = lazy(() => import('./EraserToolPanel').then(m => ({ default: m.EraserToolPanel })));
 const DodgeBurnToolPanel = lazy(() => import('./DodgeBurnToolPanel').then(m => ({ default: m.DodgeBurnToolPanel })));
@@ -388,6 +390,16 @@ function InspectorContent() {
               they are the content — everything below edits the picture, and
               this edits what the picture says. Rendered only when the layer
               carries a source, so an ordinary image layer is untouched. */}
+          {isVideoLayer(singleLayer) && (
+            <Suspense fallback={<SectionLoader />}>
+              <AccordionItem id="video" icon={Film} title="Video">
+                <div className="px-4">
+                  <VideoSection layer={singleLayer as ImageLayer} />
+                </div>
+              </AccordionItem>
+            </Suspense>
+          )}
+
           {isCompositionLayer(singleLayer) && (
             <Suspense fallback={<SectionLoader />}>
               <AccordionItem id="composition" icon={LayoutTemplate} title="Composition">

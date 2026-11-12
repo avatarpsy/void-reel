@@ -3,6 +3,7 @@ import { useCenterShift } from '@openreel/ui';
 import { onPaneShift } from '@openreel/asset-browser';
 import { useProjectStore } from '../../../stores/project-store';
 import { fileToImageAsset } from '../../../services/image-import';
+import { addVideoFile, isVideoFile } from '../../../services/video-layer';
 import { useUIStore } from '../../../stores/ui-store';
 import { useCanvasStore, type ResizeHandle } from '../../../stores/canvas-store';
 import { useSelectionStore } from '../../../stores/selection-store';
@@ -3299,10 +3300,10 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       dropDepthRef.current = 0;
       setIsFileDropTarget(false);
 
-      const files = Array.from(e.dataTransfer.files).filter((f) =>
-        f.type.startsWith('image/'),
-      );
-      if (files.length === 0) return;
+      const dropped = Array.from(e.dataTransfer.files);
+      const files = dropped.filter((f) => f.type.startsWith('image/'));
+      const videos = dropped.filter(isVideoFile);
+      if (files.length === 0 && videos.length === 0) return;
 
       const P = useProjectStore.getState();
       const ab = P.project?.artboards.find((a) => a.id === P.selectedArtboardId);
@@ -3316,6 +3317,10 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       const anchor = inside
         ? drop
         : { x: ab.size.width / 2, y: ab.size.height / 2 };
+
+      // A video uploads in the background (the pill shows progress) and lands
+      // where it was dropped, with its own frame as the poster.
+      videos.forEach((file, i) => { void addVideoFile(file, { x: anchor.x + i * 16, y: anchor.y + i * 16 }); });
 
       const newIds: string[] = [];
       for (let i = 0; i < files.length; i++) {

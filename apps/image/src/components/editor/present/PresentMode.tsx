@@ -14,19 +14,30 @@
  * never once see it. Here the frame is mounted `live`, so a slide plays exactly
  * as it will when somebody is watching.
  *
+ * ── IT BEHAVES LIKE THE PRESENTER PEOPLE ALREADY KNOW ────────────────────────
+ * Arrows, space, Enter and clicks move; a number then Enter jumps; B and W
+ * blank the screen; videos start when their slide appears and a click on one
+ * pauses it. Somebody who has given a PowerPoint talk should not have to learn
+ * anything here, and `?` lists the keys for anyone who wants them.
+ *
  * ── THE RULE FOR WHAT GETS DRAWN ─────────────────────────────────────────────
- * EVERY designed block on the slide runs as its own live document; the ordinary
- * layers between them are drawn with the same renderer the export uses, grouped
- * into runs so the stacking order survives. See `presentPieces`.
+ * EVERY designed block on the slide runs as its own live document, every video
+ * plays as a real <video>, and the ordinary layers between them are drawn with
+ * the same renderer the export uses, grouped into runs so the stacking order
+ * survives. See `presentPieces`.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, X, Maximize2, Minimize2 } from 'lucide-react';
+import type { CSSProperties } from 'react';
+import {
+  ChevronLeft, ChevronRight, X, Maximize2, Minimize2, Play, Pause, Volume2, VolumeX, Keyboard,
+} from 'lucide-react';
 import { useProjectStore } from '../../../stores/project-store';
 import { renderLayersToDataURL } from '../../../services/export-service';
 import { resolveComposition } from '../../../services/composition/block-source';
 import { prepareFromSource } from '../../../services/composition/document';
 import { CompositionHost } from '../../../services/composition/frame-host';
-import type { Artboard, ImageLayer, Project } from '../../../types/project';
+import { layerVideo, formatClock } from '../../../services/video-layer';
+import type { Artboard, ImageLayer, Project, VideoSource } from '../../../types/project';
 
 interface PresentModeProps {
   onClose: () => void;
@@ -38,11 +49,13 @@ interface PresentModeProps {
  * One drawable piece of a slide, in z-order.
  *
  * `live` is a block, running as its own document so its entrance plays.
+ * `video` is a layer whose picture is a video's poster; here the video plays.
  * `raster` is a RUN of ordinary layers — text, photos, shapes — drawn together
  * into one image.
  */
 export type PresentPiece =
   | { kind: 'live'; layerId: string }
+  | { kind: 'video'; layerId: string }
   | { kind: 'raster'; layerIds: string[] };
 
 /**
@@ -57,10 +70,10 @@ export type PresentPiece =
  * very like the finished frame of an animated one. Reported from a real slide
  * with a block plus a graphic on it.
  *
- * So every composition on the page runs, and the ordinary layers between them
- * are grouped into runs and rasterised. Splitting into RUNS rather than one
- * image per layer is what preserves z-order exactly: a logo above the first
- * block and below the second stays there.
+ * So every composition and every video on the page runs, and the ordinary
+ * layers between them are grouped into runs and rasterised. Splitting into RUNS
+ * rather than one image per layer is what preserves z-order exactly: a caption
+ * above a video and a frame below it both stay where they were put.
  *
  * ── THE ORDER IS TOP-FIRST ───────────────────────────────────────────────────
  * `artboard.layerIds` holds the TOP layer at index 0 — the canvas reverses it
@@ -75,6 +88,11 @@ export function presentPieces(project: Project, artboard: Artboard): PresentPiec
   for (const id of artboard.layerIds) {
     const layer = project.layers[id];
     if (!layer || layer.visible === false) continue;
+
+    if (layerVideo(layer)) {
+      pieces.push({ kind: 'video', layerId: id });
+      continue;
+    }
 
     if ((layer as ImageLayer).composition) {
       pieces.push({ kind: 'live', layerId: id });
@@ -100,6 +118,187 @@ export function presentScale(
   return Math.min(view.width / slide.width, view.height / slide.height);
 }
 
+/**
+ * The slide a typed number names ("12" then Enter), as an index, or null when
+ * it names no slide. Counted from 1, as the counter in the corner shows.
+ */
+export function slideFromTyped(typed: string, count: number): number | null {
+  if (!/^\d{1,4}$/.test(typed)) return null;
+  const n = Number(typed);
+  return n >= 1 && n <= count ? n - 1 : null;
+}
+
+const SHORTCUTS: [string, string][] = [
+  ['→  Space  Enter  click right', 'Next slide'],
+  ['←  Backspace  click left', 'Previous slide'],
+  ['Number, then Enter', 'Go to that slide'],
+  ['Home  End', 'First  ·  last slide'],
+  ['B  or  .', 'Black screen'],
+  ['W  or  ,', 'White screen'],
+  ['K  or  click the video', 'Play  ·  pause the video'],
+  ['M', 'Sound on  ·  off'],
+  ['F', 'Full screen'],
+  ['Esc', 'Stop presenting'],
+];
+
+// ── One video on the slide ──────────────────────────────────────────────────
+
+interface PresentVideoProps {
+  video: VideoSource;
+  poster?: string;
+  style: CSSProperties;
+  showControls: boolean;
+  register: (el: HTMLVideoElement | null) => void;
+}
+
+/**
+ * A real <video> in the box the poster occupies.
+ *
+ * Starts on its own when `autoplay` (the default), from the top every time the
+ * slide is shown, the way a presenter expects a clip to behave. If the browser
+ * refuses to start it with sound (it has not seen a click yet), the poster
+ * stays up with a play button rather than silently playing muted: a presenter
+ * who planned on sound must not discover it is missing mid-talk.
+ */
+function PresentVideo({ video, poster, style, showControls, register }: PresentVideoProps) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const [duration, setDuration] = useState(video.durationSec ?? 0);
+  const [muted, setMuted] = useState(!!video.muted);
+  const [failed, setFailed] = useState(false);
+
+  const play = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.ended) el.currentTime = 0;
+    void el.play().catch(() => { /* refused: the play button stays up */ });
+  }, []);
+
+  const toggle = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (el.paused || el.ended) play(); else el.pause();
+  }, [play]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    register(el);
+    el.muted = !!video.muted;
+    if (video.autoplay !== false) {
+      el.currentTime = 0;
+      play();
+    }
+    return () => {
+      el.pause();
+      register(null);
+    };
+    // Re-run only when the clip itself changes; the slide remounts this anyway.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [video.url]);
+
+  const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+
+  return (
+    <div
+      className="absolute"
+      style={{ ...style, pointerEvents: 'auto' }}
+      onClick={(e) => { e.stopPropagation(); toggle(); }}
+    >
+      <video
+        ref={ref}
+        src={video.url}
+        poster={poster}
+        playsInline
+        preload="auto"
+        loop={!!video.loop}
+        className="block w-full h-full"
+        style={{ objectFit: 'fill', background: '#000' }}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+        onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) setDuration(d);
+        }}
+        onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
+        onError={() => setFailed(true)}
+      />
+
+      {failed ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/70 text-white/90 text-sm px-4 text-center">
+          This video could not be played. Check the connection, then go back a slide and forward again.
+        </div>
+      ) : !playing ? (
+        <button
+          type="button"
+          aria-label="Play video"
+          onClick={(e) => { e.stopPropagation(); play(); }}
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/55 hover:bg-black/70 text-white p-5 transition-colors"
+        >
+          <Play size={34} fill="currentColor" />
+        </button>
+      ) : null}
+
+      {showControls && !failed && (
+        <div
+          className="absolute inset-x-0 bottom-0 flex items-center gap-2 px-3 py-2 text-white text-xs"
+          style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.7), transparent)' }}
+          onClick={stop}
+        >
+          <button
+            type="button"
+            aria-label={playing ? 'Pause video' : 'Play video'}
+            onClick={(e) => { e.stopPropagation(); toggle(); }}
+            className="p-1 rounded hover:bg-white/15"
+          >
+            {playing ? <Pause size={16} /> : <Play size={16} />}
+          </button>
+          <input
+            type="range"
+            aria-label="Video position"
+            min={0}
+            max={Math.max(0.1, duration)}
+            step={0.1}
+            value={Math.min(time, duration || time)}
+            onChange={(e) => {
+              const el = ref.current;
+              if (el) el.currentTime = Number(e.target.value);
+            }}
+            // Arrows must keep moving slides, not this slider.
+            onMouseUp={(e) => e.currentTarget.blur()}
+            onKeyDown={(e) => e.preventDefault()}
+            className="flex-1 min-w-0 accent-white h-1 cursor-pointer"
+          />
+          <span className="tabular-nums whitespace-nowrap opacity-90">
+            {formatClock(time)} / {formatClock(duration)}
+          </span>
+          <button
+            type="button"
+            aria-label={muted ? 'Sound on' : 'Sound off'}
+            onClick={(e) => {
+              e.stopPropagation();
+              const el = ref.current;
+              if (el) el.muted = !el.muted;
+            }}
+            className="p-1 rounded hover:bg-white/15"
+          >
+            {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function posterOf(project: Project, layer: ImageLayer | undefined): string | undefined {
+  if (!layer) return undefined;
+  const a = project.assets[layer.sourceId];
+  return a?.dataUrl || a?.blobUrl || a?.thumbnailUrl || undefined;
+}
+
 export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
   const project = useProjectStore((s) => s.project);
   const artboards = useMemo(() => project?.artboards ?? [], [project]);
@@ -108,18 +307,34 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
   const [index, setIndex] = useState(startIndex);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
+  /** PowerPoint's B and W: the slide is hidden behind black or white. */
+  const [blank, setBlank] = useState<null | 'black' | 'white'>(null);
+  const [typed, setTyped] = useState('');
+  const [showHelp, setShowHelp] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   /** One live frame per composition layer, and the node each mounts into. */
   const hostsRef = useRef<Map<string, CompositionHost>>(new Map());
   const mountsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  /** The videos on the slide on screen, for K and M. */
+  const videosRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const current = artboards[index];
   const pieces = useMemo(
     () => (project && current ? presentPieces(project, current) : []),
     [project, current],
   );
+  /** Videos on the NEXT slide, fetched ahead so they start the moment it shows. */
+  const upcomingVideos = useMemo(() => {
+    const next = artboards[index + 1];
+    if (!project || !next) return [] as string[];
+    return presentPieces(project, next)
+      .filter((p): p is { kind: 'video'; layerId: string } => p.kind === 'video')
+      .map((p) => layerVideo(project.layers[p.layerId])?.url)
+      .filter((u): u is string => !!u);
+  }, [project, artboards, index]);
   /** Raster pieces, drawn once per slide and keyed by their position in the stack. */
   const [rasters, setRasters] = useState<Record<number, string>>({});
 
@@ -150,30 +365,28 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
 
   useEffect(() => {
     wakeChrome();
-    return () => { if (hideTimer.current) clearTimeout(hideTimer.current); };
+    return () => {
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+      if (typedTimer.current) clearTimeout(typedTimer.current);
+    };
   }, [wakeChrome]);
 
-  // ── Keyboard ──────────────────────────────────────────────────────────────
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      switch (e.key) {
-        case 'ArrowRight': case 'ArrowDown': case ' ': case 'PageDown': case 'Enter':
-          e.preventDefault(); go(1); wakeChrome(); break;
-        case 'ArrowLeft': case 'ArrowUp': case 'PageUp': case 'Backspace':
-          e.preventDefault(); go(-1); wakeChrome(); break;
-        case 'Home': e.preventDefault(); setIndex(0); wakeChrome(); break;
-        case 'End': e.preventDefault(); setIndex(artboards.length - 1); wakeChrome(); break;
-        case 'Escape':
-          // Browsers leave fullscreen on Escape themselves; closing as well
-          // would exit presenting on the keypress meant to leave fullscreen.
-          if (!document.fullscreenElement) onClose();
-          break;
-        default: break;
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [go, onClose, artboards.length, wakeChrome]);
+  const toggleVideos = useCallback(() => {
+    const els = [...videosRef.current.values()];
+    if (!els.length) return;
+    const anyPlaying = els.some((v) => !v.paused && !v.ended);
+    for (const v of els) {
+      if (anyPlaying) v.pause();
+      else { if (v.ended) v.currentTime = 0; void v.play().catch(() => {}); }
+    }
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const els = [...videosRef.current.values()];
+    if (!els.length) return;
+    const to = !els.every((v) => v.muted);
+    for (const v of els) v.muted = to;
+  }, []);
 
   // ── Fullscreen ────────────────────────────────────────────────────────────
   /**
@@ -191,9 +404,9 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
    *
    * If it is refused — an embedding without the permission, or a browser that
    * has decided the gesture expired — presenting continues in the pane, and the
-   * toggle in the corner is still there. `autoEntered` tracks whether we were
-   * the ones who asked, so leaving fullscreen only ends the presentation when
-   * entering it began one.
+   * toggle in the corner (or F) is still there. `autoEntered` tracks whether we
+   * were the ones who asked, so leaving fullscreen only ends the presentation
+   * when entering it began one.
    */
   const autoEntered = useRef(false);
 
@@ -241,12 +454,88 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
     }
   }, []);
 
+  // ── Keyboard ──────────────────────────────────────────────────────────────
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      const key = e.key;
+
+      // Alt+P / Alt+U are PowerPoint's own play and mute keys.
+      if (e.altKey) {
+        if (key === 'p' || key === 'P') { e.preventDefault(); toggleVideos(); }
+        else if (key === 'u' || key === 'U') { e.preventDefault(); toggleMute(); }
+        return;
+      }
+
+      if (/^[0-9]$/.test(key)) {
+        e.preventDefault();
+        setTyped((t) => (t + key).slice(-4));
+        if (typedTimer.current) clearTimeout(typedTimer.current);
+        typedTimer.current = setTimeout(() => setTyped(''), 2500);
+        return;
+      }
+
+      const isNav = ['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter', 'ArrowLeft', 'ArrowUp',
+        'PageUp', 'Backspace', 'Home', 'End', 'n', 'N', 'p', 'P'].includes(key);
+
+      // A blanked screen comes back on the next key, without moving on — the
+      // presenter pressed it to bring the slide back, not to skip it.
+      if (blank && (isNav || key === 'Escape')) {
+        e.preventDefault();
+        setBlank(null);
+        return;
+      }
+
+      switch (key) {
+        case 'Enter': {
+          e.preventDefault();
+          if (typed) {
+            const to = slideFromTyped(typed, artboards.length);
+            setTyped('');
+            if (to !== null) setIndex(to);
+          } else go(1);
+          wakeChrome();
+          break;
+        }
+        case 'ArrowRight': case 'ArrowDown': case ' ': case 'PageDown': case 'n': case 'N':
+          e.preventDefault(); setTyped(''); go(1); wakeChrome(); break;
+        case 'ArrowLeft': case 'ArrowUp': case 'PageUp': case 'Backspace': case 'p': case 'P':
+          e.preventDefault(); setTyped(''); go(-1); wakeChrome(); break;
+        case 'Home': e.preventDefault(); setIndex(0); wakeChrome(); break;
+        case 'End': e.preventDefault(); setIndex(artboards.length - 1); wakeChrome(); break;
+        case 'b': case 'B': case '.':
+          e.preventDefault(); setBlank((b) => (b === 'black' ? null : 'black')); break;
+        case 'w': case 'W': case ',':
+          e.preventDefault(); setBlank((b) => (b === 'white' ? null : 'white')); break;
+        case 'k': case 'K':
+          e.preventDefault(); toggleVideos(); break;
+        case 'm': case 'M':
+          e.preventDefault(); toggleMute(); break;
+        case 'f': case 'F':
+          e.preventDefault(); toggleFullscreen(); break;
+        case '?': case 'h': case 'H':
+          e.preventDefault(); setShowHelp((s) => !s); wakeChrome(); break;
+        case 'Escape':
+          if (showHelp) { setShowHelp(false); break; }
+          // Browsers leave fullscreen on Escape themselves; closing as well
+          // would exit presenting on the keypress meant to leave fullscreen.
+          if (!document.fullscreenElement) onClose();
+          break;
+        default: break;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [go, onClose, artboards.length, wakeChrome, blank, typed, showHelp,
+      toggleVideos, toggleMute, toggleFullscreen]);
+
   // ── The slide itself ──────────────────────────────────────────────────────
   /**
    * Every composition on the slide runs; the ordinary layers between them are
    * drawn as images. Both halves are rebuilt whenever the slide changes, and
    * every frame is torn down on the way out — a live document left mounted
-   * behind the next slide keeps animating and keeps its memory.
+   * behind the next slide keeps animating and keeps its memory. Videos mount
+   * and unmount with their slide, which is what stops them.
    */
   useEffect(() => {
     let cancelled = false;
@@ -268,6 +557,7 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
           setRasters((prev) => ({ ...prev, [i]: url }));
           continue;
         }
+        if (piece.kind === 'video') continue;
 
         const layer = project.layers[piece.layerId] as ImageLayer | undefined;
         const source = layer?.composition;
@@ -310,7 +600,9 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
       onMouseMove={wakeChrome}
       style={{ cursor: chromeVisible ? 'default' : 'none' }}
     >
-      {/* The slide, letterboxed. */}
+      {/* The slide, letterboxed. It sits ABOVE the click halves but lets
+          clicks through (pointer-events: none), so a click anywhere moves the
+          deck — except on a video, which takes its own clicks. */}
       <div
         className="relative overflow-hidden"
         style={{
@@ -318,6 +610,8 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
           height: current.size.height * scale,
           backgroundColor:
             current.background.type === 'color' ? current.background.color : '#000000',
+          zIndex: 1,
+          pointerEvents: 'none',
         }}
       >
         {/* The slide's pieces, stacked in the page's own z-order. Absolutely
@@ -331,6 +625,7 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
                 key={`raster-${i}`}
                 src={url}
                 alt=""
+                draggable={false}
                 className="absolute inset-0 w-full h-full"
                 style={{ zIndex: pieces.length - i }}
               />
@@ -340,6 +635,34 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
           const layer = project.layers[piece.layerId] as ImageLayer | undefined;
           if (!layer) return null;
           const box = layer.transform;
+
+          if (piece.kind === 'video') {
+            const video = layerVideo(layer);
+            if (!video) return null;
+            return (
+              <PresentVideo
+                key={`${current.id}:${piece.layerId}`}
+                video={video}
+                poster={posterOf(project, layer)}
+                showControls={chromeVisible}
+                register={(el) => {
+                  if (el) videosRef.current.set(piece.layerId, el);
+                  else videosRef.current.delete(piece.layerId);
+                }}
+                style={{
+                  left: box.x * scale,
+                  top: box.y * scale,
+                  width: box.width * scale,
+                  height: box.height * scale,
+                  opacity: box.opacity ?? 1,
+                  transform: box.rotation ? `rotate(${box.rotation}deg)` : undefined,
+                  transformOrigin: 'center center',
+                  zIndex: pieces.length - i,
+                }}
+              />
+            );
+          }
+
           const frameW = layer.composition?.frameWidth || box.width || current.size.width;
           const frameH = layer.composition?.frameHeight || box.height || current.size.height;
           // The document lays out at its own frame, then scales into the box the
@@ -368,6 +691,11 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
         })}
       </div>
 
+      {/* The next slide's videos, loading ahead and never shown. */}
+      {upcomingVideos.map((url) => (
+        <video key={`ahead:${url}`} src={url} preload="auto" muted playsInline className="hidden" aria-hidden />
+      ))}
+
       {/* Click targets: the halves of the screen, which is how every other
           presenter behaves and needs no explaining. */}
       <button
@@ -380,15 +708,52 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
         aria-label="Next slide"
         onClick={() => go(1)}
         disabled={atEnd}
-        className="absolute inset-y-0 right-0 w-1/3 cursor-default focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
+        className="absolute inset-y-0 right-0 w-2/3 cursor-default focus:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
       />
+
+      {/* B / W: the whole screen, above the slide, below the controls. */}
+      {blank && (
+        <button
+          aria-label="Show the slide again"
+          onClick={() => setBlank(null)}
+          className="absolute inset-0 cursor-default"
+          style={{ zIndex: 2, background: blank === 'black' ? '#000' : '#fff' }}
+        />
+      )}
+
+      {/* A slide number being typed, before Enter. */}
+      {typed && (
+        <div className="absolute top-6 left-1/2 -translate-x-1/2 rounded-md bg-black/70 px-4 py-2 text-white text-lg tabular-nums" style={{ zIndex: 4 }}>
+          Go to slide {typed}
+        </div>
+      )}
+
+      {showHelp && (
+        <div
+          className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-xl bg-black/85 border border-white/15 px-6 py-5 text-white text-sm shadow-2xl"
+          style={{ zIndex: 4, minWidth: 380 }}
+          onClick={() => setShowHelp(false)}
+        >
+          <div className="text-xs uppercase tracking-wider text-white/60 mb-3">Presenting</div>
+          <table className="w-full">
+            <tbody>
+              {SHORTCUTS.map(([keys, what]) => (
+                <tr key={keys}>
+                  <td className="py-1 pr-6 text-white/70 whitespace-nowrap">{keys}</td>
+                  <td className="py-1">{what}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Chrome. Fades rather than moving, so nothing shifts under the cursor. */}
       <div
         className={`absolute inset-x-0 bottom-0 flex items-center justify-between px-5 py-4 transition-opacity duration-300 ${
           chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
-        style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.55), transparent)' }}
+        style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.55), transparent)', zIndex: 3 }}
       >
         <div className="flex items-center gap-1">
           <button
@@ -414,8 +779,17 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
 
         <div className="flex items-center gap-1">
           <button
+            onClick={() => setShowHelp((s) => !s)}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className="p-2 rounded-md text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+          >
+            <Keyboard size={18} />
+          </button>
+          <button
             onClick={toggleFullscreen}
             aria-label={isFullscreen ? 'Leave fullscreen' : 'Fullscreen'}
+            title={isFullscreen ? 'Leave full screen (F)' : 'Full screen (F)'}
             className="p-2 rounded-md text-white/80 hover:text-white hover:bg-white/10 transition-colors"
           >
             {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
@@ -423,6 +797,7 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
           <button
             onClick={onClose}
             aria-label="Exit presenting"
+            title="Stop presenting (Esc)"
             className="p-2 rounded-md text-white/80 hover:text-white hover:bg-white/10 transition-colors"
           >
             <X size={18} />

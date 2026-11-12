@@ -59,6 +59,8 @@ export interface LayerDigest {
    */
   composition?: { block?: string; authored?: boolean; slots: string[]; unfilled?: string[];
     frameWidth?: number; frameHeight?: number; values?: Record<string, string> };
+  /** Present when this picture is a video's poster: the video plays here when presenting. */
+  video?: { url: string; name?: string; durationSec?: number; autoplay: boolean; loop: boolean; muted: boolean };
   /** Shape layers only. */
   shape?: { shapeType: string; fill?: string };
   /** Group layers only. */
@@ -163,6 +165,16 @@ function digestLayer(project: Project, layer: Layer, depth: number): LayerDigest
       naturalWidth: asset?.width,
       naturalHeight: asset?.height,
     };
+    if (il.video && typeof il.video.url === 'string' && il.video.url) {
+      d.video = {
+        url: il.video.url,
+        ...(il.video.name ? { name: String(il.video.name) } : {}),
+        ...(il.video.durationSec ? { durationSec: Number(il.video.durationSec) } : {}),
+        autoplay: il.video.autoplay !== false,
+        loop: !!il.video.loop,
+        muted: !!il.video.muted,
+      };
+    }
     // A composition layer carries no asset — its pixels come from a render — so
     // without this it is indistinguishable from an image whose file went missing.
     if (il.composition) {

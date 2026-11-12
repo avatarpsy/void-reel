@@ -53,6 +53,7 @@ import { TemplatesPanel } from './TemplatesPanel';
 import { useUIStore, Panel } from '../../../stores/ui-store';
 import { useProjectStore } from '../../../stores/project-store';
 import { LayerPanel } from '../layers/LayerPanel';
+import { addVideoFile, isVideoFile } from '../../../services/video-layer';
 import {
   SCOPE_LABEL, KIND_LABEL, gridColumns, setAssetFavourite, uploadToLibrary,
   loadBlockCatalogue, refreshBlockCatalogue, blockCatalogueError,
@@ -825,9 +826,11 @@ function UploadsPanel() {
     e.preventDefault();
     setIsDragging(false);
 
-    const files = Array.from(e.dataTransfer.files).filter((f) =>
-      f.type.startsWith('image/')
-    );
+    const dropped = Array.from(e.dataTransfer.files);
+    // A video goes straight onto the current page (it has no use as a bare
+    // asset); it uploads in the background with progress in the pill.
+    dropped.filter(isVideoFile).forEach((file) => { void addVideoFile(file); });
+    const files = dropped.filter((f) => f.type.startsWith('image/'));
 
     for (const file of files) {
       const reader = new FileReader();
@@ -857,6 +860,7 @@ function UploadsPanel() {
     if (!files) return;
 
     Array.from(files).forEach((file) => {
+      if (isVideoFile(file)) { void addVideoFile(file); return; }
       const reader = new FileReader();
       reader.onload = () => {
         const img = new window.Image();
@@ -909,14 +913,14 @@ function UploadsPanel() {
           Browse Files
           <input
             type="file"
-            accept="image/*"
+            accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm"
             multiple
-            onChange={handleFileInput}
+            onChange={(e) => { handleFileInput(e); e.target.value = ''; }}
             className="hidden"
           />
         </label>
         <p className="text-[10px] text-muted-foreground mt-2">
-          PNG, JPG, SVG, WebP
+          PNG, JPG, SVG, WebP · MP4, MOV, WebM videos play when you present
         </p>
       </div>
 

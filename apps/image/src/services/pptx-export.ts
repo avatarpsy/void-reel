@@ -33,12 +33,15 @@
  * the renderer that knows how to draw a layer is this bundle. Exporting on a
  * server would mean shipping the whole document up and reimplementing the
  * renderer there — two renderers to keep in agreement, which is the failure this
- * codebase avoids everywhere else. Nothing here touches the network.
+ * codebase avoids everywhere else. The one network read is a slide's VIDEO,
+ * fetched from its durable link so the .pptx carries the clip itself (see
+ * `addVideo`); a video that cannot be fetched exports as its poster and is named.
  */
 import PptxGenJS from 'pptxgenjs';
 import { PDFDocument } from 'pdf-lib';
 
 import { exportArtboard, renderLayersToDataURL } from './export-service';
+import { layerVideo } from './video-layer';
 import {
   DEFAULT_FILTER,
   type Artboard,
@@ -290,6 +293,79 @@ async function rasterLayer(
   }
 }
 
+/** A clip larger than this stays a poster: it would be held in memory twice as base64. */
+const MAX_EMBED_VIDEO_BYTES = 200 * 1024 * 1024;
+
+function blobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+/** PowerPoint files the cover as PNG; a JPEG poster is redrawn so the part is what it says. */
+async function pngCover(src: string): Promise<string | null> {
+  if (src.startsWith('data:image/png')) return src;
+  return new Promise((resolve) => {
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.onload = () => {
+      try {
+        const c = document.createElement('canvas');
+        c.width = im.naturalWidth || 1;
+        c.height = im.naturalHeight || 1;
+        c.getContext('2d')!.drawImage(im, 0, 0);
+        resolve(c.toDataURL('image/png'));
+      } catch { resolve(null); }
+    };
+    im.onerror = () => resolve(null);
+    im.src = src;
+  });
+}
+
+/**
+ * A video layer as a real PowerPoint video: the clip embedded in the file, the
+ * poster as its cover. Returns false (and the caller places the poster) when the
+ * clip cannot be fetched or is too large to carry.
+ */
+async function addVideo(
+  slide: PptxGenJS.Slide,
+  project: Project,
+  layer: ImageLayer,
+  b: { x: number; y: number; w: number; h: number },
+): Promise<boolean> {
+  const video = layerVideo(layer);
+  if (!video) return false;
+  try {
+    const res = await fetch(video.url);
+    if (!res.ok) return false;
+    const len = Number(res.headers.get('content-length') || 0);
+    if (len > MAX_EMBED_VIDEO_BYTES) return false;
+    const blob = await res.blob();
+    if (blob.size > MAX_EMBED_VIDEO_BYTES) return false;
+    const type = blob.type && blob.type.startsWith('video/') ? blob.type : (video.mimeType || 'video/mp4');
+    const data = (await blobAsDataUrl(blob)).replace(/^data:[^;]*;/, `data:${type};`);
+    const ext = (/\.([a-z0-9]{2,4})(?:$|\?)/i.exec(video.url)?.[1]
+      || (type.split('/')[1] === 'quicktime' ? 'mov' : type.split('/')[1]) || 'mp4').toLowerCase();
+    const asset = project.assets[layer.sourceId];
+    const posterSrc = asset?.dataUrl || asset?.thumbnailUrl || '';
+    const cover = posterSrc ? await pngCover(posterSrc) : null;
+    slide.addMedia({
+      type: 'video',
+      data,
+      extn: ext,
+      ...(cover ? { cover } : {}),
+      ...b,
+      objectName: layer.name || 'Video',
+    } as any);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Add one layer to a slide, as a PowerPoint object where that is faithful. */
 async function addLayer(
   slide: PptxGenJS.Slide,
@@ -411,6 +487,10 @@ async function addLayer(
 
   if (layer.type === 'image') {
     const img = layer as ImageLayer;
+    if (layerVideo(img)) {
+      if (await addVideo(slide, project, img, b)) return;
+      dropped.push(`${img.name || 'Video'} (video could not be included; its poster is in the file)`);
+    }
     const asset = project.assets[img.sourceId];
     const src = asset?.dataUrl || asset?.blobUrl || asset?.thumbnailUrl;
     if (!src) { dropped.push(img.name || img.id); return; }
@@ -483,6 +563,14 @@ export async function exportProjectToPptx(
         scale, format: 'png', quality: 'high', background: 'include',
       } as any);
       slide.addImage({ data: await blobToDataUrl(blob), x: 0, y: 0, w: frame.slideW, h: frame.slideH });
+      // The picture already shows each poster; the clip goes exactly over it.
+      for (const id of [...artboard.layerIds].reverse()) {
+        const l = project.layers[id];
+        if (l && l.visible !== false && layerVideo(l)) {
+          const ok = await addVideo(slide, project, l as ImageLayer, box(l, frame.k));
+          if (!ok) dropped.push(`${l.name || 'Video'} (video could not be included; its poster is in the file)`);
+        }
+      }
       continue;
     }
 

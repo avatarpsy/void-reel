@@ -169,12 +169,44 @@ export interface CompositionSource {
   renderHash: string;
 }
 
+/**
+ * A video that plays in this layer's place when the deck is presented.
+ *
+ * ── THE LAYER'S OWN PICTURE IS THE POSTER ───────────────────────────────────
+ * Same reasoning as `CompositionSource`: a video is a field on an image layer,
+ * not a layer type. The layer's bitmap (`sourceId`) is a frame of the video, so
+ * the canvas, page thumbnails, PDF and image exports, z-order, masks and
+ * transforms all keep working with no special case. Only Present mode (and the
+ * PPTX export, which embeds the file) read this and play the real thing.
+ *
+ * The url must be a durable https link the browser can stream (our storage
+ * answers range requests). A blob: url would play in the tab that made it and
+ * nowhere else, so it is never stored here.
+ */
+export interface VideoSource {
+  url: string;
+  /** File name, for the inspector and the agent. */
+  name?: string;
+  mimeType?: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  /** Start playing as soon as the slide appears. Default true. */
+  autoplay?: boolean;
+  /** Start again from the top when it ends. Default false. */
+  loop?: boolean;
+  /** Play without sound. Default false. */
+  muted?: boolean;
+}
+
 export interface ImageLayer extends BaseLayer {
   type: 'image';
   sourceId: string;
   cropRect: { x: number; y: number; width: number; height: number } | null;
   /** Present when these pixels were rendered from a composition. */
   composition?: CompositionSource;
+  /** Present when this picture is the poster of a video that plays when presenting. */
+  video?: VideoSource;
 }
 
 export type TextFillType = 'solid' | 'gradient';

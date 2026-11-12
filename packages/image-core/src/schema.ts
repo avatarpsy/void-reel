@@ -262,6 +262,19 @@ const CompositionSourceSchema = z.object({
   renderHash: z.string(),
 });
 
+/** zod strips unknown keys, so a field missing here is deleted on every load. */
+const VideoSourceSchema = z.object({
+  url: z.string().min(1),
+  name: z.string().optional(),
+  mimeType: z.string().optional(),
+  durationSec: z.number().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  autoplay: z.boolean().optional(),
+  loop: z.boolean().optional(),
+  muted: z.boolean().optional(),
+});
+
 const ImageLayerSchema = BaseLayerSchema.extend({
   type: z.literal('image'),
   sourceId: z.string(),
@@ -271,6 +284,8 @@ const ImageLayerSchema = BaseLayerSchema.extend({
   /** Present when these pixels were rendered from a composition. Optional
    *  because every image layer made before compositions existed lacks it. */
   composition: CompositionSourceSchema.optional(),
+  /** Present when this picture is a video's poster. Optional for the same reason. */
+  video: VideoSourceSchema.optional(),
 });
 
 const GradientStopSchema = z.object({ offset: z.number(), color: z.string() });
