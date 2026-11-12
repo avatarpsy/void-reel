@@ -1221,6 +1221,12 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 project: {
                   ...cur,
                   settings: { ...cur.settings, width: dim.width, height: dim.height },
+                  // A REAL EDIT (bug C2): autosave only sees a change when
+                  // modifiedAt moves, and the stale-copy check (`saveBase`) only
+                  // counts a stamp it did not set. Without it the new aspect was
+                  // never saved, the next load opened the old 9:16 timeline, and
+                  // the page healed the project's aspect back to it.
+                  modifiedAt: Date.now(),
                 },
               });
               console.log(
@@ -1812,7 +1818,15 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
              * first track that happens to be empty at zero and append there —
              * so a second video would land on a fresh track instead of after
              * the first, and the two would play on top of each other.
+             *
+             * A NAMED track appends too (bug B4, 6 Nov): the time used to stay 0
+             * whenever a trackId came with "end", so clip 2 landed on top of
+             * clip 1 instead of after it.
              */
+            if (isAppend && targetTrackId) {
+              const own = (store.project.timeline?.tracks ?? []).find((t: any) => t.id === targetTrackId);
+              startTime = Math.max(0, ...(own?.clips ?? []).map((c: any) => c.startTime + c.duration));
+            }
             if (isAppend && !targetTrackId) {
               const media: any = store.getMediaItem(mediaId);
               if (!media) {

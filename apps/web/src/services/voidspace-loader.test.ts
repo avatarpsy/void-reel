@@ -7,6 +7,7 @@ import {
   mergeSavedArrangement,
   isEphemeralMediaHost,
   healStaleGeneratedMediaUrls,
+  playingTakeKeepsItsSound,
   type HealableMediaItem,
   type HealableScene,
 } from "./voidspace-loader";
@@ -720,5 +721,28 @@ describe("local auto-save recovery heals the blend as well", () => {
     const block = /const \{ healGraphicBlends \}[\s\S]{0,600}/.exec(app)![0];
     expect(block).toContain("useProjectStore.getState().project");
     expect(block).toContain("useProjectStore.setState");
+  });
+});
+
+/**
+ * A RECORDED TAKE KEEPS ITS SOUND (bug B1, 6 Nov Psy reel).
+ *
+ * A board-compiled scene has no `videos/` record, so the clip's volume used to
+ * come out 0 for every take — the person's own recorded voice included.
+ */
+describe("playingTakeKeepsItsSound", () => {
+  const scene = (takes: Array<Record<string, unknown>>) => ({ take_list: takes });
+
+  it("keeps the sound of a recorded take that plays", () => {
+    expect(playingTakeKeepsItsSound(scene([
+      { url: "a.mp4", primary: false, source: "generated" },
+      { url: "b.mp4", primary: true, source: "recorded" },
+    ]))).toBe(true);
+  });
+
+  it("leaves a generated take, an old take with no source and a plain scene as they were", () => {
+    expect(playingTakeKeepsItsSound(scene([{ url: "a.mp4", primary: true, source: "generated" }]))).toBe(false);
+    expect(playingTakeKeepsItsSound(scene([{ url: "a.mp4", primary: true }]))).toBe(false);
+    expect(playingTakeKeepsItsSound({})).toBe(false);
   });
 });

@@ -137,6 +137,12 @@ describe('compile · takes', () => {
     expect(compileBoard(b.std, HEADER).shots[0]!.takes![0]!.id).toBe(only);
   });
 
+  it('says a take was recorded, so the editor keeps its sound (B1)', () => {
+    const { b, id } = board();
+    addTake(b.std, id, take({ source: 'recorded' }));
+    expect(compileBoard(b.std, HEADER).shots[0]!.takes![0]!.source).toBe('recorded');
+  });
+
   it('still reports the shot id, so a render follows its shot', () => {
     // Phase 1's join key. Without it a reordered board re-attaches renders to
     // whichever shot lands on that index.

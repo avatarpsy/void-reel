@@ -1397,6 +1397,21 @@ export async function fetchUserMusic(userId: string): Promise<
 const DEFAULT_SCENE_DURATION = 6; // seconds
 const DEFAULT_FPS = 30;
 
+/**
+ * Does the board take this scene plays carry its own sound (bug B1, 6 Nov)?
+ *
+ * A board-compiled scene has no `videos/` record, so `has_embedded_audio` is
+ * never set and every clip arrived at volume 0 — including the person's own
+ * recordings. Footage a person brought (recorded, uploaded, imported) has its
+ * sound; a generated take keeps the rule it had.
+ */
+const OWN_SOUND_TAKE_SOURCES = new Set(["recorded", "uploaded", "imported"]);
+export function playingTakeKeepsItsSound(scene: { take_list?: unknown }): boolean {
+  const list = Array.isArray(scene.take_list) ? (scene.take_list as any[]) : [];
+  const primary = list.find((t) => t?.primary === true) ?? list[0];
+  return OWN_SOUND_TAKE_SOURCES.has(String(primary?.source ?? ""));
+}
+
 // Aspect-ratio → canvas dimensions, kept in lockstep with the studio's
 // Remotion render (`studio/src/render.ts` → ASPECT_DIMENSIONS). The chat
 // writes `aspect_ratio` onto the scene_list doc; we resolve it here so
@@ -2756,7 +2771,7 @@ export async function loadSceneListAsProject(
         effects: [],
         audioEffects: [],
         transform: makeDefaultTransform(),
-        volume: primaryVideo?.has_embedded_audio ? 1 : 0,
+        volume: primaryVideo?.has_embedded_audio || playingTakeKeepsItsSound(scene as any) ? 1 : 0,
         keyframes: [],
       });
       sceneBoundaryByClip.set(`clip-video-${idKey}`, {

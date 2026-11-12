@@ -59,7 +59,7 @@ import type { BlockStdScope } from '@blocksuite/std';
 
 import {
   chosenTake, readyGraphics, readyTakes, roleLabel, formatTime, isTimed, trimWindow,
-  type MediaRole, type RefKind, type ShotMedia,
+  type MediaRole, type RefKind, type ShotMedia, type TakeSource,
 } from './model';
 import { effectiveModel, referenceTag } from './models';
 import { slotFills } from './slots';
@@ -257,6 +257,8 @@ export interface CompiledTake {
   label: string;
   /** Voidspace Library id, so the editor can relink it later. */
   mediaId?: string;
+  /** Where it came from. A recorded take keeps its own sound in the editor. */
+  source?: TakeSource;
 }
 
 export interface CompiledBoard {
@@ -450,6 +452,7 @@ export function compileBoard(
             primary: ti === 0,
             label: t.label || `Take ${ti + 1}`,
             ...(t.mediaId ? { mediaId: t.mediaId } : {}),
+            ...(t.source ? { source: t.source } : {}),
           }))
       : [];
 
