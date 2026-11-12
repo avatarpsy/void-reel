@@ -18,7 +18,7 @@ import type { SheetBlockModel } from './model';
 import { cellText, readTabs, type SheetColumn } from './sheet-data';
 import { readTab, sheetYBlock, valueOf } from './ops';
 import { prettyDateShort } from './format';
-import { previewColumns } from './preview';
+import { previewColumns, previewMedia } from './preview';
 
 const PREVIEW_ROWS = 12;
 /** The table's width inside the card (SHEET_W less its 20px margins and border). */
@@ -89,6 +89,15 @@ export class SheetBlockComponent extends GfxBlockComponent<SheetBlockModel> {
       }
       if (c.type === 'checkbox') return v === true ? '✓' : '';
       if (c.type === 'date' && typeof v === 'string') return prettyDateShort(v);
+      if (c.type === 'media' && !c.bind) {
+        // The picture, as "Open sheet" shows it, not the raw link (A6).
+        const items = previewMedia(v);
+        if (items.length) {
+          return html`${items.slice(0, 3).map(p => (p.kind === 'image'
+            ? html`<img class="vsg-thumb" src=${p.src} alt=${p.name} loading="lazy" draggable="false" /> `
+            : html`<span class="vsg-file">${p.kind === 'audio' ? '♪' : '▶'}</span> ${p.name} `))}`;
+        }
+      }
       return cellText(v, c.type).split('\n')[0];
     };
     return html`<div class="vss-card" @dblclick=${open}>

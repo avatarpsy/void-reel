@@ -7,6 +7,17 @@
  * Now wide columns give up width first, so up to nine fit, and the card says
  * how many are left out.
  */
+import { decodeMediaRef, isMediaRef } from '../board/media-ref';
+import { cellMedia, type CellValue, type ShotPicture } from './sheet-data';
+
+/**
+ * What the card draws for a plain media cell: its pictures, clips and sound, read
+ * the way the full grid reads them (a link or a board media reference per line).
+ * It drew the raw link text, so only "Open sheet" showed the picture (A6, 12 Nov).
+ */
+export function previewMedia(value: unknown): ShotPicture[] {
+  return cellMedia(value as CellValue, (v) => (isMediaRef(v) ? decodeMediaRef(v)?.src ?? '' : /^https?:\/\//i.test(v) ? v : ''));
+}
 
 /** Narrowest a preview column gets: a date or a short status still reads. */
 export const PREVIEW_MIN_W = 96;

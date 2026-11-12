@@ -30,3 +30,20 @@ describe('the sheet card on the canvas', () => {
     expect(p.shown.map(s => s.w)).toEqual([100, 120]);
   });
 });
+
+// A6 (Creator Course 3.3): the card drew a Media cell as its raw link; only
+// "Open sheet" showed the picture. The card now reads the cell the way the grid does.
+describe('a media cell on the sheet card', () => {
+  it('is the cell\'s pictures, clips and sound, never its raw link text', async () => {
+    const { previewMedia } = await import('./preview');
+    const { encodeMediaRef } = await import('../board/media-ref');
+    const photo = 'https://storage.googleapis.com/b/by-hash/f95ed602.jpg';
+    expect(previewMedia(photo)).toEqual([{ src: photo, url: photo, name: 'f95ed602.jpg', kind: 'image' }]);
+    const ref = encodeMediaRef({ src: 'https://x.test/small.png', kind: 'image' });
+    expect(previewMedia(`${ref}\nhttps://x.test/clip.mp4`).map(p => [p.kind, p.src])).toEqual([
+      ['image', 'https://x.test/small.png'], ['video', 'https://x.test/clip.mp4'],
+    ]);
+    expect(previewMedia('not a link')).toEqual([]);
+    expect(previewMedia(null)).toEqual([]);
+  });
+});
