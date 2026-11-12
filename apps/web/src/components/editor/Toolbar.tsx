@@ -329,32 +329,17 @@ export const Toolbar: React.FC = () => {
     };
     const mime = mimeMap[ext] || "application/octet-stream";
 
-    // Standalone editor (opened directly at /studio/, no chat parent):
-    // use the browser's native "Save As" dialog — original openreel
-    // behavior. Lets the user pick the destination per-export.
     const isEmbedded =
       typeof window !== "undefined" &&
       (window.self !== window.top ||
         new URLSearchParams(window.location.search).get("embed") === "1");
 
-    if (!isEmbedded && "showSaveFilePicker" in window) {
-      const handle = await (window as unknown as {
-        showSaveFilePicker: (opts: unknown) => Promise<FileSystemFileHandle>;
-      }).showSaveFilePicker({
-        suggestedName: filename,
-        types: [{
-          description: "Media file",
-          accept: { [mime]: [`.${ext}`] },
-        }],
-      });
-      return handle.createWritable();
-    }
-
-    // Embedded in the Voidspace chat, OR browser without File System
-    // Access API: collect bytes in memory and let `triggerDownload`
-    // decide where they go (parent postMessage when embedded, browser
-    // download otherwise). The "same output folder for everything"
-    // contract lives in the chat — the editor can't know outputDir on
+    // No native "Save As" picker (showSaveFilePicker), even standalone at
+    // /studio/: an agent driving the browser cannot answer it, so the
+    // export hung until reload. Collect bytes in memory and let
+    // `triggerDownload` decide where they go (parent postMessage when
+    // embedded, a normal browser download otherwise). The "same output
+    // folder for everything" contract lives in the chat — the editor can't know outputDir on
     // its own (cross-frame setting), so it hands the blob to the
     // parent which already has the path + Firebase auth.
 
@@ -390,8 +375,7 @@ export const Toolbar: React.FC = () => {
         return;
       }
 
-      // Standalone fallback (Firefox, Safari, or any browser without
-      // File System Access API): plain download anchor.
+      // Standalone: plain download anchor.
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
@@ -618,18 +602,9 @@ export const Toolbar: React.FC = () => {
           }
 
           if (finalResult?.success && finalResult.blob) {
-            if ("showSaveFilePicker" in window) {
-              await finalResult.blob.stream().pipeTo(writable as unknown as WritableStream<Uint8Array>);
-            } else {
-              const url = URL.createObjectURL(finalResult.blob);
-              const a = document.createElement("a");
-              a.href = url;
-              a.download = `${project.name || "export"}.wav`;
-              document.body.appendChild(a);
-              a.click();
-              document.body.removeChild(a);
-              URL.revokeObjectURL(url);
-            }
+            // close() downloads it (or hands it to the chat when embedded).
+            await writable.write(await finalResult.blob.arrayBuffer());
+            await writable.close();
             setExportState((prev) => ({ ...prev, complete: true, phase: "Saved!" }));
             track(AnalyticsEvents.PROJECT_EXPORTED, {
               format: "wav",
