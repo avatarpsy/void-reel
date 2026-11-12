@@ -30,6 +30,13 @@ it('does not flatten after an authorization or connection failure', async () => 
   expect(m.load).toHaveBeenCalledWith(doc(10));
   expect(m.status).toHaveBeenCalledWith('p', expect.objectContaining({ state: 'error' }));
 });
+it('opens a document a direct save stored inside its request envelope', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ url: 'https://storage.example/project.json' }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ projectId: 'p', doc: doc(30), updatedAt: 30 }) });
+  vi.stubGlobal('fetch', fetcher);
+  expect(await loadProjectDocument('p')).toEqual(doc(30));
+});
 it('only treats a missing stored document as eligible for the legacy fallback', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 404 }));
   expect(await loadProjectDocument('p')).toBeNull();

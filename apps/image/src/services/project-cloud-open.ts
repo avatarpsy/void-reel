@@ -65,6 +65,10 @@ export async function loadProjectDocument(projectId: string): Promise<Project | 
       if (!stored.ok) throw new Error('The editable project could not be loaded from your account. Check your connection, then retry.');
       doc = await stored.json();
     }
+    // Direct saves from 4 to 12 Nov 2026 stored the request envelope
+    // { projectId, doc, updatedAt } instead of the document. The project is all
+    // there, one level down: open it rather than call it unreadable.
+    if (doc && !Array.isArray(doc.artboards) && doc.doc && Array.isArray(doc.doc.artboards)) doc = doc.doc;
     // A document with no artboards is not openable and would replace the user's
     // canvas with nothing — treat it as absent rather than as valid.
     if (!doc || !Array.isArray(doc.artboards) || !doc.artboards.length) throw new Error('The stored project could not be read. Retry before opening a flattened copy.');

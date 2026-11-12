@@ -85,11 +85,17 @@ async function artboardThumb(project: Project, artboardId: string, maxSide: numb
  * an autosave of a project with photos in it is megabytes, and those bytes no
  * longer cross our server. Answers with the same Response the one-request save
  * gave, so the handling below is shared.
+ *
+ * `docJson` is the DOCUMENT ALONE. The bytes land in storage as they are, so
+ * they must be exactly what the one-request route stores (`body.doc`). From 4
+ * to 12 Nov 2026 this sent the request envelope { projectId, doc, updatedAt },
+ * and every project saved that way failed to reopen on another browser
+ * ("The stored project could not be read"). project-cloud-open still opens those.
  */
-async function saveDocumentDirect(token: string, projectId: string, body: string, updatedAt: number): Promise<Response> {
+export async function saveDocumentDirect(token: string, projectId: string, docJson: string, updatedAt: number): Promise<Response> {
   const headers = { authorization: `Bearer ${token}` };
   const json = { 'content-type': 'application/json' };
-  const blob = new Blob([body], { type: 'application/json' });
+  const blob = new Blob([docJson], { type: 'application/json' });
   const start = await fetch('/api/studio/image-doc/start', {
     method: 'POST', headers: { ...headers, ...json },
     body: JSON.stringify({ projectId, bytes: blob.size, updatedAt }),
@@ -130,11 +136,12 @@ export async function saveProjectDocument(project: Project | null, opts: { leavi
   setCloudSaveStatus(project.id, { state: 'saving', updatedAt, message: 'Backing up the editable project…' });
 
   try {
-    const body = JSON.stringify({
-      projectId: project.id,
-      doc: compactProjectDocument(project),
-      updatedAt: project.updatedAt ?? Date.now(),
-    });
+    // Serialised once: the direct save stores this string as the file, and the
+    // one-request save wraps it in the envelope its route expects.
+    const docJson = JSON.stringify(compactProjectDocument(project));
+    const body = opts.leaving
+      ? `{"projectId":${JSON.stringify(project.id)},"doc":${docJson},"updatedAt":${updatedAt}}`
+      : '';
     const res = opts.leaving
       ? await fetch('/api/studio/image-doc', {
         method: 'POST',
@@ -146,7 +153,7 @@ export async function saveProjectDocument(project: Project | null, opts: { leavi
         // the next open uploads the newer local copy.
         keepalive: body.length < 60_000,
       })
-      : await saveDocumentDirect(token, project.id, body, updatedAt);
+      : await saveDocumentDirect(token, project.id, docJson, updatedAt);
     if (!res.ok) {
       const detail = await res.json().catch(() => ({}));
       setCloudSaveStatus(project.id, { state: 'error', updatedAt,
