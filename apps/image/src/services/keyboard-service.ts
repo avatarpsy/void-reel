@@ -68,6 +68,18 @@ export function useKeyboardShortcuts() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
 
+      /**
+       * PRESENTING OWNS THE KEYBOARD.
+       *
+       * Present mode is an overlay on this same window, so without this every
+       * key a presenter pressed ALSO ran as an editing shortcut on the canvas
+       * underneath: Backspace (previous slide) deleted the selected layer and
+       * autosave kept it, Space switched to the hand tool, digits changed the
+       * zoom, B picked the brush. Nothing on screen showed it until the deck
+       * was opened again.
+       */
+      if (useUIStore.getState().isPresenting) return;
+
       // A bare Alt press/release makes Chrome focus its "Customize and control"
       // app menu, which steals keyboard focus — so the next spacebar-pan (and
       // other shortcuts) silently fail. Alt is a TOOL modifier here (Alt-zoom,
@@ -239,6 +251,7 @@ export function useKeyboardShortcuts() {
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
+      if (useUIStore.getState().isPresenting && !spacePanRef.current.active) return;
       // See handleKeyDown — keep Chrome from grabbing its menu on Alt release.
       if (e.key === 'Alt' || e.code === 'AltLeft' || e.code === 'AltRight') {
         e.preventDefault();

@@ -412,6 +412,9 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
 
   useEffect(() => {
     const el = rootRef.current;
+    // Take focus from whatever opened this (the Present button, a page thumb):
+    // a focused control behind the overlay would act on Enter and Space too.
+    el?.focus({ preventScroll: true });
     if (!el?.requestFullscreen) return;
     el.requestFullscreen()
       .then(() => { autoEntered.current = true; })
@@ -596,7 +599,8 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
   return (
     <div
       ref={rootRef}
-      className="fixed inset-0 z-[100] bg-black flex items-center justify-center select-none"
+      tabIndex={-1}
+      className="fixed inset-0 z-[100] bg-black flex items-center justify-center select-none outline-none"
       onMouseMove={wakeChrome}
       style={{ cursor: chromeVisible ? 'default' : 'none' }}
     >
