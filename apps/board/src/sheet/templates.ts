@@ -58,6 +58,8 @@ export function templateTab(id: TemplateId, opts: { rows?: number } = {}): { tit
             { name: 'Hook', type: 'text', width: 220 },
             { name: 'Caption', type: 'longtext', width: 300 },
             { name: 'Media', type: 'media', width: 110 },
+            // A video row's cover picture: sheet-post sends no video without one (A10).
+            { name: 'Cover', type: 'media', width: 110 },
             { name: 'Status', type: 'status', options: POST_STATUS },
             { name: 'Post link', type: 'url' },
             { name: 'Notes', type: 'longtext', width: 240 },
