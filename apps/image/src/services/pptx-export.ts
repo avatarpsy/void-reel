@@ -554,6 +554,9 @@ export async function exportProjectToPptx(
     const artboard = artboards[i];
     onProgress?.((i / artboards.length) * 100, `Slide ${i + 1} of ${artboards.length}…`);
     const slide = pptx.addSlide();
+    // The page's speaker notes become the slide's own notes, so a deck
+    // rehearsed here presents with them in PowerPoint's presenter view too.
+    if (artboard.notes?.trim()) slide.addNotes(artboard.notes);
 
     const bg = artboard.background;
     if (bg?.type === 'color' && bg.color) slide.background = { color: hex(bg.color, 'FFFFFF') };

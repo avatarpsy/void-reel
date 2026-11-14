@@ -1,10 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
-import { Plus, Trash2, Copy, MoreHorizontal, ChevronUp, ChevronDown, Sparkles } from 'lucide-react';
+import { Plus, Trash2, Copy, MoreHorizontal, ChevronUp, ChevronDown, Sparkles, StickyNote } from 'lucide-react';
 import { useProjectStore } from '../../../stores/project-store';
 import { useUIStore } from '../../../stores/ui-store';
 import { exportArtboard } from '../../../services/export-service';
 import type { Project, Artboard } from '../../../types/project';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@openreel/ui';
+import { PageNotes, readNotesOpen, writeNotesOpen } from './PageNotes';
 
 /**
  * A cheap description of everything on a page that a thumbnail would show.
@@ -47,6 +48,8 @@ export function PagesBar({ readOnly = false }: { readOnly?: boolean }) {
   const setGenerateImageOpen = useUIStore((s) => s.setGenerateImageOpen);
 
   const [isExpanded, setIsExpanded] = useState(true);
+  const [notesOpen, setNotesOpen] = useState(readNotesOpen);
+  const toggleNotes = () => setNotesOpen((o) => { writeNotesOpen(!o); return !o; });
   const [editingId, setEditingId] = useState<string | null>(null);
   // Real rendered previews per page, each kept with the SIGNATURE of the page it
   // was drawn from. Rendering every page on every change starves the canvas's own
@@ -186,7 +189,19 @@ export function PagesBar({ readOnly = false }: { readOnly?: boolean }) {
           </span>
         </button>
 
-        {!readOnly && <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1">
+          <button
+            onClick={toggleNotes}
+            aria-pressed={notesOpen}
+            className={`flex items-center gap-1 px-2 py-1 text-xs font-medium rounded transition-colors ${
+              notesOpen ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-accent'
+            }`}
+            title="Speaker notes for this slide (only you see them)"
+          >
+            <StickyNote size={13} />
+            <span>Notes</span>
+          </button>
+          {!readOnly && <>
           <button
             onClick={() => setGenerateImageOpen(true, true)}
             className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/10 rounded transition-colors"
@@ -202,8 +217,11 @@ export function PagesBar({ readOnly = false }: { readOnly?: boolean }) {
             <Plus size={14} />
             <span>Add Page</span>
           </button>
-        </div>}
+          </>}
+        </div>
       </div>
+
+      {notesOpen && <PageNotes readOnly={readOnly} />}
 
       {isExpanded && (
         <div className="px-3 pb-3 overflow-x-auto">
@@ -283,6 +301,16 @@ export function PagesBar({ readOnly = false }: { readOnly?: boolean }) {
                       />
                     )}
                   </div>
+
+                  {artboard.notes?.trim() && (
+                    <span
+                      className="absolute bottom-1 left-1 w-4 h-4 flex items-center justify-center rounded bg-black/60 text-white"
+                      title="Has speaker notes"
+                      aria-label="Has speaker notes"
+                    >
+                      <StickyNote size={10} />
+                    </span>
+                  )}
 
                   {!readOnly && <div className="absolute -top-1 -right-1 opacity-0 group-hover:opacity-100 transition-opacity">
                     <DropdownMenu>

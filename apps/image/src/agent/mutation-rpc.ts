@@ -1316,6 +1316,22 @@ registerImageMutation('voidspace:img-page', 'Edit pages', (msg: any) => {
       return { pageId: id, color: msg?.color };
     }
 
+    /**
+     * SPEAKER NOTES — what the presenter says over this page.
+     *
+     * Replaces the page's notes with `notes` (an empty string clears them).
+     * Notes are never drawn on the page; Present mode shows them on S and the
+     * PowerPoint export carries them as the slide's notes.
+     */
+    case 'notes': {
+      const id = String(msg?.pageId || store.selectedArtboardId || '');
+      if (!project.artboards.some((a) => a.id === id)) throw new Error(`no page with id ${id}`);
+      if (typeof msg?.notes !== 'string') throw new Error('notes needs `notes` — the text to keep for this page');
+      const text = msg.notes.replace(/\s+$/, '');
+      useProjectStore.getState().updateArtboard(id, { notes: text || undefined } as any);
+      return { pageId: id, notes: text, chars: text.length };
+    }
+
     default:
       throw new Error(`unknown page action: ${action}`);
   }

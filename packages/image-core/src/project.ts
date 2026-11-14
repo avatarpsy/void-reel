@@ -345,6 +345,13 @@ export interface Artboard {
   background: CanvasBackground;
   layerIds: string[];
   position: { x: number; y: number };
+  /**
+   * Speaker notes for this page — what the presenter means to say over it.
+   * Plain text with line breaks. Never drawn on the page or into an export
+   * image; Present mode shows them on request (S), and PPTX export carries them
+   * as the slide's notes.
+   */
+  notes?: string;
 }
 
 export interface MediaAsset {

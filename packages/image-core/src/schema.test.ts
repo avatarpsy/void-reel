@@ -287,6 +287,17 @@ describe('ProjectSchema', () => {
     expect(layer.video).toEqual(video);
   });
 
+  it("keeps a page's speaker notes instead of stripping them", () => {
+    const notes = 'Open with who we are.\nThen the journey, in two lines.';
+    const project = projectWithComposition(undefined);
+    (project.artboards[0] as Record<string, unknown>).notes = notes;
+    const result = parseProject(project);
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.data.artboards[0].notes).toBe(notes);
+  });
+
   it('accepts a numeric poseTime as well as the settled end state', () => {
     const result = parseProject(projectWithComposition({ ...composition, poseTime: 1.5 }));
 

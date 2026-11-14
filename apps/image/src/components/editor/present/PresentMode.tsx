@@ -30,6 +30,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
   ChevronLeft, ChevronRight, X, Maximize2, Minimize2, Play, Pause, Volume2, VolumeX, Keyboard,
+  StickyNote, Minus, Plus,
 } from 'lucide-react';
 import { useProjectStore } from '../../../stores/project-store';
 import { renderLayersToDataURL } from '../../../services/export-service';
@@ -137,9 +138,34 @@ const SHORTCUTS: [string, string][] = [
   ['W  or  ,', 'White screen'],
   ['K  or  click the video', 'Play  ·  pause the video'],
   ['M', 'Sound on  ·  off'],
+  ['S', 'Speaker notes on  ·  off'],
+  ['+  −', 'Bigger  ·  smaller notes'],
   ['F', 'Full screen'],
   ['Esc', 'Stop presenting'],
 ];
+
+/**
+ * Height of the speaker-notes strip for a window this tall.
+ *
+ * About a third of the screen: never so small the notes are a postage stamp,
+ * never so large the slide above stops being the thing on screen.
+ */
+export function notesStripHeight(viewHeight: number): number {
+  return Math.round(Math.min(380, Math.max(190, viewHeight * 0.32)));
+}
+
+const NOTES_MIN_PX = 14;
+const NOTES_MAX_PX = 34;
+
+/** Minutes and seconds since presenting began; ticks on its own so the slide does not re-render. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return <>{formatClock(Math.max(0, (now - since) / 1000))}</>;
+}
 
 // ── One video on the slide ──────────────────────────────────────────────────
 
@@ -311,6 +337,16 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
   const [blank, setBlank] = useState<null | 'black' | 'white'>(null);
   const [typed, setTyped] = useState('');
   const [showHelp, setShowHelp] = useState(false);
+  /**
+   * SPEAKER NOTES ARE OFF UNTIL ASKED FOR, EVERY TIME.
+   *
+   * Presenting from one laptop means the room sees exactly what the presenter
+   * sees, so notes appear only on S (for rehearsing, or a glance between
+   * slides) and are never remembered as "on" from a rehearsal into the talk.
+   */
+  const [showNotes, setShowNotes] = useState(false);
+  const [notesPx, setNotesPx] = useState(20);
+  const startedAt = useRef(Date.now());
 
   const rootRef = useRef<HTMLDivElement>(null);
   /** One live frame per composition layer, and the node each mounts into. */
@@ -346,7 +382,12 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
     return () => window.removeEventListener('resize', measure);
   }, []);
 
-  const scale = current ? presentScale(current.size, view) : 1;
+  // While the notes strip is up the slide shares the screen with it: it scales
+  // into the space above rather than sliding underneath.
+  const notesVisible = showNotes && !blank;
+  const notesH = notesVisible ? notesStripHeight(view.height) : 0;
+  const stageH = Math.max(1, view.height - notesH);
+  const scale = current ? presentScale(current.size, { width: view.width, height: stageH }) : 1;
 
   const go = useCallback((delta: number) => {
     setIndex((i) => Math.min(artboards.length - 1, Math.max(0, i + delta)));
@@ -518,6 +559,14 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
           e.preventDefault(); toggleFullscreen(); break;
         case '?': case 'h': case 'H':
           e.preventDefault(); setShowHelp((s) => !s); wakeChrome(); break;
+        case 's': case 'S':
+          e.preventDefault(); setShowNotes((v) => !v); break;
+        case '+': case '=':
+          if (showNotes) { e.preventDefault(); setNotesPx((px) => Math.min(NOTES_MAX_PX, px + 2)); }
+          break;
+        case '-': case '_':
+          if (showNotes) { e.preventDefault(); setNotesPx((px) => Math.max(NOTES_MIN_PX, px - 2)); }
+          break;
         case 'Escape':
           if (showHelp) { setShowHelp(false); break; }
           // Browsers leave fullscreen on Escape themselves; closing as well
@@ -529,7 +578,7 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [go, onClose, artboards.length, wakeChrome, blank, typed, showHelp,
+  }, [go, onClose, artboards.length, wakeChrome, blank, typed, showHelp, showNotes,
       toggleVideos, toggleMute, toggleFullscreen]);
 
   // ── The slide itself ──────────────────────────────────────────────────────
@@ -600,10 +649,16 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
     <div
       ref={rootRef}
       tabIndex={-1}
-      className="fixed inset-0 z-[100] bg-black flex items-center justify-center select-none outline-none"
+      className="fixed inset-0 z-[100] bg-black select-none outline-none"
       onMouseMove={wakeChrome}
       style={{ cursor: chromeVisible ? 'default' : 'none' }}
     >
+      {/* The stage: the space the slide is centred in (all of it, or the part
+          above the notes strip). Clicks pass through to the halves below. */}
+      <div
+        className="absolute inset-x-0 top-0 flex items-center justify-center pointer-events-none"
+        style={{ height: stageH, zIndex: 1 }}
+      >
       {/* The slide, letterboxed. It sits ABOVE the click halves but lets
           clicks through (pointer-events: none), so a click anywhere moves the
           deck — except on a video, which takes its own clicks. */}
@@ -694,6 +749,7 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
           );
         })}
       </div>
+      </div>
 
       {/* The next slide's videos, loading ahead and never shown. */}
       {upcomingVideos.map((url) => (
@@ -752,12 +808,73 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
         </div>
       )}
 
-      {/* Chrome. Fades rather than moving, so nothing shifts under the cursor. */}
+      {/* Speaker notes: the presenter's own strip under the slide, on S. */}
+      {notesVisible && (
+        <div
+          data-testid="present-notes"
+          className="absolute inset-x-0 bottom-0 flex flex-col border-t border-white/10"
+          style={{ height: notesH, zIndex: 3, background: '#0c0c0e', cursor: 'default' }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center justify-between gap-4 px-6 pt-3 pb-2 text-xs">
+            <div className="flex items-center gap-3 min-w-0 text-white/55">
+              <span className="uppercase tracking-wider text-white/70">Notes</span>
+              <span className="tabular-nums">Slide {index + 1} of {artboards.length}</span>
+              <span className="truncate">
+                {atEnd ? 'Last slide' : <>Next: <span className="text-white/75">{artboards[index + 1]?.name}</span></>}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 text-white/70">
+              <span className="tabular-nums mr-2" title="Time since you started presenting">
+                <Elapsed since={startedAt.current} />
+              </span>
+              <button
+                onClick={() => setNotesPx((px) => Math.max(NOTES_MIN_PX, px - 2))}
+                aria-label="Smaller notes"
+                title="Smaller notes (−)"
+                className="p-1.5 rounded-md hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <Minus size={14} />
+              </button>
+              <button
+                onClick={() => setNotesPx((px) => Math.min(NOTES_MAX_PX, px + 2))}
+                aria-label="Bigger notes"
+                title="Bigger notes (+)"
+                className="p-1.5 rounded-md hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <Plus size={14} />
+              </button>
+              <button
+                onClick={() => setShowNotes(false)}
+                aria-label="Hide notes"
+                title="Hide notes (S)"
+                className="p-1.5 rounded-md hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+          <div
+            key={current.id}
+            className="flex-1 overflow-y-auto px-6 pb-4"
+            style={{ fontSize: notesPx, lineHeight: 1.55 }}
+          >
+            {current.notes?.trim() ? (
+              <div className="text-white/90 whitespace-pre-wrap max-w-[1400px]">{current.notes}</div>
+            ) : (
+              <div className="text-white/35 italic">No notes for this slide.</div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Chrome. Fades rather than moving, so nothing shifts under the cursor.
+          It sits on top of the notes strip when that is open. */}
       <div
-        className={`absolute inset-x-0 bottom-0 flex items-center justify-between px-5 py-4 transition-opacity duration-300 ${
+        className={`absolute inset-x-0 flex items-center justify-between px-5 py-4 transition-opacity duration-300 ${
           chromeVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
-        style={{ background: 'linear-gradient(to top, rgba(0,0,0,0.55), transparent)', zIndex: 3 }}
+        style={{ bottom: notesH, background: 'linear-gradient(to top, rgba(0,0,0,0.55), transparent)', zIndex: 3 }}
       >
         <div className="flex items-center gap-1">
           <button
@@ -782,6 +899,15 @@ export function PresentMode({ onClose, startArtboardId }: PresentModeProps) {
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            onClick={() => setShowNotes((v) => !v)}
+            aria-pressed={showNotes}
+            aria-label="Speaker notes"
+            title="Speaker notes (S)"
+            className={`p-2 rounded-md hover:text-white hover:bg-white/10 transition-colors ${showNotes ? 'text-white bg-white/10' : 'text-white/80'}`}
+          >
+            <StickyNote size={18} />
+          </button>
           <button
             onClick={() => setShowHelp((s) => !s)}
             aria-label="Keyboard shortcuts"

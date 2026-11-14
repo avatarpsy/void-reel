@@ -75,6 +75,8 @@ export interface PageDigest {
   background?: string;
   layerCount: number;
   pendingCompositions: number;
+  /** Speaker notes for the page, when it has any. */
+  notes?: string;
   layers?: LayerDigest[];
 }
 
@@ -246,6 +248,7 @@ export function buildCanvasDigest(opts: { pageId?: string; includeLayers?: boole
       background: (ab.background as any)?.color,
       layerCount: ab.layerIds.length,
       pendingCompositions: pendingCompositionLayers(project, ab).length,
+      ...(ab.notes?.trim() ? { notes: ab.notes } : {}),
       ...(wanted ? { layers: digestPageLayers(project, ab) } : {}),
     };
   });

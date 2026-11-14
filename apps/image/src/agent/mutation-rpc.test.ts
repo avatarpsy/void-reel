@@ -249,6 +249,33 @@ describe('img-page', () => {
     expect(project().artboards[1].size).toEqual(SIZE);
   });
 
+  it('keeps speaker notes on a page, and clears them with an empty string', async () => {
+    await newProject();
+    const pageId = project().artboards[0].id;
+    const r = await rpc({ type: 'voidspace:img-page', action: 'notes', pageId, notes: 'Open with who we are.\n' });
+    expect(r.ok).toBe(true);
+    expect(project().artboards[0].notes).toBe('Open with who we are.');
+
+    // zod strips unknown keys on load: a field the schema does not name would
+    // vanish the next time the deck opens, with no error to say so.
+    const saved = JSON.parse(JSON.stringify(project()));
+    expect(useProjectStore.getState().loadProject(saved)).toBeTruthy();
+    expect(project().artboards[0].notes).toBe('Open with who we are.');
+
+    const cleared = await rpc({ type: 'voidspace:img-page', action: 'notes', pageId, notes: '' });
+    expect(cleared.ok).toBe(true);
+    expect(project().artboards[0].notes).toBeUndefined();
+  });
+
+  it('refuses notes without text, rather than wiping them', async () => {
+    await newProject();
+    const pageId = project().artboards[0].id;
+    await rpc({ type: 'voidspace:img-page', action: 'notes', pageId, notes: 'Keep me' });
+    const r = await rpc({ type: 'voidspace:img-page', action: 'notes', pageId });
+    expect(r.type).toBe('voidspace:error');
+    expect(project().artboards[0].notes).toBe('Keep me');
+  });
+
   it('refuses to remove the only page', async () => {
     await newProject();
     const r = await rpc({

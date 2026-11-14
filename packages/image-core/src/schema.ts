@@ -437,6 +437,9 @@ export const ArtboardSchema = z.object({
   background: CanvasBackgroundSchema,
   layerIds: z.array(z.string()),
   position: z.object({ x: z.number(), y: z.number() }),
+  // Speaker notes. Must be declared: zod strips unknown keys, and a field the
+  // schema does not name is silently dropped the next time the project opens.
+  notes: z.string().optional(),
 });
 
 const MediaAssetSchema = z.object({
