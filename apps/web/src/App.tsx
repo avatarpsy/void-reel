@@ -783,6 +783,41 @@ function loadedProjectSummary(): Record<string, unknown> {
   };
 }
 
+/**
+ * EVERY CAPTION FACE, LOADED BEFORE THE FIRST FRAME IS ENCODED.
+ *
+ * A caption's font is fetched the first time it is drawn, and the drawer waits
+ * only 100 ms for it (preview/canvas-renderers `ensureFontLoaded`). An editor on
+ * screen has drawn its preview long before anyone exports; a copy that has drawn
+ * nothing (the background export, the chat's hidden render) drew its opening
+ * caption in a fallback serif for about 0.3 s (17 Nov proof). So the export asks
+ * the document for each face its captions use, in the weight and style they are
+ * drawn in, and waits for them. Bounded: a font that never arrives is the old
+ * behaviour, not a stuck export.
+ */
+async function waitForCaptionFonts(project: any, maxMs = 8000): Promise<number> {
+  const fonts = typeof document !== "undefined" ? document.fonts : undefined;
+  if (!fonts?.load) return 0;
+  // face -> the words drawn in it (so every script's subset of a web font is fetched, not only Latin)
+  const faces = new Map<string, string>();
+  for (const tc of (project?.textClips ?? []) as any[]) {
+    const s = tc?.style;
+    if (!s?.fontFamily) continue;
+    const weight = typeof s.fontWeight === "number" ? s.fontWeight : s.fontWeight === "bold" ? 700 : 400;
+    const face = `${s.fontStyle || "normal"} ${weight} ${Math.max(1, Number(s.fontSize) || 48)}px "${s.fontFamily}"`;
+    const words = `${faces.get(face) ?? ""} ${String(tc.text ?? "")}`;
+    faces.set(face, words.length > 2000 ? words.slice(0, 2000) : words);
+  }
+  if (!faces.size) return 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all([...faces].map(([face, words]) => fonts.load(face, words.trim() || " ").catch(() => []))),
+    new Promise((resolve) => { timer = setTimeout(resolve, maxMs); }),
+  ]);
+  clearTimeout(timer);
+  return faces.size;
+}
+
 function rpcSequenceTarget(type: string, msg: any): string | null | undefined {
   if (RPC_WHERE_YOU_ARE.has(type)) return undefined;
   const raw = msg?.sequenceId;
@@ -3685,6 +3720,13 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 }
               } catch (preflightErr) {
                 console.warn("[voidspace:export] blob preflight failed:", preflightErr);
+              }
+
+              // Every caption face in before the first frame (see waitForCaptionFonts).
+              if (((proj as any).textClips ?? []).length) {
+                postPhase("Loading the caption fonts");
+                const faces = await waitForCaptionFonts(proj);
+                if (faces) console.warn(`[voidspace:export] ${faces} caption face(s) loaded before encoding`);
               }
 
               const w = proj.settings?.width ?? 1920;
