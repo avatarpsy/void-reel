@@ -15,6 +15,7 @@ import { useProjectStore } from "../../stores/project-store";
 import { useUIStore } from "../../stores/ui-store";
 import { useEngineStore } from "../../stores/engine-store";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
+import { isRenderOnly } from "../../services/render-only";
 import {
   initializePlaybackBridge,
   disposePlaybackBridge,
@@ -40,6 +41,8 @@ const useAutoSave = () => {
 
   useEffect(() => {
     if (new URLSearchParams(location.search).has('shared')) return;
+    // A render-only copy keeps nothing (services/render-only.ts).
+    if (isRenderOnly()) return;
     initializeAutoSave().catch(console.error);
   }, [initializeAutoSave]);
 };

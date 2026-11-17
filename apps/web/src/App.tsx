@@ -20,6 +20,7 @@ import { useVoidspaceStore } from "./stores/voidspace-store";
 import { useRouter } from "./hooks/use-router";
 import { useKieAIPoller } from "./hooks/useKieAIPoller";
 import { ensureWhisperModel } from "./services/teleprompter-asr";
+import { isRenderOnly } from "./services/render-only";
 import { inSequence, sequenceOfClip } from "./services/sequence-context";
 import { SOCIAL_MEDIA_PRESETS, getSpeedEngine, getMediaEngine, captionOwnerId, reconcileFreshSequences, compoundIdOfClip, type MediaMetadata, type SocialMediaCategory } from "@openreel/core";
 import {
@@ -4160,6 +4161,8 @@ function LocalApp() {
   // during idle. Idempotent + shares the site-wide browser cache, so if another
   // page already fetched it this is a no-op; it never re-downloads.
   useEffect(() => {
+    // Not in a render-only copy: nobody records there (services/render-only.ts).
+    if (isRenderOnly()) return;
     ensureWhisperModel();
   }, []);
   const createNewProject = useProjectStore((state) => state.createNewProject);
@@ -4307,7 +4310,8 @@ function LocalApp() {
         // resets on reload — by which time the loader's empty-blob
         // safety net has rebuilt from per-scene anyway.
         let sawNonEmptyProject = false;
-        autoSaveManager.setRemoteSync(async (project, historyData) => {
+        // A render-only copy saves nothing anywhere (services/render-only.ts).
+        if (!isRenderOnly()) autoSaveManager.setRemoteSync(async (project, historyData) => {
           // Round-trip via requestId so the parent can ack/error.
           // Skip when there's no parent (running detached) — sending
           // to ourselves would silently never resolve.
@@ -4410,12 +4414,11 @@ function LocalApp() {
           return null;
         });
 
+        // A render-only copy renders what is stored, never an older copy this
+        // browser kept (services/render-only.ts).
+        const localIds = isRenderOnly() ? [] : [localProjectId, userScopedLegacyProjectId, legacyLocalProjectId];
         const saveCandidates = (
-          await Promise.all([
-            autoSaveManager.getMostRecentSave(localProjectId),
-            autoSaveManager.getMostRecentSave(userScopedLegacyProjectId),
-            autoSaveManager.getMostRecentSave(legacyLocalProjectId),
-          ])
+          await Promise.all(localIds.map((id) => autoSaveManager.getMostRecentSave(id)))
         ).filter((s): s is NonNullable<typeof s> => Boolean(s));
 
         const localSave = saveCandidates
@@ -4837,6 +4840,16 @@ function LocalApp() {
               // Board updates queued while this project was closed may now be
               // applied — the cut they edit is on screen.
               markBoardProjectReady(sceneListId);
+              // A render-only copy tells its page the cut is built, so the page
+              // need not poll get-state for it (services/render-only.ts).
+              if (isRenderOnly() && window.parent !== window) {
+                try {
+                  window.parent.postMessage(
+                    { type: "voidspace:project-ready", sceneListId, ...loadedProjectSummary() },
+                    location.origin,
+                  );
+                } catch { /* parent gone */ }
+              }
               return;
             }
             // Recovered from a local autosave: the first tick is a merge, and

@@ -33,7 +33,8 @@
  *     the same way (`/api/studio/projects/<id>/scene-tree`) and the editor's
  *     own loader builds the cut from them, exactly as the visible editor does
  *     the first time it opens such a project.
- *  3. The page opens `/studio/#/new`, `voidspace:load-project` (or `voidspace:load-scene-list`),
+ *  3. The page opens `/studio/#/new` render-only (`render=1`: no autosave, no
+ *     model download), `voidspace:load-project` (or `voidspace:load-scene-list`),
  *     then `voidspace:export` with `sink`, and the bytes are written to disk as
  *     they are muxed. A 25-minute master never sits in memory.
  *
@@ -243,7 +244,8 @@ const studioCache = new Map();
 const HOST_HTML = `<!doctype html><meta charset="utf-8"><title>Voidspace export</title>
 <body style="margin:0;background:#000"><script>
 const f = document.createElement('iframe');
-f.src = '/studio/index.html?embed=1#/new';
+// render=1: a render-only copy (no autosave, no recovery, no speech-model download).
+f.src = '/studio/index.html?embed=1&render=1#/new';
 f.style.cssText = 'width:1280px;height:800px;border:0';
 document.body.appendChild(f);
 const pending = new Map(); let n = 0;
