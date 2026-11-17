@@ -765,8 +765,22 @@ const RPC_WHERE_YOU_ARE = new Set([
   "voidspace:force-save", "voidspace:reload", "voidspace:export",
   "voidspace:export-audio", "voidspace:measure-audio",
   "voidspace:snapshot", "voidspace:restore-snapshot",
-  "voidspace:apply-board-update", "voidspace:load-project",
+  "voidspace:apply-board-update", "voidspace:load-project", "voidspace:load-scene-list",
 ]);
+
+/** What a background export is told once a project is open (load-project, load-scene-list, project-ready). */
+function loadedProjectSummary(): Record<string, unknown> {
+  const loaded = useProjectStore.getState().project as any;
+  const tracks = loaded?.timeline?.tracks ?? [];
+  return {
+    name: loaded?.name,
+    tracks: tracks.length,
+    clips: tracks.reduce((n: number, t: any) => n + (t?.clips?.length ?? 0), 0),
+    media: loaded?.mediaLibrary?.items?.length ?? 0,
+    textClips: (loaded?.textClips ?? []).length,
+    durationSec: loaded?.timeline?.duration ?? 0,
+  };
+}
 
 function rpcSequenceTarget(type: string, msg: any): string | null | undefined {
   if (RPC_WHERE_YOU_ARE.has(type)) return undefined;
@@ -3458,19 +3472,54 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             const healed = loader.migrateLegacyFallbackMediaIds(loader.healGraphicBlends(raw));
             if (typeof msg.name === "string" && msg.name) (healed as any).name = msg.name;
             loadProject(healed);
-            const loaded = useProjectStore.getState().project;
-            const clipCount = (loaded?.timeline?.tracks ?? []).reduce((n: number, t: any) => n + (t?.clips?.length ?? 0), 0);
-            reply({
-              type: "voidspace:load-project",
-              requestId: msg.requestId,
-              ok: true,
-              name: loaded?.name,
-              tracks: loaded?.timeline?.tracks?.length ?? 0,
-              clips: clipCount,
-              media: loaded?.mediaLibrary?.items?.length ?? 0,
-              textClips: ((loaded as any)?.textClips ?? []).length,
-              durationSec: loaded?.timeline?.duration ?? 0,
-            });
+            reply({ type: "voidspace:load-project", requestId: msg.requestId, ok: true, ...loadedProjectSummary() });
+            break;
+          }
+          case "voidspace:load-scene-list": {
+            /**
+             * BUILD A PROJECT NO EDITOR HAS OPENED, FROM ITS SCENES — for background export.
+             *
+             * `voidspace:load-project` needs the editor's own save, and a project
+             * made only as data (the agent's server tools, the n8n pipeline) has
+             * none until someone opens it. Here the caller hands in the project's
+             * documents as read through the site with the person's own
+             * credential (`tree`, from `/api/studio/projects/<id>/scene-tree`:
+             * this page has no sign-in), and the SAME loader the visible editor
+             * runs on first open builds the cut from them: the shots and their
+             * takes, the narration windows, captions from the word timings, the
+             * music and its level. Nothing is saved; the person's first open
+             * builds the same cut again from the same documents.
+             */
+            let tree: any = msg.tree;
+            try {
+              if (typeof tree === "string") tree = JSON.parse(tree);
+            } catch {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: "tree is not valid JSON" });
+              break;
+            }
+            const sceneListId = typeof msg.sceneListId === "string" ? msg.sceneListId : "";
+            if (!sceneListId || !tree || tree.id !== sceneListId || !tree.sceneList || !Array.isArray(tree.scenes)) {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: "tree is not this project's scenes" });
+              break;
+            }
+            const loader = await import("./services/voidspace-loader");
+            let built: any;
+            loader.provideSceneTree(tree);
+            try {
+              built = await loader.loadSceneListAsProject(String(tree.uid || ""), sceneListId);
+            } catch (err: any) {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: `could not build the cut: ${err?.message ?? err}` });
+              break;
+            } finally {
+              loader.provideSceneTree(null);
+            }
+            // What the visible editor peels off before loadProject (its first live tick).
+            delete built.__historyData;
+            delete built.__sourceBoardId;
+            delete built.__stateSavedAt;
+            if (typeof msg.name === "string" && msg.name) built.name = msg.name;
+            loadProject(built);
+            reply({ type: "voidspace:load-scene-list", requestId: msg.requestId, ok: true, ...loadedProjectSummary() });
             break;
           }
           case "voidspace:snapshot": {

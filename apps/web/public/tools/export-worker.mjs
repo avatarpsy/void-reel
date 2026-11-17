@@ -28,9 +28,14 @@
  *  2. The project is the editor's own save — `/api/studio/projects/<id>/
  *     timeline-state?raw=1`, read with the owner's credentials (an ID token or
  *     a `vsk_` API key in the env var named by `--token-env`) — or a JSON file.
- *  3. The page opens `/studio/#/new`, `voidspace:load-project`, then
- *     `voidspace:export` with `sink`, and the bytes are written to disk as they
- *     are muxed. A 25-minute master never sits in memory.
+ *     A project no editor has opened yet (made only as data: the agent's
+ *     server tools, the n8n pipeline) has no save; then its documents are read
+ *     the same way (`/api/studio/projects/<id>/scene-tree`) and the editor's
+ *     own loader builds the cut from them, exactly as the visible editor does
+ *     the first time it opens such a project.
+ *  3. The page opens `/studio/#/new`, `voidspace:load-project` (or `voidspace:load-scene-list`),
+ *     then `voidspace:export` with `sink`, and the bytes are written to disk as
+ *     they are muxed. A 25-minute master never sits in memory.
  *
  * MEDIA, ONCE
  *  Files are downloaded whole into a disk cache (`--cache-dir`, default the
@@ -45,7 +50,8 @@
  *
  * OUTPUT: one JSON object per line on stdout —
  *   {"event":"job","job":..,"project":..}  {"event":"progress","job":..,"phase":..,"fraction":..}
- *   {"event":"done","job":..,"file":..,"bytes":..,"seconds":..}  {"event":"error","job":..,"error":..}
+ *   {"event":"done","job":..,"file":..,"bytes":..,"seconds":..,"durationSec":..,"width":..,"height":..}
+ *   {"event":"error","job":..,"error":..}
  *   {"event":"summary","ok":n,"failed":n,"seconds":..}
  * Exit code 0 only when every job produced a file.
  *
@@ -69,7 +75,8 @@ const opt = (k, d) => { const i = argv.indexOf(`--${k}`); return i >= 0 && argv[
 const opts = (k) => argv.flatMap((a, i) => (a === `--${k}` && argv[i + 1] ? [argv[i + 1]] : []));
 
 if (flag('help') || flag('h')) {
-  console.error(fs.readFileSync(new URL(import.meta.url)).toString().split('\n').slice(1, 50).join('\n'));
+  const lines = fs.readFileSync(new URL(import.meta.url)).toString().split('\n');
+  console.error(lines.slice(1, lines.findIndex((l) => l.trim() === '*/')).join('\n'));
   process.exit(0);
 }
 
@@ -255,8 +262,11 @@ window.__rpc = (p, t = 60000) => new Promise((res) => {
   f.contentWindow.postMessage({ ...p, requestId: id }, location.origin);
 });
 window.__ready = async () => { const r = await window.__rpc({ type: 'voidspace:get-state' }, 2500); return !!(r && r.state); };
-window.__load = async (job) => {
+window.__load = async (job, kind, sceneListId) => {
   const json = await (await fetch('/__export/job/' + job + '/project.json')).text();
+  // A project no editor has opened: the editor builds the cut from its scenes
+  // (and downloads their media while it does), so it gets longer.
+  if (kind === 'scene-list') return window.__rpc({ type: 'voidspace:load-scene-list', sceneListId, tree: json }, 600000);
   return window.__rpc({ type: 'voidspace:load-project', project: json }, 120000);
 };
 window.__export = (job, settings) => {
@@ -525,15 +535,30 @@ async function loadProjectJson(spec) {
     return { json: text, name: j?.name || path.basename(spec.file, '.json') };
   }
   if (!TOKEN) throw new Error(`no credentials: set ${opt('token-env', 'VOIDSPACE_TOKEN')} to an ID token or a vsk_ API key`);
-  const r = await fetch(`${SITE}/api/studio/projects/${encodeURIComponent(spec.id)}/timeline-state?raw=1`, {
-    headers: { authorization: `Bearer ${TOKEN}` },
-  });
+  const auth = { authorization: `Bearer ${TOKEN}` };
+  const id = encodeURIComponent(spec.id);
+  const r = await fetch(`${SITE}/api/studio/projects/${id}/timeline-state?raw=1`, { headers: auth });
   if (!r.ok) throw new Error(`could not read project ${spec.id} (HTTP ${r.status})`);
   const body = await r.json();
-  if (!body?.hasBlob || typeof body.json !== 'string') throw new Error(`project ${spec.id} has no saved timeline — open it in the editor once and save`);
-  let name = spec.id;
-  try { name = JSON.parse(body.json)?.name || spec.id; } catch { /* keep id */ }
-  return { json: body.json, name };
+  if (body?.hasBlob && typeof body.json === 'string') {
+    let name = spec.id;
+    try { name = JSON.parse(body.json)?.name || spec.id; } catch { /* keep id */ }
+    return { kind: 'project', json: body.json, name };
+  }
+  // No editor has saved this project (it was made only as data). Its scenes,
+  // read with the same credentials, are what the editor builds the cut from.
+  const t = await fetch(`${SITE}/api/studio/projects/${id}/scene-tree`, { headers: auth });
+  if (!t.ok) {
+    throw new Error(t.status === 404
+      ? `there is no video project ${spec.id} on this account`
+      : `could not read the scenes of project ${spec.id} (HTTP ${t.status})`);
+  }
+  const json = await t.text();
+  let tree;
+  try { tree = JSON.parse(json); } catch { throw new Error(`the scenes of project ${spec.id} did not come back as data`); }
+  if (!Array.isArray(tree?.scenes) || !tree.scenes.length) throw new Error(`project ${spec.id} has no scenes to render yet`);
+  const sl = tree.sceneList || {};
+  return { kind: 'scene-list', json, name: String(sl.name || sl.title || spec.id), sceneListId: spec.id };
 }
 
 const safeName = (s) => String(s).replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'export';
@@ -548,7 +573,7 @@ async function runJob(spec, port, chrome) {
   const job = { projectJson: '', fd: null, tmp: '', final: '', bytes: 0, sinkClosed: false };
   jobs.set(jobId, job);
   try {
-    const { json, name } = await loadProjectJson(spec);
+    const { json, name, kind = 'project', sceneListId = '' } = await loadProjectJson(spec);
     job.projectJson = json;
     await fsp.mkdir(OUT_DIR, { recursive: true });
     job.final = path.join(OUT_DIR, `${safeName(opt('name', name))}${jobsIn.length > 1 ? ' ' + jobId : ''}.mp4`);
@@ -591,14 +616,18 @@ async function runJob(spec, port, chrome) {
       await new Promise((r) => setTimeout(r, 1500));
       try { if (await ev('window.__ready ? window.__ready() : false')) break; } catch (e) { if (crashed) throw e; }
     }
-    const loaded = await ev(`window.__load(${JSON.stringify(jobId)})`);
+    if (kind === 'scene-list') emit({ event: 'progress', job: jobId, phase: 'Building the cut from the project\'s scenes', fraction: 0 });
+    const loaded = await ev(`window.__load(${JSON.stringify(jobId)}, ${JSON.stringify(kind)}, ${JSON.stringify(sceneListId)})`);
+    if (loaded?.__timeout) throw new Error(kind === 'scene-list' ? 'the editor did not finish building the cut within 10 minutes' : 'the editor did not open the project within 2 minutes');
     if (!loaded?.ok) throw new Error(`could not open the project: ${loaded?.error || JSON.stringify(loaded).slice(0, 200)}`);
+    if (kind === 'scene-list' && !(loaded.clips > 0)) throw new Error('the project has no clips or pictures to render yet');
     emit({ event: 'progress', job: jobId, phase: 'Project open', fraction: 0,
-      detail: { name: loaded.name, clips: loaded.clips, media: loaded.media, textClips: loaded.textClips, durationSec: loaded.durationSec } });
+      detail: { name: loaded.name, built: kind === 'scene-list', clips: loaded.clips, media: loaded.media, textClips: loaded.textClips, durationSec: loaded.durationSec } });
 
     await ev(`window.__export(${JSON.stringify(jobId)}, ${JSON.stringify(RES)})`, false);
     let lastTag = '';
     let lastChange = Date.now();
+    let finished = null;
     for (;;) {
       await new Promise((r) => setTimeout(r, 2000));
       const s = await ev('({ done: window.__done, prog: window.__prog })');
@@ -606,6 +635,7 @@ async function runJob(spec, port, chrome) {
         if (s.done.__timeout || s.done.type === 'voidspace:error' || !s.done.sink) {
           throw new Error(s.done.error || (s.done.__timeout ? 'export timed out' : 'export returned no file'));
         }
+        finished = s.done;
         break;
       }
       const tag = s.prog ? `${s.prog.phase}|${(s.prog.fraction ?? 0).toFixed(3)}` : '';
@@ -621,7 +651,8 @@ async function runJob(spec, port, chrome) {
     fs.closeSync(job.fd); job.fd = null;
     await fsp.rename(job.tmp, job.final);
     const seconds = Math.round((Date.now() - t0) / 100) / 10;
-    emit({ event: 'done', job: jobId, project: label, file: job.final, bytes: job.bytes, seconds });
+    emit({ event: 'done', job: jobId, project: label, file: job.final, bytes: job.bytes, seconds,
+      durationSec: Number(finished?.durationSec) || 0, width: Number(finished?.width) || 0, height: Number(finished?.height) || 0 });
     return true;
   } catch (e) {
     emit({ event: 'error', job: jobId, project: label, error: String(e?.message ?? e).slice(0, 500),

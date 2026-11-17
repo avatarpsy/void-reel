@@ -1230,6 +1230,59 @@ export function getCurrentUserId(): string | null {
 }
 
 // ────────────────────────────────────────────
+// A project read through the site, for a page with no sign-in
+// ────────────────────────────────────────────
+
+/**
+ * THE SCENE TREE, HANDED IN (17 Nov 2026, "render anywhere").
+ *
+ * The background export (`public/tools/export-worker.mjs`) runs this editor in
+ * a headless page on 127.0.0.1 that has no Firebase sign-in, so the Firestore
+ * reads below would be refused there. The worker reads the same documents
+ * through the site with the person's own credential
+ * (`GET /api/studio/projects/<id>/scene-tree`) and hands them in with
+ * `voidspace:load-scene-list`; while a tree is provided for a scene list, the
+ * reads below answer from it instead of Firestore. That is the whole seam: the
+ * same `loadSceneListAsProject` builds the cut, so a project no editor has
+ * ever opened renders exactly as the visible editor builds it on first open.
+ */
+export interface ProvidedSceneTree {
+  /** The scene list's id. */
+  id: string;
+  /** Its document's fields (timestamps as `{ seconds, nanoseconds }`). */
+  sceneList: Record<string, unknown>;
+  /** The scenes that have a `scene_number`, in that order, each with its media subcollections. */
+  scenes: Array<{
+    id: string;
+    data: Record<string, unknown>;
+    videos?: Array<Record<string, unknown> & { id: string }>;
+    images?: Array<Record<string, unknown> & { id: string }>;
+    narrations?: Array<Record<string, unknown> & { id: string }>;
+    sfxs?: Array<Record<string, unknown> & { id: string }>;
+  }>;
+}
+
+let providedTree: ProvidedSceneTree | null = null;
+
+/** Answer this scene list's reads from `tree` (null: back to Firestore). */
+export function provideSceneTree(tree: ProvidedSceneTree | null): void {
+  providedTree = tree;
+}
+
+function treeFor(sceneListId: string): ProvidedSceneTree | null {
+  return providedTree && providedTree.id === sceneListId ? providedTree : null;
+}
+
+function treeSub<T>(
+  tree: ProvidedSceneTree,
+  sceneDocId: string,
+  kind: "videos" | "images" | "narrations" | "sfxs",
+): T[] {
+  const scene = tree.scenes.find((s) => s.id === sceneDocId);
+  return ((scene?.[kind] ?? []) as unknown[]).map((d) => ({ ...(d as object) }) as T);
+}
+
+// ────────────────────────────────────────────
 // Firestore fetchers
 // ────────────────────────────────────────────
 
@@ -1251,6 +1304,8 @@ async function fetchScenes(
   userId: string,
   sceneListId: string,
 ): Promise<Array<SceneData & { _docId: string }>> {
+  const tree = treeFor(sceneListId);
+  if (tree) return tree.scenes.map((s) => ({ _docId: s.id, ...(s.data as unknown as SceneData) }));
   const ref = collection(
     db,
     "users",
@@ -1269,6 +1324,8 @@ async function fetchSceneVideos(
   sceneListId: string,
   sceneNum: string,
 ): Promise<SceneVideoData[]> {
+  const tree = treeFor(sceneListId);
+  if (tree) return treeSub<SceneVideoData>(tree, sceneNum, "videos");
   const ref = collection(
     db,
     "users",
@@ -1290,6 +1347,8 @@ async function fetchSceneImages(
   sceneListId: string,
   sceneNum: string,
 ): Promise<SceneImageData[]> {
+  const tree = treeFor(sceneListId);
+  if (tree) return treeSub<SceneImageData>(tree, sceneNum, "images");
   const ref = collection(
     db,
     "users",
@@ -1311,6 +1370,8 @@ async function fetchSceneNarrations(
   sceneListId: string,
   sceneNum: string,
 ): Promise<SceneNarrationData[]> {
+  const tree = treeFor(sceneListId);
+  if (tree) return treeSub<SceneNarrationData>(tree, sceneNum, "narrations");
   const ref = collection(
     db,
     "users",
@@ -1345,6 +1406,8 @@ async function fetchSceneSfx(
   if (Array.isArray(inlineSfxList)) {
     return inlineSfxList.map((s, i) => ({ ...s, id: s.id ?? `sfx_${i}` } as SceneSfxData));
   }
+  const tree = treeFor(sceneListId);
+  if (tree) return treeSub<SceneSfxData>(tree, sceneNum, "sfxs");
   const ref = collection(
     db,
     "users",
@@ -1825,14 +1888,20 @@ export async function loadSceneListAsProject(
 ): Promise<Project> {
   console.log(`[voidspace-loader] Loading scene list: ${sceneListId} for user: ${userId}`);
 
-  // 1) Fetch scene list metadata
-  const slDoc = await getDoc(
-    doc(db, "users", userId, "scene_lists", sceneListId),
-  );
-  if (!slDoc.exists()) {
-    throw new Error(`Scene list "${sceneListId}" not found`);
+  // 1) Fetch scene list metadata (or take it from a provided tree: `provideSceneTree`)
+  const provided = treeFor(sceneListId);
+  let slData: Record<string, any>;
+  if (provided) {
+    slData = { ...provided.sceneList };
+  } else {
+    const slDoc = await getDoc(
+      doc(db, "users", userId, "scene_lists", sceneListId),
+    );
+    if (!slDoc.exists()) {
+      throw new Error(`Scene list "${sceneListId}" not found`);
+    }
+    slData = slDoc.data();
   }
-  const slData = slDoc.data();
   console.log(`[voidspace-loader] Scene list found: ${slData.name || sceneListId}`);
 
   // ── Project-state blob: the source of truth ────────────────────────
