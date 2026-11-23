@@ -53,6 +53,7 @@ import { installMediaInspector } from './ui/media-inspector';
 import { installCanvasMenu } from './ui/canvas-menu';
 import { installPendingMedia } from './ui/pending-media';
 import { installSpacePan } from './ui/space-pan';
+import { installTouchGestures } from './ui/touch-gestures';
 import { installSpaceMouse } from './ui/space-mouse';
 import { installCanvasFocus } from './ui/canvas-focus';
 import { installHistoryKeys } from './ui/history-keys';
@@ -268,7 +269,7 @@ async function boot(): Promise<void> {
     });
     if (readOnly) {
       document.getElementById('board-boot')?.setAttribute('hidden', '');
-      installSpacePan(board, root); installSpaceMouse(board); installViewportAnchor(root); installFrameTitleScale(board.std);
+      installSpacePan(board, root); installTouchGestures(board, root); installSpaceMouse(board); installViewportAnchor(root); installFrameTitleScale(board.std);
       // A viewer can still open a sheet full size — read only.
       installToasts(root);
       const viewerSheets = installSheetFocus(board, root, { makeCards: () => {} });
@@ -415,6 +416,9 @@ async function boot(): Promise<void> {
   // Hold space and drag to pan — a gesture every other canvas tool has and
   // BlockSuite does not implement at all. See space-pan.ts.
   installSpacePan(board, chromeHost);
+  // A finger pans, two fingers pan and pinch. BlockSuite's own touch handling
+  // marquees on one finger and jumps on two. See touch-gestures.ts.
+  installTouchGestures(board, chromeHost);
   // Pan and zoom with a 3Dconnexion SpaceMouse, through its own driver.
   installSpaceMouse(board);
 
