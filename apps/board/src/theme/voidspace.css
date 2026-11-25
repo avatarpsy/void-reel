@@ -2103,3 +2103,37 @@ editor-host,
   /* Pinch zooms; Fit is in the bar. Two bottom controls do not fit side by side. */
   affine-edgeless-zoom-toolbar-widget { display: none !important; }
 }
+
+/* "Got it": the ring a held finger gets before it picks something up
+   (touch-gestures.ts). Lives on <body>, above everything, never hit-tested. */
+.vs-touch-hold {
+  position: fixed;
+  z-index: 2147483000;
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  border-radius: 50%;
+  border: 2px solid var(--vs-accent-a, #7c9cff);
+  pointer-events: none;
+  animation: vs-touch-hold 420ms ease-out forwards;
+}
+@keyframes vs-touch-hold {
+  from { transform: scale(0.5); opacity: 0.9; }
+  to { transform: scale(1.15); opacity: 0; }
+}
+
+@media (max-width: 640px) {
+  /* The shut Assets button sat right under the site's own sidebar button and
+     drew the SAME panel glyph, so a phone showed two identical buttons that did
+     different things. Here it is a pictures icon: it opens your media. */
+  .vs-assets.is-collapsed .vs-panel-toggle svg { display: none; }
+  .vs-assets.is-collapsed .vs-panel-toggle::before {
+    content: '';
+    width: 20px;
+    height: 20px;
+    background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 22H4a2 2 0 0 1-2-2V6'/%3E%3Cpath d='m22 13-1.296-1.296a2.41 2.41 0 0 0-3.408 0L11 18'/%3E%3Ccircle cx='12' cy='8' r='2'/%3E%3Crect width='16' height='16' x='6' y='2' rx='2'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 22H4a2 2 0 0 1-2-2V6'/%3E%3Cpath d='m22 13-1.296-1.296a2.41 2.41 0 0 0-3.408 0L11 18'/%3E%3Ccircle cx='12' cy='8' r='2'/%3E%3Crect width='16' height='16' x='6' y='2' rx='2'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  .vs-assets.is-collapsed .vs-panel-toggle { display: grid; place-items: center; }
+}
