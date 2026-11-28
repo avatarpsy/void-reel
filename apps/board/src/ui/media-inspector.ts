@@ -83,6 +83,13 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
   let clampRaf = 0;
   /** Live while the dialog is open — see `watchExternalEdits`. */
   let storeSub: { unsubscribe?: () => void } | null = null;
+  /**
+   * On a phone the details (prompt, fields, take actions) sit behind the (i)
+   * button so the picture gets the whole screen (28 Nov 2026: a double tap
+   * showed only the prompt). Kept while paging, so reading the prompts of a row
+   * stays open.
+   */
+  let infoOpen = false;
 
   // ── lifecycle ─────────────────────────────────────────────────────────────
 
@@ -99,6 +106,8 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
 
   function close(): void {
     stopMedia();
+    infoOpen = false;
+    el.classList.remove('vs-inspect--info');
     el.innerHTML = '';
     el.hidden = true;
     target = null;
@@ -646,12 +655,23 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
       ? `<span class="vs-inspect__count">${(t.index ?? 0) + 1} / ${row.length}</span>`
       : '';
 
+    const side = t.take
+      // A take is an output: which one plays, or throw it away.
+      ? takeMarkup(t.take)
+      : shot
+        ? `<aside class="vs-inspect__side">${fieldsMarkup(item, shot)}</aside>`
+        // No shot: loose canvas media. It has no role and no tag to set, but it
+        // may well have a story worth reading.
+        : provenanceMarkup(item.id);
+    const hasSide = !!side;
+
     el.innerHTML = `
       <div class="vs-inspect__scrim" data-close></div>
       <div class="vs-inspect__box" role="dialog" aria-label="${item.name}">
         <header>
           <span class="vs-inspect__name">${item.name}</span>
           ${counter}
+          ${hasSide ? `<button type="button" data-info class="vs-inspect__info" aria-label="Details" title="Details" aria-pressed="false">${INFO_ICON}</button>` : ''}
           <button type="button" data-download aria-label="Download" title="Download">${DOWNLOAD_ICON}</button>
           <button type="button" data-close aria-label="Close">✕</button>
         </header>
@@ -662,17 +682,13 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
             </div>
             ${trimMarkup(item)}
           </div>
-          ${t.take
-            // A take is an output: which one plays, or throw it away.
-            ? takeMarkup(t.take)
-            : shot
-              ? `<aside class="vs-inspect__side">${fieldsMarkup(item, shot)}</aside>`
-              // No shot — this is loose canvas media. It has no role and no tag
-              // to set, but it may well have a story worth reading.
-              : provenanceMarkup(item.id)}
+          ${side}
         </div>
       </div>`;
     el.hidden = false;
+    el.classList.toggle('vs-inspect--info', infoOpen && hasSide);
+    el.querySelector('[data-info]')?.setAttribute('aria-pressed', String(infoOpen && hasSide));
+    zoomReset();
 
     /**
      * SAY SO when it cannot play. A dead library link is common enough that
@@ -783,6 +799,12 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
   el.addEventListener('click', e => {
     const t = e.target as HTMLElement;
     if (t.closest('[data-close]')) { close(); return; }
+    if (t.closest('[data-info]')) {
+      infoOpen = !el.classList.contains('vs-inspect--info');
+      el.classList.toggle('vs-inspect--info', infoOpen);
+      el.querySelector('[data-info]')?.setAttribute('aria-pressed', String(infoOpen));
+      return;
+    }
     const dl = t.closest<HTMLButtonElement>('[data-download]');
     if (dl) { void download(dl); return; }
     if (t.closest('[data-trim-clear]')) { commitTrim({ inSec: null, outSec: null }); return; }
@@ -841,6 +863,103 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
     }
   });
 
+  // ── touch on the stage ────────────────────────────────────────────────────
+  /**
+   * A PHOTO VIEWER'S HANDS (28 Nov 2026: "show full media ... slide between
+   * different media ... like a pro"). On the stage:
+   *   swipe left / right  -> next / previous (the arrows do the same)
+   *   swipe down          -> close
+   *   pinch, double tap   -> zoom a still; one finger then moves it
+   * Touch only: a mouse keeps clicks and the arrows.
+   */
+  const win = el.ownerDocument.defaultView ?? window;
+  const pts = new Map<number, { x: number; y: number }>();
+  let swipeFrom: { x: number; y: number; t: number } | null = null;
+  let zoom = { s: 1, x: 0, y: 0 };
+  let pinch: { d: number; s: number } | null = null;
+  let lastTap = 0;
+
+  function stillEl(): HTMLImageElement | null {
+    return el.querySelector<HTMLImageElement>('.vs-inspect__stage img');
+  }
+  function paintZoom(): void {
+    const img = stillEl();
+    if (img) img.style.transform = zoom.s === 1 ? '' : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`;
+    el.classList.toggle('vs-inspect--zoomed', zoom.s > 1);
+  }
+  function zoomReset(): void {
+    zoom = { s: 1, x: 0, y: 0 };
+    pinch = null;
+    paintZoom();
+  }
+
+  el.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch') return;
+    const target = e.target as HTMLElement;
+    const stage = target.closest('.vs-inspect__stage');
+    // The arrows, the players' own controls and the trim keep their taps.
+    if (!stage || target.closest('button, audio, [data-trim]')) return;
+    if (target.closest('video') && e.clientY > stage.getBoundingClientRect().bottom - 64) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) swipeFrom = { x: e.clientX, y: e.clientY, t: performance.now() };
+    if (pts.size === 2 && stillEl()) {
+      const [a, b] = [...pts.values()];
+      pinch = { d: Math.max(1, Math.hypot(a!.x - b!.x, a!.y - b!.y)), s: zoom.s };
+      swipeFrom = null;
+    }
+  });
+  el.addEventListener('pointermove', e => {
+    const prev = pts.get(e.pointerId);
+    if (!prev) return;
+    const p = { x: e.clientX, y: e.clientY };
+    pts.set(e.pointerId, p);
+    if (pinch && pts.size >= 2) {
+      const [a, b] = [...pts.values()];
+      zoom.s = Math.min(5, Math.max(1, pinch.s * Math.hypot(a!.x - b!.x, a!.y - b!.y) / pinch.d));
+      if (zoom.s === 1) { zoom.x = 0; zoom.y = 0; }
+      paintZoom();
+    } else if (zoom.s > 1 && pts.size === 1) {
+      // Zoomed in, one finger looks around the picture instead of swiping.
+      zoom.x += p.x - prev.x;
+      zoom.y += p.y - prev.y;
+      paintZoom();
+    }
+  });
+  const onStageUp = (e: PointerEvent) => {
+    if (!pts.delete(e.pointerId) || pts.size) return;
+    const from = swipeFrom;
+    swipeFrom = null;
+    if (pinch) { pinch = null; return; }
+    if (!from || e.type !== 'pointerup') return;
+    const dx = e.clientX - from.x;
+    const dy = e.clientY - from.y;
+    const now = performance.now();
+    const quick = now - from.t < 700;
+    const tap = Math.hypot(dx, dy) < 8;
+    if (zoom.s > 1) {
+      // Zoomed: a double tap goes back to the whole picture; drags only look around.
+      if (tap && now - lastTap < 300) { zoomReset(); lastTap = 0; } else if (tap) lastTap = now;
+      return;
+    }
+    // A flick, or a slow drag a third of the screen across (or down).
+    const far = Math.abs(dx) > win.innerWidth / 3;
+    if ((quick || far) && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4) { page(dx < 0 ? 1 : -1); return; }
+    if ((quick || dy > win.innerHeight / 4) && dy > 90 && dy > Math.abs(dx) * 1.4) { close(); return; }
+    if (tap && stillEl()) {
+      if (now - lastTap < 300) {
+        // Double tap: 2.5x about the point tapped.
+        const box = stillEl()!.getBoundingClientRect();
+        const cx = e.clientX - (box.left + box.width / 2);
+        const cy = e.clientY - (box.top + box.height / 2);
+        zoom = { s: 2.5, x: -cx * 1.5, y: -cy * 1.5 };
+        paintZoom();
+        lastTap = 0;
+      } else lastTap = now;
+    }
+  };
+  el.addEventListener('pointerup', onStageUp);
+  el.addEventListener('pointercancel', onStageUp);
+
   // ── ways in ───────────────────────────────────────────────────────────────
 
   /**
@@ -896,9 +1015,46 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
   };
   container.addEventListener('voidspace-open-block', onOpenBlock);
 
-  /** Build the viewer's target from a loose canvas block. Null when the block is
-   *  not media, or its link is gone. */
+  /**
+   * EVERY PICTURE, CLIP AND SOUND ON THE CANVAS, in reading order (top to
+   * bottom, then left to right), so the arrows and a swipe walk the board the
+   * way the eye does (28 Nov 2026: "slide between different media on board").
+   */
+  function canvasRow(): ShotMedia[] {
+    const found: Array<{ m: ShotMedia; x: number; y: number }> = [];
+    for (const flavour of ['affine:image', 'affine:attachment']) {
+      for (const block of board.store.getBlocksByFlavour(flavour)) {
+        const m = canvasItem(block.id);
+        if (!m) continue;
+        let x = 0;
+        let y = 0;
+        try {
+          const raw = (block.model.props as { xywh?: string }).xywh;
+          if (typeof raw === 'string') [x, y] = JSON.parse(raw) as [number, number];
+        } catch { /* unplaced: it goes first */ }
+        found.push({ m, x, y });
+      }
+    }
+    // Cards whose tops are within 40 units share a row, so a ragged grid still
+    // reads left to right.
+    found.sort((a, b) => (Math.abs(a.y - b.y) < 40 ? a.x - b.x : a.y - b.y));
+    return found.map(f => f.m);
+  }
+
   function openCanvasBlock(id: string): boolean {
+    const media = canvasItem(id);
+    if (!media) return false;
+    const row = canvasRow();
+    const index = row.findIndex(m => m.id === id);
+    void open(index >= 0
+      ? { shotId: '', media: row[index]!, siblings: row, index }
+      : { shotId: '', media });
+    return true;
+  }
+
+  /** The viewer's item for a loose canvas block. Null when the block is not
+   *  media, or its link is gone. */
+  function canvasItem(id: string): ShotMedia | null {
     const model = board.store.getBlock(id)?.model;
     const meta = readBlockMeta(board.doc, id) ?? {};
     const props = (model?.props ?? {}) as { sourceId?: string; type?: string; name?: string };
@@ -916,7 +1072,7 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
         : model?.flavour === 'affine:attachment'
           ? (mime.startsWith('image/') ? 'image' : mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : undefined)
           : undefined);
-    if (!kind) return false;
+    if (!kind) return null;
     /**
      * WHERE THE FULL-QUALITY FILE IS. A Library image names its url (in the
      * `vsmedia:` ref or meta); a LOCAL one — dropped, pasted, added from Files —
@@ -927,16 +1083,12 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
      */
     const local = sourceId && !ref ? `vs-local:${encodeURIComponent(sourceId)}` : '';
     const src = ref?.src || meta.originalUrl || local;
-    if (!src) return false;
-    void open({
-      shotId: '',
-      media: {
-        id, kind, role: 'reference',
-        src, url: meta.originalUrl || src, name: meta.name || props.name || kind,
-        ...(ref?.poster ? { poster: ref.poster } : {}),
-      },
-    });
-    return true;
+    if (!src) return null;
+    return {
+      id, kind, role: 'reference',
+      src, url: meta.originalUrl || src, name: meta.name || props.name || kind,
+      ...(ref?.poster ? { poster: ref.poster } : {}),
+    };
   }
 
   /**
@@ -964,6 +1116,9 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
     el.remove();
   };
 }
+
+const INFO_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
+  stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.2v3.6M8 5.1v.1"/></svg>`;
 
 const DOWNLOAD_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor"
   stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg>`;

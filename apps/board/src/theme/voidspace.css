@@ -1329,6 +1329,67 @@ editor-host {
 .vs-inspect__page--prev { left: 10px; }
 .vs-inspect__page--next { right: 10px; }
 
+/* ── On a phone: the media is the screen (28 Nov 2026: "when I double tap on
+   image or media on board I'm seeing this, rather on mobile show full media
+   ... slide between different media ... like a pro") ───────────────────────
+   Edge to edge on black, arrows always visible and thumb sized, a counter,
+   swipe to page or close and pinch to zoom (ui/media-inspector.ts). The prompt
+   and the fields slide up from the bottom behind the (i) button instead of
+   taking the screen. */
+.vs-inspect__info { display: none; }
+.vs-inspect__stage img { transition: transform 0.12s ease-out; transform-origin: center; }
+
+@media (max-width: 640px), (pointer: coarse) and (max-width: 900px) {
+  .vs-inspect__scrim { background: #000; backdrop-filter: none; }
+  .vs-inspect__box {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    gap: 0;
+    padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
+  }
+  .vs-inspect__box header { padding: 8px 10px; gap: 8px; }
+  .vs-inspect__box header button { width: 40px; height: 40px; border-radius: 12px; font-size: 15px; }
+  .vs-inspect__box header button svg { width: 18px; height: 18px; }
+  .vs-inspect__info { display: block; }
+  .vs-inspect__info[aria-pressed="true"] { background: rgba(255, 255, 255, 0.28); color: #fff; }
+  .vs-inspect__body { position: relative; flex-direction: column; gap: 0; }
+  .vs-inspect__main { gap: 6px; }
+  /* Swipes and pinches belong to the viewer, not to the page behind it. */
+  .vs-inspect__stage { border-radius: 0; touch-action: none; }
+  .vs-inspect__page {
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    opacity: 0.9;
+    font-size: 28px;
+    background: rgba(20, 24, 32, 0.6);
+  }
+  .vs-inspect__page--prev { left: 8px; }
+  .vs-inspect__page--next { right: 8px; }
+  .vs-inspect--zoomed .vs-inspect__page { opacity: 0; pointer-events: none; }
+  .vs-trim { padding: 0 12px 8px; }
+  /* The details: a sheet over the bottom of the media, scrolled on its own. */
+  .vs-inspect .vs-inspect__side {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-width: none;
+    max-height: 58%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 18px 18px 0 0;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.5);
+    transform: translateY(105%);
+    transition: transform 0.22s ease;
+    z-index: 3;
+  }
+  .vs-inspect--info .vs-inspect__side { transform: none; }
+}
+
 /* ── What a take offers ───────────────────────────────────────────────────
    The take panel has no fields, so its actions sit where the fields would and
    are the first thing read. Pushed to the bottom on a tall dialog would put the

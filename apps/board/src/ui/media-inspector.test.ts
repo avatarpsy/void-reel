@@ -427,6 +427,35 @@ describe('double-clicking a local picture on the canvas', () => {
     expect(stageSrc()).toBe('https://example.test/engineer45.jpg');
   });
 
+  it('walks every picture on the board in reading order, with the arrows and a swipe', async () => {
+    // Founder, 28 Nov 2026: "slide between different media on board like arrow buttons".
+    const at = (x: number, y: number, name: string) => {
+      const id = placeLocal('affine:image', { sourceId: `vsmedia:${name}`, xywh: `[${x},${y},200,200]` });
+      writeBlockMeta(board.doc, id, { kind: 'image', name, originalUrl: `https://example.test/${name}.jpg` });
+      return id;
+    };
+    at(600, 0, 'b');
+    const first = at(0, 10, 'a');   // same row as b, further left
+    at(0, 400, 'c');
+
+    expect(await dblclick(first)).toBe(true);
+    const name = () => dialog()!.querySelector('.vs-inspect__name')!.textContent;
+    expect(dialog()!.querySelector('.vs-inspect__count')!.textContent).toBe('1 / 3');
+    (dialog()!.querySelector('[data-page="1"]') as HTMLButtonElement).click();
+    await settle();
+    expect(name()).toBe('b');
+
+    const stage = dialog()!.querySelector('.vs-inspect__stage') as HTMLElement;
+    const touch = (type: string, x: number) => stage.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, pointerType: 'touch', pointerId: 7, clientX: x, clientY: 300,
+    }));
+    touch('pointerdown', 300);
+    touch('pointermove', 200);
+    touch('pointerup', 120);   // a quick swipe left: the next one
+    await settle();
+    expect(name()).toBe('c');
+  });
+
   it('leaves a non-media block to the editor', async () => {
     const id = board.store.addBlock('affine:note', { xywh: '[0,0,100,100]', index: 'a2' }, board.pageId);
     expect(await dblclick(id)).toBe(false);

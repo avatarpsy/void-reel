@@ -29,7 +29,7 @@
  *   one finger drag inside a scrolling panel          → scrolls that panel
  *   one finger on the current selection               → BlockSuite (move/resize)
  *   one finger with a drawing tool                    → BlockSuite (draw)
- *   hold still ~0.35 s, then drag                     → BlockSuite: moves the
+ *   hold still ~0.5 s, then drag                      → BlockSuite: moves the
  *                                                       card held, box-selects
  *                                                       on empty canvas, selects
  *                                                       text in a document
@@ -50,8 +50,11 @@ import type { MountedBoard } from '../blocksuite/editor';
 
 /** Past this, a one-finger touch is a pan and not a tap. */
 const SLOP_PX = 6;
-/** Held this long without moving, a finger picks up what is under it. */
-const HOLD_MS = 350;
+/** Held this long without moving, a finger picks up what is under it.
+ *  500 ms, iOS's own long press: at 350 ms a finger that rested a moment before
+ *  dragging down picked up the card instead of moving the board (28 Nov 2026,
+ *  "I'm having a hard time dragging down on mobile"). */
+const HOLD_MS = 500;
 /** Below this release speed (px/ms) a pan just stops; above it, it glides. */
 const FLING_MIN = 0.25;
 /** Per-16ms decay of a glide. 0.95 ≈ the feel of a native scroll view. */
@@ -302,7 +305,24 @@ export function installTouchGestures(board: MountedBoard, container: HTMLElement
     if ((e.target as Element | null)?.closest?.('editor-host, .affine-edgeless-viewport')) e.preventDefault();
   };
 
+  /**
+   * THE PAGE MUST NOT TAKE THE DRAG. `preventDefault` on a pointer move does not
+   * stop scrolling on iOS; only `touch-action` or a cancelled `touchmove` does.
+   * The board is an iframe inside a page, so a downward drag the canvas did not
+   * swallow went on to that page: it bounced, pulled to refresh, or in an in-app
+   * browser started closing the sheet, and the pan stalled under the finger.
+   * Every finger on the canvas is ours (we pan, scroll panels and pinch here),
+   * so its touchmove is cancelled. Pointer events still arrive.
+   */
+  const onTouchMove = (e: TouchEvent) => {
+    const t = e.target as Element | null;
+    if (!t?.closest?.('editor-host, .affine-edgeless-viewport')) return;
+    if (t.closest('input, textarea, select, video, audio')) return;
+    if (e.cancelable) e.preventDefault();
+  };
+
   container.addEventListener('pointerdown', onDown, true);
+  doc.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
   win.addEventListener('pointermove', onMove, { capture: true, passive: false });
   win.addEventListener('pointerup', onUp, true);
   win.addEventListener('pointercancel', onUp, true);
@@ -316,6 +336,7 @@ export function installTouchGestures(board: MountedBoard, container: HTMLElement
     stopGlide();
     clearHold();
     container.removeEventListener('pointerdown', onDown, true);
+    doc.removeEventListener('touchmove', onTouchMove, true);
     win.removeEventListener('pointermove', onMove, true);
     win.removeEventListener('pointerup', onUp, true);
     win.removeEventListener('pointercancel', onUp, true);
