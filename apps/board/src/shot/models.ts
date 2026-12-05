@@ -227,6 +227,11 @@ export interface SlotSupport {
  * because a fetch has not landed is worse than one that lets the user work and
  * warns later — and the warning path still exists.
  */
+/** Whether a motion clip (a video reference) reaches this model. */
+export function takesMotionClip(caps: ModelCaps): boolean {
+  return typeof caps.maxRefVideos === 'number' ? caps.maxRefVideos > 0 : caps.usesReferenceTags;
+}
+
 export function slotSupport(caps: ModelCaps | null, role: string): SlotSupport {
   const ok: SlotSupport = { supported: true, why: '' };
   if (!caps) return ok;
@@ -246,11 +251,13 @@ export function slotSupport(caps: ModelCaps | null, role: string): SlotSupport {
           + 'model that takes one if the shot has to land on a specific image.',
       };
     case 'motionRef':
-      return caps.usesReferenceTags ? ok : {
+      // A motion clip is a VIDEO REFERENCE, so the model's clip-reference count
+      // decides it (MAGI-2 takes 5 without reading @-tags). Only an older parent
+      // that never sent the count falls back to the tag rule.
+      return takesMotionClip(caps) ? ok : {
         supported: false,
-        why: `${caps.label} does not read tagged references, so there is no way to point at a `
-          + 'motion reference from the prompt. Describe the move in SHOT instead, or pick a '
-          + 'model that reads @-tags.',
+        why: `${caps.label} takes no clips as references, so a motion clip here would not be `
+          + 'sent. Describe the move in What happens instead, or pick a model that takes clips.',
       };
     default:
       return ok;
@@ -577,7 +584,8 @@ export function checkShot(
           + 'Use a model that supports one, or make it a plain reference.',
       });
     }
-    if (m.role === 'motionRef' && !caps.usesReferenceTags) {
+    // With a known clip count, the ceiling warning below says it better.
+    if (m.role === 'motionRef' && caps.maxRefVideos === undefined && !caps.usesReferenceTags) {
       out.push({
         mediaId: m.id,
         message: `${caps.label} does not read tagged references, so this motion reference `
@@ -686,4 +694,320 @@ export function referenceTag(
       : 'Audio';
   const n = media.filter(m => m.kind === target.kind).findIndex(m => m.id === mediaId) + 1;
   return n > 0 ? `@${slot}${n}` : '';
+}
+
+// ── THE SHOT CARD'S OWN READING OF A MODEL ──────────────────────────────────
+//
+// The card shows only what the chosen model can take, so every decision about
+// what to draw lives here, as small pure functions the tests can pin, rather
+// than as conditions scattered through the template.
+//
+// The contract fields (`inputModes`, `textOnly`, the reference ceilings) are
+// optional on `ModelCaps`, so a parent page that does not send them yet gets
+// the safe answer: everything mixes, nothing is assumed about text-only.
+
+export type CardInputMode = 'frames' | 'refs';
+
+/** 'framesOrRefs' when the card has to offer a Frames | References switch. */
+export function inputModesOf(caps: ModelCaps | null): 'mixed' | 'framesOrRefs' {
+  return caps?.inputModes === 'framesOrRefs' ? 'framesOrRefs' : 'mixed';
+}
+
+/** True when the model can make a clip from words alone. */
+export function isTextOnly(caps: ModelCaps | null): boolean {
+  return caps?.textOnly === true;
+}
+
+/** Whether the model takes an opening frame. Unknown model: yes. */
+export function takesFirstFrame(caps: ModelCaps | null): boolean {
+  return !caps || caps.deliveryModes.includes('first-frame');
+}
+
+/** Whether the model takes a closing frame. Unknown model: yes. */
+export function takesLastFrame(caps: ModelCaps | null): boolean {
+  return !caps || !!caps.supportsLastFrame;
+}
+
+export type RefKindOfMedia = 'image' | 'video' | 'audio';
+
+/**
+ * How many of this kind the model takes as references. `undefined` when the
+ * parent never said (older host), which the card treats as "don't judge".
+ */
+export function refLimit(caps: ModelCaps | null, kind: RefKindOfMedia): number | undefined {
+  if (!caps) return undefined;
+  const v = kind === 'image' ? caps.maxRefImages : kind === 'video' ? caps.maxRefVideos : caps.maxRefAudios;
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+/** The kinds a reference tray may offer for this model, in tray order. */
+export function refKindsTaken(caps: ModelCaps | null): RefKindOfMedia[] {
+  const kinds: RefKindOfMedia[] = ['image', 'video', 'audio'];
+  // Nothing known about ceilings at all: offer everything rather than nothing.
+  if (!caps || kinds.every(k => refLimit(caps, k) === undefined)) {
+    return caps && !caps.deliveryModes.includes('reference') && !caps.usesReferenceTags
+      ? []
+      : kinds;
+  }
+  return kinds.filter(k => (refLimit(caps, k) ?? 0) > 0);
+}
+
+/** True for media that is laid into the edit rather than handed to the model. */
+export function isEditOnlyAudio(m: { kind: string; role: string }): boolean {
+  return m.kind === 'audio' && (m.role === 'sfx' || m.role === 'bgm');
+}
+
+/** True for a role that fills a frame slot. */
+export function isFrameRole(role: string): boolean {
+  return role === 'firstFrame' || role === 'lastFrame';
+}
+
+/**
+ * Frames or references, for a shot on a 'framesOrRefs' model. `null` on a model
+ * that mixes them, where both are shown and there is nothing to choose.
+ *
+ * Unchosen resolves from what the shot holds: frames win if there are any, then
+ * references, then frames (the common way to start a shot).
+ */
+export function resolveInputMode(
+  shot: { inputMode?: string; media: ReadonlyArray<{ kind: string; role: string }> },
+  caps: ModelCaps | null,
+): CardInputMode | null {
+  if (inputModesOf(caps) !== 'framesOrRefs') return null;
+  if (shot.inputMode === 'frames' || shot.inputMode === 'refs') return shot.inputMode;
+  if (shot.media.some(m => isFrameRole(m.role))) return 'frames';
+  if (shot.media.some(m => !isFrameRole(m.role) && !isEditOnlyAudio(m))) return 'refs';
+  return 'frames';
+}
+
+/**
+ * THE MEDIA THAT WILL ACTUALLY GO TO THE MODEL, given the mode.
+ *
+ * One rule for the card (what it counts and warns about) and the generation
+ * request (what it sends), so the card never promises a reference the request
+ * leaves out. Edit-only audio (effects, music) never goes to the model.
+ * Mirrors `board-shot-gen-input` in agent/rpc.ts.
+ */
+export function sentMedia<T extends { kind: string; role: string }>(
+  shot: { inputMode?: string; media: ReadonlyArray<T> },
+  caps: ModelCaps | null,
+): T[] {
+  const mode = resolveInputMode(shot, caps);
+  return shot.media.filter(m => {
+    if (isEditOnlyAudio(m)) return false;
+    // The scene's narration or dialogue still rides in frames mode: it sizes
+    // the clip (same rule as board-shot-gen-input).
+    if (mode === 'frames') return isFrameRole(m.role) || m.role === 'narration' || m.role === 'dialogue';
+    if (mode === 'refs') return !isFrameRole(m.role);
+    return true;
+  });
+}
+
+/** Seconds offered as chips. The model's own list, or a short spread of its range. */
+export function lengthChoices(caps: ModelCaps | null): number[] {
+  if (!caps) return [4, 5, 6, 8, 10];
+  if (caps.allowedDurations.length) return [...caps.allowedDurations].sort((a, b) => a - b);
+  const lo = Math.max(1, Math.ceil(caps.minDurationSec || 1));
+  const hi = Math.max(lo, Math.floor(caps.maxDurationSec || lo));
+  if (hi - lo <= 11) return Array.from({ length: hi - lo + 1 }, (_, i) => lo + i);
+  const nice = [lo, 5, 6, 8, 10, 12, 15, 20, 25, 30, 45, 60, 90, 120, hi];
+  return [...new Set(nice.filter(n => n >= lo && n <= hi))].sort((a, b) => a - b);
+}
+
+/** Lengths offered for a graphic, which renders exactly as long as it is told. */
+export const GRAPHIC_LENGTHS: readonly number[] = [3, 4, 5, 6, 8, 10, 12, 15, 20];
+
+/** The price rate for a model, as the sheet shows it: "11.5 cr/s", "40 cr a clip", "Free". */
+export function priceLine(caps: ModelCaps | null, resolution = ''): string {
+  if (!caps) return '';
+  if (caps.local) return 'Free';
+  const rates = caps.pricePerSec ?? {};
+  const rate = rates[resolution] ?? Object.values(rates)[0];
+  if (typeof rate === 'number' && rate > 0) {
+    return `${rate >= 100 ? Math.round(rate) : Math.round(rate * 10) / 10} cr/s`;
+  }
+  if (typeof caps.credits === 'number' && caps.credits > 0) return `${Math.round(caps.credits)} cr a clip`;
+  return '';
+}
+
+/** One plain line about a model: "Up to 30 s, 1080p, with its own sound". */
+export function modelLine(caps: ModelCaps): string {
+  if (caps.local && !caps.local.ready) return caps.local.missing || `Not set up on ${caps.local.nodeName} yet`;
+  const parts = [`Up to ${caps.maxDurationSec} s`];
+  const res = caps.resolutions ?? [];
+  if (res.length) parts.push(res[res.length - 1]!);
+  parts.push(caps.nativeAudio || caps.nativeDialogue ? 'with its own sound' : 'no sound');
+  if (caps.locked) parts.push('needs Plus');
+  return parts.join(', ');
+}
+
+/** A price for the Generate button: "74 cr", "Free", or '' when unknown. */
+export function buttonPrice(credits: number | null): string {
+  if (credits === null) return '';
+  if (credits === 0) return 'Free';
+  return `${credits < 10 ? Math.round(credits * 10) / 10 : Math.round(credits)} cr`;
+}
+
+/** `'16:9'` → 1.777…, or null for anything that is not a ratio. */
+export function ratioOf(aspect: string): number | null {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*[:x/]\s*(\d+(?:\.\d+)?)\s*$/.exec(aspect || '');
+  if (!m) return null;
+  const w = Number(m[1]);
+  const h = Number(m[2]);
+  return w > 0 && h > 0 ? w / h : null;
+}
+
+/** The option closest in shape to a picture's own ratio. */
+export function closestAspect(ratio: number, options: readonly string[]): string {
+  let best = '';
+  let gap = Infinity;
+  for (const o of options) {
+    const r = ratioOf(o);
+    if (!r) continue;
+    const d = Math.abs(Math.log(r) - Math.log(ratio));
+    if (d < gap) { gap = d; best = o; }
+  }
+  return best;
+}
+
+function shapeWord(ratio: number): string {
+  if (ratio > 1.08) return 'wide';
+  if (ratio < 0.92) return 'tall';
+  return 'square';
+}
+
+/** What the card offers to fix a note with. */
+export type NoteFix =
+  | { kind: 'aspect'; value: string }
+  | { kind: 'duration'; value: number }
+  | { kind: 'remove'; mediaId: string };
+
+/** One problem, in one plain sentence, with at most one fix. */
+export interface CardNote {
+  text: string;
+  fix?: NoteFix & { label: string };
+}
+
+const KIND_NOUN: Record<RefKindOfMedia, [string, string]> = {
+  image: ['picture', 'pictures'],
+  video: ['clip', 'clips'],
+  audio: ['sound', 'sounds'],
+};
+
+/**
+ * WHAT IS WRONG WITH THIS SHOT, said the way the card says it: short, plain,
+ * and with the one action that fixes it.
+ *
+ * `checkShot` stays as it is for the agent, which wants the full reasoning. The
+ * card needs a sentence a person reads in a glance, and only problems that
+ * apply to what will actually be SENT (`sentMedia`), so a reference parked for
+ * the other mode is not reported as a problem.
+ */
+export function cardNotes(
+  shot: {
+    model: string;
+    durationSec: number;
+    aspect?: string;
+    inputMode?: string;
+    media: ReadonlyArray<{ id: string; kind: string; role: string }>;
+  },
+  caps: ModelCaps | null,
+  firstFrameRatio: number | null = null,
+): CardNote[] {
+  if (!caps) return [];
+  const out: CardNote[] = [];
+  const name = caps.label;
+
+  if (caps.local && !caps.local.ready) {
+    out.push({ text: `${name} is not ready on ${caps.local.nodeName}. ${caps.local.missing || 'It needs setting up first.'}` });
+  }
+
+  const sent = sentMedia(shot, caps);
+
+  // The first frame's shape against the shot's.
+  const first = sent.find(m => m.role === 'firstFrame' && m.kind === 'image');
+  const options = caps.aspectRatios ?? [];
+  const shotAspect = aspectFor({ aspect: shot.aspect, model: shot.model }, caps);
+  const shotRatio = ratioOf(shotAspect);
+  if (first && firstFrameRatio && shotRatio
+      && Math.abs(Math.log(firstFrameRatio) - Math.log(shotRatio)) > 0.12) {
+    const near = closestAspect(firstFrameRatio, options);
+    const nearLabel = near && Math.abs(Math.log(ratioOf(near)!) - Math.log(firstFrameRatio)) < 0.12
+      ? ` (${near})` : '';
+    out.push({
+      text: `The first frame is ${shapeWord(firstFrameRatio)}${nearLabel} but this shot is ${shotAspect}.`,
+      ...(near && near !== shotAspect
+        ? { fix: { kind: 'aspect' as const, value: near, label: 'Use the picture’s shape' } }
+        : {}),
+    });
+  }
+
+  const last = sent.find(m => m.role === 'lastFrame');
+  if (last && !caps.supportsLastFrame) {
+    out.push({
+      text: `${name} can't use a last frame, so this one won't be sent.`,
+      fix: { kind: 'remove', mediaId: last.id, label: 'Remove it' },
+    });
+  }
+
+  for (const kind of ['image', 'video', 'audio'] as const) {
+    const max = refLimit(caps, kind);
+    if (max === undefined) continue;
+    const of = sent.filter(m => m.kind === kind);
+    if (of.length <= max) continue;
+    const [one, many] = KIND_NOUN[kind];
+    const extra = of[of.length - 1]!;
+    out.push(max === 0
+      ? {
+          text: `${name} can't use ${many}, so ${of.length === 1 ? 'this one' : `these ${of.length}`} won't be sent.`,
+          fix: { kind: 'remove', mediaId: extra.id, label: of.length === 1 ? 'Remove it' : 'Remove one' },
+        }
+      : {
+          text: `${name} takes ${max} ${max === 1 ? one : many} and this shot has ${of.length}. The last ${
+            of.length - max === 1 ? 'one' : of.length - max} won't be sent.`,
+          fix: { kind: 'remove', mediaId: extra.id, label: 'Remove the last one' },
+        });
+  }
+
+  if (shot.durationSec > 0 && shot.durationSec > caps.maxDurationSec) {
+    out.push({
+      text: `${name} makes clips up to ${caps.maxDurationSec} s.`,
+      fix: { kind: 'duration', value: snapDuration(caps, caps.maxDurationSec), label: `Use ${snapDuration(caps, caps.maxDurationSec)} s` },
+    });
+  }
+
+  return out;
+}
+
+/**
+ * Why a dropped item cannot be used by this model, in one line — or '' when it
+ * can. Shown as a toast the moment something lands on a card, so nobody finds
+ * out from a finished clip.
+ */
+export function dropRefusal(
+  shot: { inputMode?: string; media: ReadonlyArray<{ id: string; kind: string; role: string }> },
+  item: { id: string; kind: string; role: string },
+  caps: ModelCaps | null,
+): string {
+  if (!caps || isEditOnlyAudio(item)) return '';
+  const kind = item.kind as RefKindOfMedia;
+  const mode = resolveInputMode(shot, caps);
+  if (mode === 'frames' && !isFrameRole(item.role) && item.role !== 'narration' && item.role !== 'dialogue') {
+    return `Saved as a reference. ${caps.label} uses frames or references, not both: switch to References to use it.`;
+  }
+  if (mode === 'refs' && isFrameRole(item.role)) {
+    return `Saved as a frame. ${caps.label} uses frames or references, not both: switch to Frames to use it.`;
+  }
+  if (!isFrameRole(item.role)) {
+    const max = refLimit(caps, kind);
+    const [, many] = KIND_NOUN[kind] ?? ['item', 'items'];
+    if (max === 0) return `${caps.label} can't use ${many} as references, so this won't be sent.`;
+    if (max !== undefined) {
+      const sentOfKind = sentMedia(shot, caps).filter(m => m.kind === kind);
+      const at = sentOfKind.findIndex(m => m.id === item.id);
+      if (at >= max) return `${caps.label} takes up to ${max} ${many}, so this one won't be sent.`;
+    }
+  }
+  if (item.role === 'lastFrame' && !caps.supportsLastFrame) return `${caps.label} can't use a last frame.`;
+  return '';
 }

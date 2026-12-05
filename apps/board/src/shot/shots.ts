@@ -65,6 +65,8 @@ export interface ShotView {
   graphics: ShotGraphic[];
   /** Which screenplay scene this shot covers. '' when off-script. */
   sceneKey: string;
+  /** Frames or references, on a model that cannot mix them. '' = not chosen. */
+  inputMode: '' | 'frames' | 'refs';
   x: number;
 }
 
@@ -250,6 +252,8 @@ function viewOf(std: BlockStdScope, id: string, x: number): ShotView | null {
      */
     graphics: (p.graphics ?? []).map(g => ({ ...g, slots: { ...(g.slots ?? {}) } })),
     sceneKey: p.sceneKey ?? '',
+    // Boards made before the field have no key; '' lets the model decide.
+    inputMode: (p.inputMode === 'frames' || p.inputMode === 'refs') ? p.inputMode : '',
     x,
   };
 }

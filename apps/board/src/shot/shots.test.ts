@@ -532,9 +532,11 @@ describe('normaliseShotTitles', () => {
 });
 
 describe('which written boxes the card shows', () => {
-  it('always shows SHOT and NARRATION', () => {
+  it('always shows What happens; Narration only once it has words or was opened', () => {
     expect(isFieldShown('action', {}, false)).toBe(true);
-    expect(isFieldShown('voiceover', {}, true)).toBe(true);
+    expect(isFieldShown('voiceover', {}, true)).toBe(false);
+    expect(isFieldShown('voiceover', { voiceover: 'Hello' }, false)).toBe(true);
+    expect(isFieldShown('voiceover', {}, false, new Set(['voiceover']))).toBe(true);
   });
 
   it('shows YOUR LINES only when it holds text', () => {

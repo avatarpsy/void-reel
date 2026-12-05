@@ -18,6 +18,7 @@
  * That one rule is what makes the panel usable without breaking the canvas.
  */
 import { GfxBlockComponent } from '@blocksuite/std';
+import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 import { css, html, nothing } from 'lit';
 import { state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -30,17 +31,18 @@ import {
   focusField,
   takeCaret,
 } from '../ui/field-caret';
+import { toast } from '../ui/toast';
 import { blockScrollWheel, claimScrollWheel } from '../ui/wheel';
 import {
   FIELD_SPECS, isFieldShown, REF_KIND_LABEL, roleLabel, SHOT_KIND_HINT, SHOT_KIND_LABEL, SHOT_KINDS,
-  checkGraphic, chosenTake, formatTime, isTimed, rolesFor, takeAsMedia, takeThumb, trimWindow,
+  checkGraphic, chosenTake, formatTime, isTimed, readyTakes, rolesFor, takeAsMedia, takeThumb, trimWindow,
   type MediaRole, type ShotBlockModel, type ShotGraphic, type ShotKind, type ShotMedia,
   type ShotTake,
 } from './model';
 import { allBlocks, findBlock, onBlockCatalogue, searchBlocks, type BlockInfo } from './blocks';
 import { ASSET_DRAG_TYPE, type AssetDragEntity } from './drop';
 import {
-  addGraphic, chooseTake, removeGraphic, removeTake, reorderGraphic, setShotFields,
+  addGraphic, chooseTake, removeGraphic, removeTake, reorderGraphic, setMediaRole, setShotFields,
   shotNumberOf, updateGraphic,
 } from './shots';
 import { onTakeProgress, setTakeProgress, takeProgress } from './take-progress';
@@ -48,8 +50,11 @@ import { resolveLayerSlots, resolveSlots, slotFills } from './slots';
 import { readParsed } from './screenplay-doc';
 import { lazyBlockPreview, openBlockLightbox, type LazyPreview } from '@openreel/asset-browser';
 import {
-  allModels, aspectFor, capChips, checkShot, effectiveModel, estimateShotCredits,
-  formatCredits, onModelCatalogue, referenceTag, resolutionFor, slotSupport, snapDuration,
+  allModels, aspectFor, buttonPrice, cardNotes, checkShot, dropRefusal, effectiveModel, findModel,
+  estimateShotCredits, GRAPHIC_LENGTHS, inputModesOf, isEditOnlyAudio, isFrameRole, isTextOnly,
+  lengthChoices, modelLine, onModelCatalogue, plannedSeconds, priceLine, referenceTag, refKindsTaken,
+  refLimit, resolutionFor, resolveInputMode, sentMedia, snapDuration, takesFirstFrame, takesLastFrame,
+  type CardInputMode, type CardNote, type ModelCaps, type NoteFix, type RefKindOfMedia,
 } from './models';
 
 /** The form controls on this card, for the no-render-under-the-caret rule. See
@@ -64,19 +69,19 @@ const FORM_FIELDS = /^(INPUT|TEXTAREA|SELECT)$/;
  * is what a person expects of any object on any board.
  *
  * Deliberately a list of what CLAIMS the gesture rather than a list of what does
- * not. The card grows controls; it does not grow new kinds of nothing. A missing
- * entry here makes one control feel dead — visible, reportable, one line to fix.
- * The inverse list would make a whole card undraggable the moment anybody added
- * a `<div>`, and nobody would know why.
+ * not. A missing entry here makes one control feel dead — visible, reportable,
+ * one line to fix. The inverse list would make a whole card undraggable the
+ * moment anybody added a `<div>`.
  */
 const CLAIMS_POINTER = [
   'button', 'input', 'textarea', 'select', 'a[href]',
   '[contenteditable]',
   '.tile',            // a reference — click opens it, drag moves it
-  '.take',            // a result — same
+  '.take',            // a result — click chooses it, drag copies it out
   '.field',           // the written boxes place their own caret
+  '.shot__frame:not(.shot__frame--empty)',   // click to watch the take
   '.shot__preview',   // a graphic's live composition
-  '.shot__seq',       // the scene pill
+  '.shot__scene',     // the scene line
 ].join(',');
 
 /** The order a model receives references in — see the note in `screenplay.ts`.
@@ -87,65 +92,104 @@ const ROLE_ORDER: MediaRole[] = [
   'reference', 'sfx', 'bgm',
 ];
 
-/** Lanes, in the order a shot is thought about: looks, moves, sounds. */
 /**
- * THE LANES ARE REFERENCES, and the labels now say so.
- *
- * They read IMAGES / VIDEO / MUSIC & SFX, which named the MEDIUM and left the
- * job unsaid — so a lane looked like an attachment list, somewhere to keep files
- * that belong to this shot. It is not. Everything in these rows is an INPUT to
- * the generation: on a model that reads @-tags each one can be pointed at from
- * the prompt by name ("she turns, like @Video1"), and on a model that does not
- * they are still the reference set the picture is built from.
- *
- * Naming them REFS is the difference between "files I put here" and "what this
- * shot is made of".
+ * A graphic's generic wells, for a block that declares no media slots of its
+ * own (the baked-in designs). A block that declares slots gets those instead.
  */
-const LANES = [
-  { id: 'image', label: 'IMAGE REFS', empty: 'Drop stills here' },
-  { id: 'video', label: 'VIDEO REFS', empty: 'Drop clips here' },
-  { id: 'audio', label: 'MUSIC & SFX REFS', empty: 'Drop audio here' },
-] as const;
-
-/**
- * A GRAPHIC GETS ONE LANE, NOT THREE.
- *
- * Two reasons, and they agree. The card is a fixed-size canvas object, and a
- * graphic spends 190px of it showing the composition — three lanes plus that
- * does not fit, and what "does not fit" looked like was the IMAGES label
- * printing on top of the BACKGROUND well.
- *
- * And it is the right split anyway: on a composition the media that MATTER are
- * the ones filling its slots, which are shown above in their own wells. What is
- * left over is a reference the user parked on the scene — a mood board still, a
- * track they are considering — and that is one list, not three empty rows.
- *
- * `kind: null` means "everything not in a slot", which is exactly the filter.
- */
-const GRAPHIC_LANES = [
-  { id: 'other', label: 'REFERENCES', empty: 'Drop anything else here' },
-] as const;
-
-/**
- * THE NAMED SLOTS, AND THEY DEPEND ON WHAT THE SHOT IS.
- *
- * A generated clip has a frame it opens on, a frame it ends on, and a move to
- * copy. A composition has none of those — it has a layout, with a background
- * and a place for a figure and a logo. Showing a graphic three video-model
- * slots is showing three controls that do nothing, and showing a clip a "logo"
- * slot is the same mistake pointed the other way.
- */
-const CLIP_SLOTS = [
-  { role: 'firstFrame', label: 'FIRST FRAME', hint: 'The frame it opens on' },
-  { role: 'lastFrame', label: 'LAST FRAME', hint: 'The frame it ends on' },
-  { role: 'motionRef', label: 'MOTION REF', hint: 'Copy this camera move' },
-] as const;
-
 const GRAPHIC_SLOTS = [
-  { role: 'background', label: 'BACKGROUND', hint: 'Full-bleed, behind the type' },
-  { role: 'figure', label: 'FIGURE', hint: 'The picture in the layout' },
-  { role: 'logo', label: 'LOGO', hint: 'Mark or wordmark' },
+  { role: 'background', label: 'Background' },
+  { role: 'figure', label: 'Figure' },
+  { role: 'logo', label: 'Logo' },
 ] as const;
+
+/** What the tray and the counts call each kind of reference. */
+const KIND_WORDS: Record<RefKindOfMedia, [string, string]> = {
+  image: ['picture', 'pictures'],
+  video: ['clip', 'clips'],
+  audio: ['sound', 'sounds'],
+};
+
+/** "pictures, clips or sounds" — only the kinds this model takes. */
+function trayWords(kinds: RefKindOfMedia[]): string {
+  const words = (kinds.length ? kinds : (['image', 'video', 'audio'] as RefKindOfMedia[]))
+    .map(k => KIND_WORDS[k][1]);
+  return words.length > 1 ? `${words.slice(0, -1).join(', ')} or ${words[words.length - 1]}` : words[0]!;
+}
+
+/**
+ * "INT. FARMHOUSE KITCHEN - EARLY MORNING" → "Farmhouse kitchen".
+ * The full heading stays in the tooltip; the card line is for recognising it.
+ */
+export function sceneName(heading: string): string {
+  const place = String(heading || '')
+    .replace(/^\s*(INT\.?\s*\/\s*EXT\.?|EXT\.?\s*\/\s*INT\.?|I\s*\/\s*E\.?|INT\.?|EXT\.?|EST\.?)\s+/i, '')
+    .split(/\s+[-–—]\s+/)[0]!
+    .trim()
+    .toLowerCase();
+  return place ? place.charAt(0).toUpperCase() + place.slice(1) : String(heading || '').trim();
+}
+
+/** 8 → "0:08". */
+function clock(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Picture url → width / height, measured once (0 while loading). */
+const RATIO_CACHE = new Map<string, number>();
+
+/**
+ * FAR ZOOM: below this the card shows only its picture, number and title.
+ *
+ * One watcher for the whole board, shared by every card (counted), writing two
+ * things on the root: the zoom as --vs-zoom (so the title can grow as the board
+ * shrinks and stay readable) and data-vs-shot-far. CSS does the rest, so a zoom
+ * gesture re-renders no card at all.
+ */
+const FAR_ZOOM = 0.4;
+let zoomUsers = 0;
+let zoomStop: (() => void) | null = null;
+
+function watchBoardZoom(std: ShotBlockComponent['std']): () => void {
+  zoomUsers += 1;
+  if (!zoomStop) {
+    try {
+      const gfx = std.get(GfxControllerIdentifier);
+      const root = document.documentElement;
+      let raf = 0;
+      let far: boolean | null = null;
+      const apply = () => {
+        raf = 0;
+        const z = gfx.viewport.zoom || 1;
+        root.style.setProperty('--vs-zoom', z.toFixed(3));
+        const isFar = z < FAR_ZOOM;
+        if (isFar !== far) {
+          far = isFar;
+          root.toggleAttribute('data-vs-shot-far', isFar);
+        }
+      };
+      const schedule = () => { if (!raf) raf = requestAnimationFrame(apply); };
+      const sub = gfx.viewport.viewportUpdated.subscribe(schedule);
+      apply();
+      zoomStop = () => {
+        if (raf) cancelAnimationFrame(raf);
+        try { sub.unsubscribe(); } catch { /* already gone */ }
+        root.removeAttribute('data-vs-shot-far');
+      };
+    } catch { /* no viewport (a headless test): cards stay full */ }
+  }
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    zoomUsers -= 1;
+    if (zoomUsers <= 0) {
+      zoomUsers = 0;
+      zoomStop?.();
+      zoomStop = null;
+    }
+  };
+}
 
 /**
  * When a layer plays, in words, on a card that does not know how long the shot
@@ -184,137 +228,72 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       width: 100%;
       height: 100%;
     }
+    /* NO BACKTICKS ANYWHERE IN THIS BLOCK: it is a css tagged template, and one
+       backtick in a comment ends it.
+
+       THE CARD READS TOP TO BOTTOM THE WAY A SHOT IS MADE: what you see, what
+       happens, what it starts from, then one line with the model and one
+       button. Everything else appears only when it is used. Text is at least
+       12px at 100% zoom; at far zoom only the picture, number and title show
+       (see the far-zoom rules at the end). */
     .shot {
       position: relative;
       display: flex;
       flex-direction: column;
       height: 100%;
       box-sizing: border-box;
-      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.12));
-      border-radius: 14px;
-      background: var(--vs-shot-bg, #ffffff);
-      box-shadow: 0 6px 24px rgba(15, 23, 42, 0.08);
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 16px;
+      background: var(--vs-shot-bg, #23262c);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.22);
       overflow: hidden;
-      font-family: var(--affine-font-family, Inter, sans-serif);
-      color: var(--vs-text, #1a1a2e);
+      font: 400 13px/1.45 var(--affine-font-family, Inter, sans-serif);
+      color: var(--vs-text, #f3f5f8);
     }
+    .shot *, .shot *::before, .shot *::after { box-sizing: border-box; }
 
-    /* THE DRAG HANDLE. Deliberately does NOT claim pointer events: the shot has
-       to move like any other object on the canvas, and the header is where a
-       person naturally grabs a card. */
+    /* THE DRAG HANDLE. Deliberately does NOT claim pointer events: the shot
+       moves like any other object, and the header is where a person grabs a
+       card. The scene line and the menu button claim their own. */
     .shot__head {
       display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 10px 14px;
-      border-bottom: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
-      background: var(--vs-shot-head, rgba(127, 140, 170, 0.08));
+      gap: 10px;
+      padding: 12px 12px 10px 14px;
       cursor: grab;
       flex: none;
     }
-    /* The sequence pill. Claims its own pointer events so it stays clickable
-       inside a header whose whole job is to be a drag handle. */
-    .shot__seq {
-      font: 600 9px/1 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      padding: 3px 7px;
-      border-radius: 999px;
-      border: 1px solid var(--vs-border, rgba(127, 140, 170, 0.34));
-      background: none;
-      color: var(--vs-text, #1a1a2e);
-      cursor: pointer;
-      flex: none;
-      white-space: nowrap;
-    }
-    .shot__seq:hover {
-      background: var(--vs-hover, rgba(127, 140, 170, 0.14));
-    }
-    .shot__seq--none {
-      color: var(--vs-muted, #94a3b8);
-      border-style: dashed;
-    }
-    /* The shot's scene was renamed or removed. Amber, not red: nothing is
-       broken and nothing is lost — it just needs re-pointing. */
-    .shot__seq--lost {
-      color: #b45309;
-      border-color: rgba(180, 83, 9, 0.45);
-      background: rgba(180, 83, 9, 0.08);
-    }
-    /* Bounded and scrollable — a menu that grows with the screenplay must never
-       overflow a fixed-height card. */
-    .seqmenu {
-      position: absolute;
-      z-index: 24;
-      top: 40px;
-      left: 12px;
-      right: 12px;
-      max-height: 240px;
-      overflow-y: auto;
-      background: var(--vs-shot-bg, #fff);
-      border: 1px solid var(--vs-border, rgba(127, 140, 170, 0.28));
-      border-radius: 10px;
-      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
-      padding: 4px;
-    }
-    .seqmenu__item {
-      display: block;
-      width: 100%;
-      text-align: left;
-      border: none;
-      background: none;
-      border-radius: 6px;
-      padding: 6px 8px;
-      cursor: pointer;
-      color: var(--vs-text, #1a1a2e);
-    }
-    .seqmenu__item:hover {
-      background: var(--vs-hover, rgba(127, 140, 170, 0.12));
-    }
-    .seqmenu__item[aria-current='true'] {
-      background: var(--vs-hover, rgba(127, 140, 170, 0.18));
-    }
-    .seqmenu__k {
-      font: 600 10px/1.35 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.09em;
-      text-transform: uppercase;
-    }
-    .seqmenu__h {
-      font: 400 10.5px/1.35 var(--affine-font-family, sans-serif);
-      color: var(--vs-muted, #94a3b8);
-    }
-    .seqmenu__empty {
-      font: 400 11px/1.45 var(--affine-font-family, sans-serif);
-      color: var(--vs-muted, #94a3b8);
-      padding: 8px;
-    }
     .shot__n {
-      font: 600 11px/1 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.08em;
-      padding: 5px 8px;
-      border-radius: 6px;
-      background: var(--vs-accent-b, #2f6fa3);
-      color: #fff;
       flex: none;
+      min-width: 28px;
+      height: 28px;
+      padding: 0 6px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: var(--vs-shot-raise, rgba(255, 255, 255, 0.08));
+      color: var(--vs-text, #f3f5f8);
+      font: 600 14px/1 var(--affine-font-family, sans-serif);
+      font-variant-numeric: tabular-nums;
     }
+    .shot__ttl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
     .shot__title {
-      flex: 1;
-      font: 500 14px/1.3 var(--affine-font-family, sans-serif);
+      font: 600 15px/1.3 var(--affine-font-family, sans-serif);
       outline: none;
       min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       /* Not selectable until it is being edited: a drag across the header is a
-         request to move the card, and a trail of highlighted text is what that
-         looked like instead. */
+         request to move the card. */
       user-select: none;
       cursor: grab;
     }
     .shot__title:focus {
       user-select: text;
       cursor: text;
-      /* SAY THAT IT IS NOW A TEXT FIELD. Without this, rename mode is
-         indistinguishable from a title you happen to have clicked, and the
-         first thing people did was click away to check. */
-      background: var(--vs-shot-bg, #fff);
+      white-space: normal;
+      background: var(--vs-shot-bg, #23262c);
       box-shadow: 0 0 0 2px var(--vs-accent-a, #4a9bd9);
       border-radius: 6px;
       margin: -2px -4px;
@@ -322,20 +301,89 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     }
     .shot__title:empty::before {
       content: attr(data-placeholder);
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.42));
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.42));
+    }
+    /* The scene, as a quiet second line. A button, so it opens the scene list. */
+    .shot__scene {
+      align-self: flex-start;
+      max-width: 100%;
+      appearance: none;
+      border: 0;
+      background: none;
+      padding: 0;
+      margin: 0;
+      font: 400 12px/1.35 var(--affine-font-family, sans-serif);
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+    }
+    .shot__scene:hover { color: var(--vs-text-dim, rgba(255, 255, 255, 0.75)); text-decoration: underline; }
+    .shot__scene--lost { color: var(--vs-warn, #e0a72c); }
+    .shot__iconbtn {
+      flex: none;
+      width: 32px;
+      height: 32px;
+      display: grid;
+      place-items: center;
+      appearance: none;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
+      font: 600 18px/1 var(--affine-font-family, sans-serif);
+      cursor: pointer;
+    }
+    .shot__iconbtn:hover,
+    .shot__iconbtn.is-open {
+      background: var(--vs-shot-raise, rgba(255, 255, 255, 0.08));
+      color: var(--vs-text, #f3f5f8);
     }
 
-    /* THE FRAME THE SHEETS ARE PINNED TO, and it does NOT scroll.
+    /* MENUS UNDER THE HEADER: the scene list and the more menu. Bounded and
+       scrolling, because a card is a fixed-size canvas object. */
+    .shot__menu {
+      position: absolute;
+      z-index: 24;
+      top: 54px;
+      right: 12px;
+      min-width: 240px;
+      max-width: calc(100% - 24px);
+      max-height: 420px;
+      overflow-y: auto;
+      background: var(--vs-panel, #202329);
+      border: 1px solid var(--vs-border-strong, rgba(255, 255, 255, 0.16));
+      border-radius: 12px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.32);
+      padding: 6px;
+    }
+    .shot__menu--scene { left: 12px; right: 12px; }
+    .shot__menuitem {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      text-align: left;
+      appearance: none;
+      border: none;
+      background: none;
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      color: var(--vs-text, #f3f5f8);
+      font: 400 13px/1.35 var(--affine-font-family, sans-serif);
+    }
+    .shot__menuitem:hover { background: var(--vs-shot-raise, rgba(255, 255, 255, 0.08)); }
+    .shot__menuitem[aria-current='true'] { background: var(--vs-shot-tint, rgba(74, 155, 217, 0.16)); }
+    .shot__menuitem .shot__tick { width: 14px; flex: none; color: var(--vs-accent-a, #4a9bd9); }
+    .shot__menuitem small { display: block; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); font-size: 12px; }
+    .shot__menusep { height: 1px; margin: 5px 4px; background: var(--vs-border, rgba(255, 255, 255, 0.1)); }
+    .shot__menuempty { padding: 10px; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); font-size: 13px; }
 
-       The pickers used to be positioned against .shot__body. That was fine
-       while the body was overflow:hidden, and became wrong the moment it
-       scrolled: an absolutely-positioned child of a scroll container is placed
-       against the CONTENT box, so a sheet anchored to the bottom would sit at
-       the bottom of the full scroll height — off the card, invisible — and a
-       sheet anchored to the top would slide away as the user scrolled.
-
-       This layer is exactly the body's VISIBLE box and never moves, so a sheet
-       stays where it was opened however far the content behind it scrolls. */
+    /* THE FRAME THE SHEETS ARE PINNED TO, and it does NOT scroll: a sheet stays
+       where it was opened however far the content behind it scrolls. */
     .shot__main {
       position: relative;
       flex: 1;
@@ -343,20 +391,11 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       display: flex;
       flex-direction: column;
     }
-
-    /* THE BODY CLAIMS ITS EVENTS — see the file header. */
+    /* THE BODY CLAIMS ITS EVENTS — see the file header. It scrolls rather than
+       swallows, so nothing is ever cut off, only below the fold. */
     .shot__body {
       flex: 1;
       min-height: 0;
-      /* SCROLLS RATHER THAN SWALLOWS.
-         This was overflow: hidden on a fixed-height canvas block, so any card
-         whose lanes and fields added up to more than its height silently ATE
-         the controls at the bottom — the model line and the duration box, which
-         is what "the bottom row is clipped" was. Hidden is right for the
-         horizontal axis (a lane does its own scrolling) and wrong for the
-         vertical one: a control the user cannot reach is worse than a
-         scrollbar. The footer has also moved out from under this rule
-         entirely — see .shot__foot. */
       overflow-x: hidden;
       overflow-y: auto;
       overscroll-behavior: contain;
@@ -364,429 +403,345 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       display: flex;
       flex-direction: column;
       gap: 12px;
-      padding: 12px 14px 14px;
+      padding: 0 14px 14px;
     }
 
-    /* ── WHAT THE MODEL TAKES ─────────────────────────────────────────────────
-       A row of facts, not a row of settings: nothing here is clickable, because
-       every one of them is changed in exactly one place — the model picker. The
-       off ones are drawn as plainly as the on ones. A list of only the yeses
-       would leave the user inferring the noes from silence, and "no end frame"
-       is as much a thing worth knowing as "end frame". */
-    .caps { display: flex; flex-wrap: wrap; gap: 4px; flex: none; }
-    .caps__chip {
-      padding: 2px 6px;
-      border-radius: 999px;
-      border: 1px solid transparent;
-      font: 500 8.5px/1.5 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.02em;
-      cursor: help;
-      white-space: nowrap;
-    }
-    .caps__chip.is-on {
-      background: var(--vs-accent-a-soft, rgba(74, 155, 217, 0.14));
-      border-color: var(--vs-accent-a-soft, rgba(74, 155, 217, 0.28));
-      color: var(--vs-accent-a, #4a9bd9);
-    }
-    .caps__chip.is-off {
-      background: transparent;
-      border-color: var(--vs-border, rgba(127, 140, 170, 0.22));
-      color: var(--vs-text-mute, rgba(127, 140, 170, 0.7));
-      text-decoration: line-through;
-      text-decoration-thickness: 1px;
-    }
-
-    /* A WELL THIS MODEL CANNOT READ. Still drawn, still the same size — the row
-       must not reflow when the model changes, or the card jumps every time
-       somebody browses the picker. Dimmed, dashed, and it refuses drops. */
-    .slot.is-unsupported {
-      opacity: 0.4;
-      border-style: dashed;
-      cursor: not-allowed;
-    }
-    .slot.is-unsupported .slot__label { text-decoration: line-through; }
-
-    /* EQUAL THIRDS. An earlier draft gave the first frame 2fr on the theory that
-       it matters most — which is true, and it still looked broken: three boxes
-       of three different sizes holding three tiles of the same size reads as a
-       layout bug, not as emphasis. Emphasis is the LABEL's job. */
-    .shot__slots { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; flex: none; }
-    /* A graphic already shows the composition above; the wells below it are for
-       filling its holes, so they shrink to a strip rather than competing with
-       the thing they fill.
-
-       THE HEIGHT HAS TO BE SET ON THE SLOT, not on the grid track. .slot
-       carries aspect-ratio 16/9, which WINS over grid-auto-rows — so the
-       container measured 56px while its children painted 112px, straight
-       through the lane underneath. The label of the lane below printed across
-       the wells, which is what the collision looked like on screen and what a
-       parent-only measurement completely misses. */
-    .shot__slots--slim .slot { aspect-ratio: auto; height: 56px; }
-    .shot__slots--slim .slot__label { font-size: 8px; line-height: 1.25; }
-
-    /* THE LIVE COMPOSITION. Sized to the card and letterboxed on the block's
-       own aspect — a 9:16 title card in a 16:9 well must not be stretched to
-       fit, because the thing being judged IS the proportion. */
-    .shot__previewwrap { position: relative; flex: none; }
-    .shot__preview {
+    /* ── THE FRAME ──────────────────────────────────────────────────────────
+       The latest take, big. Its own shape, letterboxed, never cropped. */
+    .shot__frame {
       position: relative;
-      height: 190px;
-      border-radius: 10px;
+      flex: none;
+      height: 300px;
+      border-radius: 12px;
       overflow: hidden;
-      background: #05070b;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.12));
+      background: #0e1116;
       display: grid;
       place-items: center;
       cursor: zoom-in;
     }
-    /* THE IFRAME IS INERT, THE WELL IS NOT.
-       A live composition that took pointer events would swallow the click meant
-       for the card, and some blocks bind their own handlers. Blocking events on
-       the frame while leaving them on the well is what makes double-click-to-
-       expand possible without giving the block any say in it. */
-    .shot__preview .vs-blockprev__frame { pointer-events: none; }
-
-    .shot__expand {
-      position: absolute;
-      top: 8px;
-      right: 8px;
-      width: 24px;
-      height: 24px;
-      display: grid;
-      place-items: center;
-      appearance: none;
-      border: 0;
-      border-radius: 7px;
-      background: rgba(0, 0, 0, 0.55);
-      color: #fff;
-      font: 400 12px/1 var(--affine-font-family, sans-serif);
-      cursor: pointer;
-      opacity: 0;
-      transition: opacity 0.12s ease, background 0.12s ease;
-    }
-    /* A double-click with no affordance is a feature nobody finds. Shown on
-       hover so it does not sit on top of the composition the rest of the time. */
-    .shot__previewwrap:hover .shot__expand { opacity: 1; }
-    .shot__expand:hover { background: rgba(0, 0, 0, 0.78); }
-    .shot__preview__empty {
-      padding: 0 18px;
-      text-align: center;
-      font: 400 10.5px/1.5 var(--affine-font-family, sans-serif);
-      color: rgba(255, 255, 255, 0.55);
-    }
-    .slot {
-      position: relative;
-      border: 1px dashed var(--vs-border-strong, rgba(15, 23, 42, 0.25));
-      border-radius: 10px;
-      aspect-ratio: 16 / 9;
-      display: grid;
-      place-items: stretch;
-      overflow: hidden;
-      background: var(--vs-shot-well, rgba(127, 140, 170, 0.06));
-      transition: border-color 0.12s ease, background 0.12s ease;
-    }
-    /* A filled slot IS its media — the tile fills the box rather than floating
-       in the middle of it, which is the other half of what made these read as
-       mis-sized. */
-    .slot .tile { width: 100%; height: 100%; aspect-ratio: auto; border-radius: 9px; }
-    .slot__label { align-self: center; }
-    .slot.is-over {
-      border-color: var(--vs-accent-a, #4a9bd9);
-      background: rgba(74, 155, 217, 0.12);
-    }
-    .slot__label {
-      font: 500 9.5px/1.3 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.07em;
-      text-align: center;
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-      padding: 4px;
-      pointer-events: none;
-    }
-
-    /* ── GRAPHIC LAYERS ──────────────────────────────────────────────────────
-       Drawn as ROWS, not as wells, and that is the difference between a layer
-       and a slot: a slot is one hole in one design, where a layer is a whole
-       composition with its own block, its own timing and its own content. A row
-       can hold that; a 16:9 well cannot, and stacking four of them would eat
-       the card.
-
-       Deliberately quiet — a hairline box, no accent — because layers are the
-       LAST thing added to a shot and the section is present on every card
-       whether or not it holds anything. Loud empty state on every shot would
-       make the common case (no layers at all) look unfinished. */
-    .graphics { flex: none; }
-    .graphics__add {
-      appearance: none;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 5px;
-      background: transparent;
-      color: var(--vs-text-dim, rgba(26, 26, 46, 0.6));
-      font: 500 9.5px/1 var(--affine-font-family, sans-serif);
-      padding: 4px 7px;
-      cursor: pointer;
-      flex: none;
-    }
-    .graphics__add:hover {
-      background: var(--vs-accent-b, #2f6fa3);
-      border-color: transparent;
-      color: #fff;
-    }
-    .graphics__empty {
-      display: block;
-      border: 1px dashed var(--vs-border-strong, rgba(15, 23, 42, 0.25));
-      border-radius: 8px;
-      padding: 10px 8px;
-      text-align: center;
-      font: 400 10px/1.4 var(--affine-font-family, sans-serif);
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-    }
-    .graphics.is-over .graphics__empty,
-    .graphics.is-over .glayer {
-      border-color: var(--vs-accent-a, #4a9bd9);
-      background: rgba(74, 155, 217, 0.08);
-    }
-    .glayer {
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 8px;
-      padding: 6px;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      background: var(--vs-shot-well, rgba(127, 140, 170, 0.06));
-    }
-    .glayer + .glayer { margin-top: 6px; }
-    .glayer__top { display: flex; align-items: center; gap: 5px; }
-    .glayer__block,
-    .glayer__time,
-    .glayer__fill,
-    .glayer__mode,
-    .glayer__btn {
-      appearance: none;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 5px;
-      background: var(--vs-surface, #fff);
-      color: var(--vs-text-dim, rgba(26, 26, 46, 0.6));
-      font: 500 9.5px/1 var(--affine-font-family, sans-serif);
-      padding: 5px 7px;
-      cursor: pointer;
-      flex: none;
-      white-space: nowrap;
-    }
-    /* The block name is the row's subject, so it takes the room and truncates
-       rather than pushing the controls off the edge. */
-    .glayer__block {
-      flex: 1 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      text-align: left;
-    }
-    .glayer__block.is-set { color: var(--vs-text, #1a1a2e); }
-    .glayer__block:not(.is-set) { font-style: italic; }
-    .glayer__fill.is-done { color: var(--vs-ok, #2f8f5b); }
-    /* Baking is the committing choice, so it is the one that looks different.
-       Filled rather than outlined because "this clip is now one thing" is a
-       state, not an action. */
-    .glayer__mode { min-width: 42px; text-align: center; }
-    .glayer__mode.is-bake {
-      background: var(--vs-accent-b, #2f6fa3);
-      border-color: transparent;
-      color: #fff;
-    }
-    .glayer__warn {
-      font: 400 10px/1.4 var(--affine-font-family, sans-serif);
-      color: var(--vs-danger, #c8553d);
-      padding: 2px 1px 0;
-    }
-    .glayer__btn { padding: 5px 6px; }
-    .glayer__btn:hover,
-    .glayer__block:hover,
-    .glayer__time:hover,
-    .glayer__mode:hover,
-    .glayer__fill:hover {
-      border-color: var(--vs-accent-a, #4a9bd9);
-      color: var(--vs-text, #1a1a2e);
-    }
-    .glayer__btn--x:hover {
-      border-color: var(--vs-danger, #c8553d);
-      color: var(--vs-danger, #c8553d);
-    }
-    .glayer__slots { display: flex; gap: 6px; flex-wrap: wrap; }
-    .gslot {
-      position: relative;
-      width: 76px;
-      aspect-ratio: 16 / 9;
-      border: 1px dashed var(--vs-border-strong, rgba(15, 23, 42, 0.25));
-      border-radius: 6px;
-      overflow: hidden;
-      display: grid;
-      place-items: center;
-      background: var(--vs-shot-well, rgba(127, 140, 170, 0.06));
-      flex: none;
-    }
-    .gslot.is-over {
-      border-color: var(--vs-accent-a, #4a9bd9);
-      background: rgba(74, 155, 217, 0.12);
-    }
-    .gslot.is-filled { border-style: solid; }
-    .gslot__thumb {
-      position: absolute;
-      inset: 0;
+    .shot__frame img {
       width: 100%;
       height: 100%;
-      object-fit: cover;
-    }
-    .gslot__label {
-      position: relative;
-      font: 500 8.5px/1.2 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.06em;
-      text-align: center;
-      padding: 2px;
+      object-fit: contain;
+      display: block;
       pointer-events: none;
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
+      user-select: none;
     }
-    /* On a filled well the label sits ON the picture, so it needs its own
-       ground — a caption over an arbitrary photo is unreadable otherwise. */
-    .gslot.is-filled .gslot__label {
-      align-self: end;
-      justify-self: stretch;
-      background: rgba(6, 10, 20, 0.62);
+    .shot__frame--empty {
+      cursor: default;
+      background: var(--vs-shot-frame, rgba(255, 255, 255, 0.04));
+      border: 1.5px dashed var(--vs-border-strong, rgba(255, 255, 255, 0.18));
+      padding: 20px 28px;
+      text-align: center;
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
+      font-size: 13px;
+    }
+    .shot__frame--empty b {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.75));
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .shot__frame.is-over {
+      border-color: var(--vs-accent-a, #4a9bd9);
+      background: var(--vs-shot-tint, rgba(74, 155, 217, 0.14));
+    }
+    .shot__framepill {
+      position: absolute;
+      left: 10px;
+      bottom: 10px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: rgba(0, 0, 0, 0.6);
       color: #fff;
+      font: 500 12px/1 var(--affine-font-family, sans-serif);
+      font-variant-numeric: tabular-nums;
+      pointer-events: none;
     }
-    .gslot__x {
+    .shot__framestate {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      align-content: center;
+      gap: 10px;
+      padding: 18px;
+      text-align: center;
+      background: rgba(9, 12, 18, 0.72);
+      color: #fff;
+      font-size: 13px;
+    }
+    .shot__framestate--failed { background: rgba(110, 24, 24, 0.78); }
+    .shot__framestate button {
+      appearance: none;
+      border: 1px solid rgba(255, 255, 255, 0.4);
+      border-radius: 8px;
+      background: transparent;
+      color: #fff;
+      padding: 6px 12px;
+      font: 500 12px/1 var(--affine-font-family, sans-serif);
+      cursor: pointer;
+    }
+    .shot__framestate button:hover { background: rgba(255, 255, 255, 0.14); }
+    .shot__bar {
+      width: 60%;
+      height: 4px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.18);
+      overflow: hidden;
+    }
+    .shot__bar i {
+      display: block;
+      height: 100%;
+      width: 40%;
+      background: var(--vs-accent-a, #4a9bd9);
+      animation: vs-shot-bar 1.6s ease-in-out infinite;
+    }
+    @keyframes vs-shot-bar {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(250%); }
+    }
+    @media (prefers-reduced-motion: reduce) { .shot__bar i { animation: none; width: 100%; opacity: 0.5; } }
+
+    /* ── TAKES, small, under the frame ──────────────────────────────────── */
+    .takes { display: flex; align-items: center; gap: 6px; flex: none; margin-top: -4px; }
+    .takes__strip {
+      display: flex;
+      gap: 6px;
+      min-width: 0;
+      overflow-x: auto;
+      overflow-y: hidden;
+      scrollbar-width: none;
+      padding: 3px;
+    }
+    .take {
+      position: relative;
+      flex: none;
+      width: 60px;
+      height: 38px;
+      border-radius: 6px;
+      overflow: hidden;
+      background: #12161f;
+      border: 0;
+      padding: 0;
+      cursor: pointer;
+      opacity: 0.6;
+      transition: opacity 0.12s ease, box-shadow 0.12s ease;
+    }
+    .take:hover { opacity: 1; }
+    .take.is-on { opacity: 1; box-shadow: 0 0 0 2px var(--vs-accent-a, #4a9bd9); }
+    .take__thumb { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+    .take__state {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font: 600 12px/1 var(--affine-font-family, sans-serif);
+      background: rgba(9, 12, 18, 0.6);
+    }
+    .take--failed .take__state { background: rgba(120, 22, 22, 0.8); }
+    .take--running .take__state::after {
+      content: '';
+      position: absolute;
+      left: 6px; right: 6px; bottom: 5px;
+      height: 3px;
+      border-radius: 3px;
+      background: var(--vs-accent-a, #4a9bd9);
+      opacity: 0.8;
+    }
+    .take__x,
+    .take__stop {
       position: absolute;
       top: 2px; right: 2px;
-      width: 14px; height: 14px;
-      padding: 0;
-      border: 0;
-      border-radius: 4px;
-      background: rgba(6, 10, 20, 0.6);
+      width: 16px; height: 16px;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.72);
       color: #fff;
-      font-size: 9px;
+      font-size: 10px;
       line-height: 1;
       cursor: pointer;
       opacity: 0;
+      transition: opacity 0.12s ease;
     }
-    .gslot:hover .gslot__x { opacity: 1; }
-    .glayer__timing { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-    .glayer__timelabel {
-      font: 500 9px/1 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.06em;
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-    }
-    .glayer__num {
-      width: 52px;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 5px;
-      background: var(--vs-surface, #fff);
-      color: var(--vs-text, #1a1a2e);
-      font: 400 10px/1 var(--affine-font-family, sans-serif);
-      padding: 4px 5px;
-    }
-
-    .lane { flex: none; }
-    /* The single graphic lane takes the room the other two would have. Without
-       this the card ends with a dead band under it. */
-    .lane--other { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-    .lane--other .lane__strip { flex: 1 1 auto; min-height: 64px; }
-    .lane__head {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin-bottom: 4px;
-    }
-    .lane__label {
-      font: 500 9.5px/1 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.08em;
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-      flex: 1;
-    }
-    .lane__count { font: 400 9.5px/1 var(--affine-font-family, sans-serif); color: var(--vs-text-mute, rgba(26,26,46,0.45)); }
-    .lane__nav {
-      appearance: none;
-      width: 18px; height: 18px; padding: 0;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 5px;
-      background: transparent;
-      color: var(--vs-text-dim, rgba(26, 26, 46, 0.6));
-      font-size: 11px;
-      cursor: pointer;
+    .take:hover .take__x { opacity: 1; }
+    .take__stop { opacity: 1; right: auto; left: 2px; font-size: 8px; }
+    .take__stop:hover { background: rgba(150, 30, 30, 0.9); }
+    .takes__count {
+      margin-left: auto;
       flex: none;
+      padding-left: 6px;
+      font-size: 12px;
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
+      white-space: nowrap;
     }
-    .lane__nav:hover { background: var(--vs-accent-b, #2f6fa3); border-color: transparent; color: #fff; }
 
-    /* REAL SCROLLING. This is why a shot is a block and not a frame full of
-       loose pictures: a DOM row scrolls, a canvas region cannot. */
-    .lane__strip {
+    /* ── WRITING ────────────────────────────────────────────────────────── */
+    .fields { display: flex; flex-direction: column; gap: 10px; flex: none; }
+    /* THE WHOLE BOX IS THE TARGET, not just the text node inside it. */
+    .field { display: flex; flex-direction: column; gap: 5px; flex: none; cursor: text; }
+    .field__label {
+      font: 500 12px/1 var(--affine-font-family, sans-serif);
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
+      pointer-events: none;
+      user-select: none;
+    }
+    .field:focus-within .field__label { color: var(--vs-accent-a, #4a9bd9); }
+    .field__box {
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 10px;
+      padding: 9px 11px;
+      background: var(--vs-shot-field, rgba(255, 255, 255, 0.035));
+      transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+    }
+    .field:hover .field__box { border-color: var(--vs-border-strong, rgba(255, 255, 255, 0.18)); }
+    .field:focus-within .field__box {
+      border-color: var(--vs-accent-a, #4a9bd9);
+      box-shadow: 0 0 0 2px var(--vs-shot-tint, rgba(74, 155, 217, 0.22));
+      background: var(--vs-shot-bg, #23262c);
+    }
+    /* Grows with its text, no scrollbar of its own: the body is the one place
+       overflow goes. */
+    .field__text {
+      font: 400 13px/1.5 var(--affine-font-family, sans-serif);
+      outline: none;
+      min-height: 1.5em;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      user-select: text;
+      -webkit-user-select: text;
+      color: var(--vs-text, #f3f5f8);
+    }
+    .field__text::selection { background: rgba(74, 155, 217, 0.32); }
+    .field__text:empty::before {
+      content: attr(data-placeholder);
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.4));
+    }
+    .field[data-field='action'] .field__text { min-height: 4.5em; }
+    .field[data-field='camera'] { opacity: 0.75; }
+    .field[data-field='camera']:focus-within { opacity: 1; }
+
+    .shot__adds { display: flex; gap: 6px; flex-wrap: wrap; flex: none; margin-top: -2px; }
+    .shot__add {
+      appearance: none;
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 999px;
+      background: transparent;
+      padding: 5px 11px;
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.7));
+      font: 500 12px/1.2 var(--affine-font-family, sans-serif);
+      cursor: pointer;
+    }
+    .shot__add:hover { border-color: var(--vs-accent-a, #4a9bd9); color: var(--vs-text, #f3f5f8); }
+
+    /* ── WHAT IT STARTS FROM ────────────────────────────────────────────── */
+    .shot__inputs { display: flex; flex-direction: column; gap: 8px; flex: none; }
+    .shot__inputshead { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+    .shot__inputshead > span { font-size: 12px; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); }
+    .shot__seg {
+      display: inline-flex;
+      background: var(--vs-shot-field, rgba(255, 255, 255, 0.05));
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.08));
+      border-radius: 9px;
+      padding: 2px;
+    }
+    .shot__seg button {
+      appearance: none;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      padding: 5px 11px;
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.55));
+      font: 500 12px/1.1 var(--affine-font-family, sans-serif);
+      cursor: pointer;
+    }
+    .shot__seg button:hover { color: var(--vs-text, #f3f5f8); }
+    .shot__seg button.is-on {
+      background: var(--vs-shot-raise, rgba(255, 255, 255, 0.1));
+      color: var(--vs-text, #f3f5f8);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+    }
+    .shot__slots { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .shot__slot {
+      position: relative;
+      height: 150px;
+      border: 1.5px dashed var(--vs-border-strong, rgba(255, 255, 255, 0.18));
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      transition: border-color 0.12s ease, background 0.12s ease;
+    }
+    .shot__slot.is-filled { border: 0; background: #0e1116; }
+    .shot__slot.is-over {
+      border-color: var(--vs-accent-a, #4a9bd9);
+      background: var(--vs-shot-tint, rgba(74, 155, 217, 0.14));
+    }
+    .shot__slotlabel {
+      text-align: center;
+      font: 500 13px/1.35 var(--affine-font-family, sans-serif);
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.7));
+      pointer-events: none;
+    }
+    .shot__slotlabel small { display: block; font-size: 12px; font-weight: 400; color: var(--vs-text-mute, rgba(255, 255, 255, 0.45)); }
+    .shot__slot .tile { width: 100%; height: 100%; border-radius: 0; }
+    .shot__slotcap {
+      position: absolute;
+      left: 8px;
+      bottom: 8px;
+      padding: 4px 7px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.6);
+      color: #fff;
+      font: 500 12px/1 var(--affine-font-family, sans-serif);
+      pointer-events: none;
+    }
+
+    /* THE REFERENCE TRAY. One row, every kind, scrolling sideways. */
+    .shot__tray {
       display: flex;
-      /* NOT stretch, which is flex's default and what a row of tiles does NOT
-         want. A lane with enough items has a horizontal scrollbar and one
-         without does not, so the rows end up a few pixels different in height —
-         and under stretch that difference lands on the TILES, which then
-         disagree about their aspect ratio from row to row. Five pixels is
-         enough to read as sloppiness. Anchoring to the top makes every tile
-         exactly 16:9, everywhere, whatever the row is doing. */
       align-items: flex-start;
       gap: 8px;
       overflow-x: auto;
       overflow-y: hidden;
-      scroll-behavior: smooth;
       scrollbar-width: thin;
-      padding-bottom: 2px;
-      min-height: 62px;
-      border: 1px dashed transparent;
-      border-radius: 8px;
+      padding: 2px 2px 4px;
+      min-height: 84px;
+      border: 1.5px dashed transparent;
+      border-radius: 10px;
       transition: border-color 0.12s ease, background 0.12s ease;
     }
-    .lane__strip.is-over {
+    .shot__tray.is-empty { border-color: var(--vs-border-strong, rgba(255, 255, 255, 0.18)); align-items: center; justify-content: center; }
+    .shot__tray.is-over {
       border-color: var(--vs-accent-a, #4a9bd9);
-      background: rgba(74, 155, 217, 0.1);
+      background: var(--vs-shot-tint, rgba(74, 155, 217, 0.12));
     }
-    .lane__empty {
-      display: grid;
-      place-items: center;
-      width: 100%;
-      min-height: 58px;
-      font: 400 10.5px/1 var(--affine-font-family, sans-serif);
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.4));
-      border: 1px dashed var(--vs-border, rgba(15, 23, 42, 0.16));
-      border-radius: 8px;
-    }
+    .shot__trayempty { font-size: 13px; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); pointer-events: none; }
+    .shot__counts, .shot__aside { font-size: 12px; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); }
 
-    /* ONE TILE, EVERY MEDIUM. A row only reads as a row when its tiles match. */
+    /* ONE TILE, EVERY MEDIUM. */
     .tile {
       position: relative;
       flex: none;
-      width: 104px;
-      aspect-ratio: 16 / 9;
-      border-radius: 7px;
+      width: 78px;
+      height: 78px;
+      border-radius: 9px;
       overflow: hidden;
-      background: #12161f center/cover no-repeat;
+      background: #161a22 center/cover no-repeat;
       cursor: pointer;
     }
-    .tile--audio { background: linear-gradient(135deg, #2b2350, #1b2340); }
-    /* THE CAPTION IS A ROW, so the prompt name and the reference name can sit
-       side by side instead of on top of each other. The tag was absolutely
-       positioned bottom-right and printed straight over the filename. */
-    .tile__name {
-      position: absolute;
-      inset: auto 0 0 0;
+    .tile--fit { background-size: contain; background-color: #0e1116; }
+    .tile--audio {
+      width: 164px;
+      background: var(--vs-shot-raise, #2a2f3a);
       display: flex;
-      align-items: center;
-      gap: 4px;
-      padding: 3px 5px;
-      font: 500 9px/1.2 var(--affine-font-family, sans-serif);
-      color: #fff;
-      background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));
+      flex-direction: column;
+      justify-content: flex-end;
     }
-    /* The filename gives way first — the @-tag is the shorter and the more
-       useful of the two, because it is what gets typed into the prompt. */
-    .tile__label {
-      min-width: 0;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
+    .tile.is-unused { opacity: 0.45; }
     .tile__badge {
       position: absolute;
       inset: 0;
@@ -797,868 +752,541 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
       pointer-events: none;
     }
-    .tile__x {
+    .tile--audio .tile__badge { place-items: start; padding: 8px 10px; color: var(--vs-accent-a, #4a9bd9); text-shadow: none; }
+    .tile__wave {
       position: absolute;
-      top: 3px; right: 3px;
-      width: 16px; height: 16px;
-      display: grid;
-      place-items: center;
-      border: 0;
-      border-radius: 50%;
-      background: rgba(0, 0, 0, 0.62);
-      color: #fff;
-      font-size: 10px;
-      line-height: 1;
-      cursor: pointer;
-      opacity: 0;
-      transition: opacity 0.12s ease;
-    }
-    .tile:hover .tile__x { opacity: 1; }
-    .tile__role {
-      position: absolute;
-      top: 3px; left: 3px;
-      border: 0;
-      border-radius: 4px;
-      padding: 2px 4px;
-      font: 500 8px/1 var(--affine-font-family, sans-serif);
-      background: rgba(0, 0, 0, 0.62);
-      color: #fff;
-      cursor: pointer;
-      opacity: 0;
-      transition: opacity 0.12s ease;
-    }
-    .tile:hover .tile__role { opacity: 1; }
-
-    /* ── TAKES ────────────────────────────────────────────────────────────────
-       Outputs, not inputs, so the row reads differently from the reference
-       lanes above it: a rule, a warmer label, and the chosen one ringed. It is
-       the only row on the card that answers "is this shot done?". */
-    /* TAKES TAKE THE SLACK.
-       It is the last row on the card and it was flex:none, so on a shot with
-       few references the strip sat at its minimum with the rest of the card
-       empty below it — a band of thumbnails too small to compare, floating
-       above a hundred pixels of nothing. Growing into that space is the same
-       answer to both: the previews get bigger exactly when there is room, and
-       there is no leftover gap because the row has eaten it.
-       flex 1 0 auto — grow, never shrink. When the references above DO fill the
-       card the body scrolls, and a take strip that shrank to nothing there
-       would be the old complaint in a new place.
-       (No backticks in here: this is inside a css template literal.) */
-    /* THE SHRINKING HALF of the box above — the controls never give, this does.
-       A hairline rather than a full border: it is a division inside one box,
-       not the edge between two. */
-    .takes {
+      left: 34px; right: 10px; top: 10px;
+      height: 22px;
       display: flex;
-      flex-direction: column;
-      gap: 5px;
-      flex: 0 1 auto;
-      /* The floor is a thumbnail you can still tell two performances apart in.
-         Below that the row is not worth the space it costs, and the card is
-         better off giving the height to the body. */
-      min-height: 104px;
-      border-top: 1px solid var(--vs-border, rgba(15, 23, 42, 0.06));
-      padding: 8px 14px 12px;
-    }
-    /* THE ROW SCROLLS SIDEWAYS AND NEVER GROWS DOWNWARD.
-       A shot with nine takes is a normal amount of trying, and nine tiles must
-       cost the card exactly what one does — a wrapping row would push the
-       written fields down by a hundred pixels per generation. Same rule the
-       reference lanes follow, and the wheel handler is the same one. */
-    .takes__strip {
-      display: flex;
-      /* STRETCH, so a tile is as tall as the row and the row is as tall as the
-         space. align-items flex-start is what left the thumbnails at their
-         minimum with the strip grown around them. */
-      align-items: stretch;
-      gap: 8px;
-      overflow-x: auto;
-      overflow-y: hidden;
-      overscroll-behavior: contain;
-      scrollbar-width: thin;
-      padding: 2px;
-      /* A REAL BASIS, NOT max-height. flex: 1 against an auto basis made the
-         row's height depend on the tiles, and the tiles stretch to the row —
-         each waiting on the other, which is how the previews ended up at their
-         minimum inside a strip that had grown around them. A stated height is
-         the size the row wants; shrink takes it back down when the card is full.
-         Capped at what it is, so one take does not become a contact sheet. */
-      flex: 1 1 auto;
-      height: 168px;
-      min-height: 76px;
-    }
-    /* THE TAKE'S OWN SHAPE, NOT A SLOT'S.
-       (No backticks anywhere in here: this is inside a css template literal.)
-       Every tile was a fixed 16:9 box painting its poster with background-size
-       cover, so a 9:16 take — most of what this product makes — was shown as a
-       horizontal band cut out of the middle of itself: the head and the feet
-       gone, and five takes that differed exactly where you could no longer see.
-       Comparing takes is the entire purpose of the row, so cropping them is the
-       one thing it must not do.
-       Fixed HEIGHT and automatic width instead. The thumbnail is an img element
-       rather than a background so the browser sizes the tile from the real
-       picture: portrait takes come out narrow, landscape ones wide, all the
-       same height, none of them cut. min-width covers the moment before it
-       loads and a take whose poster is gone, so the row never collapses. */
-    .take {
-      position: relative;
-      flex: none;
-      /* HEIGHT COMES FROM THE ROW, which comes from the space the card has to
-         give. A fixed height here is what capped the previews at a size you
-         cannot judge a performance from. */
-      align-self: stretch;
-      /* Narrow enough that a 9:16 thumbnail does not get padded out with dead
-         space on both sides. It is a floor for the moment before the picture
-         loads and for a take whose poster has gone, not a shape. */
-      min-width: 34px;
-      /* 16:9 AT THE ROW'S FULL HEIGHT, which is what this number is: 168 tall
-         wants 299 wide. It was 260, so every landscape take was pillarboxed by
-         forty pixels — the one shape that should have fit exactly. Wider than
-         this is a 2.39 anamorphic frame, and letterboxing that is the honest
-         thing to do rather than letting one take eat the row. */
-      max-width: 300px;
-      border-radius: 7px;
-      overflow: hidden;
-      background: #12161f;
-      cursor: pointer;
-      border: 0;
-      padding: 0;
-      /* The ring is drawn OUTSIDE via box-shadow rather than as a border: a
-         border would shrink the picture by two pixels, so ticking a take would
-         nudge every tile in the row. */
-      box-shadow: none;
-      transition: box-shadow 0.12s ease;
-    }
-    /* CONTAIN, not cover, for the same reason the box is auto-width: a poster
-       whose aspect disagrees with the tile must letterbox rather than lose its
-       edges. With the width taken from the picture the two agree anyway, so
-       this only bites while the tile is at its min or max. */
-    /* A TAKE WITH NO PICTURE STILL HAS TO LOOK LIKE A TILE.
-       The tile takes its HEIGHT from the row and its WIDTH from the thumbnail
-       inside it — so a take with no poster (a running one, an imported clip, one
-       whose still never landed) renders no img, has nothing to get width from,
-       and collapses to the 34px floor: a tall thin sliver that reads as a broken
-       card rather than as a take. A min-width cannot fix it without also
-       pillarboxing every real 9:16 thumbnail, which is what that floor is for.
-       An aspect ratio gives the empty tile a shape derived from the same row
-       height every other tile uses, so it sits in the strip at the size its
-       picture would have taken. */
-    .take--nothumb {
-      aspect-ratio: 16 / 9;
-      min-width: 0;
-    }
-    .take__thumb {
-      display: block;
-      height: 100%;
-      width: auto;
-      max-width: 300px;
-      object-fit: contain;
-      background: #12161f;
-      /* A shot with nine takes is nine pictures the browser must not fetch
-         until the card is on screen. */
+      align-items: center;
+      gap: 3px;
       pointer-events: none;
-      user-select: none;
     }
-    .take:hover { box-shadow: 0 0 0 2px var(--vs-border-strong, rgba(15, 23, 42, 0.3)); }
-    /* THE CHOSEN ONE. This is the whole point of the row, so it is the loudest
-       thing in it and it does not depend on hover to be visible. */
-    .take.is-on { box-shadow: 0 0 0 2px var(--vs-accent-a, #4a9bd9); }
-    /* THE CHOICE, as a control.
-       Outlined and hover-revealed on the takes that are not chosen, exactly like
-       the ✕ opposite it; filled and permanent on the one that is, because that
-       is the row's whole answer and it must not depend on hover to be readable. */
-    .take__tick {
-      position: absolute;
-      top: 3px; left: 3px;
-      width: 16px; height: 16px;
-      display: grid;
-      place-items: center;
-      border-radius: 50%;
-      background: rgba(0, 0, 0, 0.62);
-      color: #fff;
-      font: 700 9px/1 var(--affine-font-family, sans-serif);
-      cursor: pointer;
-      opacity: 0;
-      transition: opacity 0.12s ease, background 0.12s ease;
-    }
-    .take:hover .take__tick { opacity: 1; }
-    .take__tick:hover { background: rgba(74, 155, 217, 0.85); }
-    .take__tick.is-on {
-      background: var(--vs-accent-a, #4a9bd9);
-      opacity: 1;
-      cursor: default;
-    }
-    .take__n {
+    .tile__wave i { flex: 1; border-radius: 2px; background: var(--vs-accent-a, #4a9bd9); opacity: 0.75; }
+    .tile__name {
       position: absolute;
       inset: auto 0 0 0;
-      padding: 3px 5px;
-      font: 500 9px/1.2 var(--affine-font-family, sans-serif);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px;
+      font: 500 12px/1.2 var(--affine-font-family, sans-serif);
       color: #fff;
       background: linear-gradient(transparent, rgba(0, 0, 0, 0.78));
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      text-align: left;
     }
-    /* Running and failed are STATES OF A TAKE, not toasts. A generation outlives
-       the tab it started in, so the card has to be able to say "still working"
-       after a reload — a shot that quietly lost what it was making is
-       indistinguishable from one that never started. */
-    .take__state {
-      position: absolute;
-      inset: 0;
-      display: grid;
-      place-items: center;
-      font: 500 9px/1.3 var(--affine-font-family, sans-serif);
-      color: #fff;
-      text-align: center;
-      padding: 4px;
-      background: rgba(9, 12, 18, 0.72);
-    }
-    .take--failed .take__state { background: rgba(120, 22, 22, 0.76); }
-    .take__x {
-      position: absolute;
-      top: 3px; right: 3px;
-      width: 16px; height: 16px;
-      display: grid;
-      place-items: center;
-      border: 0;
-      border-radius: 50%;
-      background: rgba(0, 0, 0, 0.62);
-      color: #fff;
-      font-size: 10px;
-      line-height: 1;
-      cursor: pointer;
-      opacity: 0;
-      transition: opacity 0.12s ease;
-    }
-    .take:hover .take__x { opacity: 1; }
-    /* ALWAYS VISIBLE, unlike the ✕ beside it. Discarding is a tidy-up you go
-       looking for; stopping is what you want the instant you realise a render
-       is going wrong, and a control you must hover to discover is one you do
-       not find while watching a machine struggle. Sits left of the ✕ so the
-       two never overlap on a card narrow enough to show both. */
-    .take__stop {
-      position: absolute;
-      top: 3px; right: 22px;
-      width: 16px; height: 16px;
-      display: grid;
-      place-items: center;
-      border: 0;
-      border-radius: 50%;
-      background: rgba(0, 0, 0, 0.72);
-      color: #fff;
-      font-size: 8px;
-      line-height: 1;
-      cursor: pointer;
-    }
-    .take__stop:hover { background: rgba(150, 30, 30, 0.9); }
-
-    /* flex:none, NOT flex:1. The graphic card's single REFERENCES lane
-       also grows, and with a few clips in it the lane won and squeezed ACTION
-       and VOICEOVER down to a couple of pixels each — they looked like broken
-       dropdowns rather than like text fields. The lane is the only thing here
-       allowed to take the slack. */
-    .fields { display: flex; flex-direction: column; gap: 8px; flex: none; }
-    /* THE WHOLE BOX IS THE TARGET, not the text node inside it.
-       Only .field__text used to accept a click, so the label, the padding and
-       the empty space under one short line were all dead — which on a card with
-       an empty ACTION is most of the control. Clicking a box that looks like a
-       text field and getting nothing is exactly the "I can't select the text
-       box" report. The text cursor says so before the click. */
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.1));
-      border-radius: 9px;
-      padding: 7px 10px;
-      background: var(--vs-shot-field, rgba(127, 140, 170, 0.06));
-      /* 1 0 auto, AND THE THIRD VALUE IS THE WHOLE POINT.
-         (No backticks in here: this is inside a css template literal.)
-         Plain flex: 1 is shorthand for 1 1 0% — a base size of ZERO, so the box
-         sized itself purely from the leftover space and ignored the text in it
-         completely. Measured: 842 characters in a box 114px tall holding 165px
-         of text, with 51px of it simply not shown. A basis of auto sizes the box
-         from its content, which is what a paragraph needs; the grow keeps the
-         old behaviour of taking up slack when the card has some. No shrink, so a
-         long prompt pushes the card body into scrolling rather than being
-         squeezed until it clips again. */
-      flex: 1 0 auto;
-      cursor: text;
-      transition: border-color 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
-    }
-    .field:hover { border-color: var(--vs-border-strong, rgba(15, 23, 42, 0.22)); }
-    /* THE FOCUS RING IS NOT DECORATION. A canvas has no window chrome and no tab
-       order a person can see, so without it there is no way to tell which of
-       three identical boxes is receiving what you type — and typing into the
-       wrong one is silent. */
-    .field:focus-within {
-      border-color: var(--vs-accent-a, #4a9bd9);
-      box-shadow: 0 0 0 2px rgba(74, 155, 217, 0.22);
-      background: var(--vs-shot-bg, #fff);
-    }
-    .field__label {
-      font: 500 9px/1 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.08em;
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-      /* The label is part of the target — clicking it focuses the field (see
-         focusFieldBox) — so it must not swallow the pointer itself. */
-      pointer-events: none;
-      user-select: none;
-    }
-    .field:focus-within .field__label { color: var(--vs-accent-b, #2f6fa3); }
-    /* ROOM TO WRITE, AND THEN AS MUCH ROOM AS THE WRITING NEEDS.
-
-       A flex:1 child inside a flex:none column resolves to the content height,
-       so an empty SHOT was a one-line sliver you had to hit within about eleven
-       pixels. Three lines minimum gives a real target and a place to see what
-       you wrote.
-
-       NO CEILING, AND NO SCROLLBAR OF ITS OWN. It used to stop at 8.5em and
-       scroll inside itself, which put a THIRD scrollable box on the card — the
-       canvas, the card body, and now the paragraph — nested inside each other.
-       Text past the eighth line was invisible unless you found the right one to
-       scroll, and a wheel over a shot could mean any of three things depending
-       on the pixel it was over. A prompt is the thing the whole card is about;
-       hiding two thirds of it to save eighty pixels is the wrong trade.
-
-       The card body scrolls instead, which it already did and which is one
-       obvious place for the overflow to go. */
-    .field__text {
-      font: 400 11.5px/1.45 var(--affine-font-family, sans-serif);
-      outline: none;
-      /* Content-based, for the same reason as .field above. */
-      flex: 1 0 auto;
-      min-height: 3.1em;
-      /* Long words and pasted URLs must wrap rather than widen the box and put
-         a horizontal scrollbar under the paragraph. */
-      overflow-wrap: anywhere;
-      white-space: pre-wrap;
-      /* Selection has to be VISIBLE to be trusted. The canvas suppresses text
-         selection broadly to keep drags clean; a field is the one place that
-         must opt back in. */
-      user-select: text;
-      -webkit-user-select: text;
-    }
-    .field__text::selection { background: rgba(74, 155, 217, 0.32); }
-    .field__text:empty::before {
-      content: attr(data-placeholder);
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.38));
-    }
-
-    /* THE TWO BOXES ARE NOT EQUALS, and the sizes should say so.
-       SHOT is the description of the panel and now carries the framing too, so
-       it is where most of the writing goes. VOICEOVER is one spoken line —
-       given the same height it reads as a box somebody forgot to fill in, and
-       it took room from the field that needed it. */
-    .field[data-field='action'] .field__text { min-height: 4.4em; }
-    .field[data-field='voiceover'] .field__text { min-height: 2.2em; }
-    .field[data-field='camera'] .field__text { min-height: 2.2em; }
-    .field[data-field='lines'] .field__text { min-height: 2.2em; }
-    /* The legacy CAMERA box is a leftover to empty out, not a control to fill
-       in. Dimmed so it reads that way without hiding what it holds. */
-    .field[data-field='camera'] { opacity: 0.72; }
-    .field[data-field='camera']:focus-within { opacity: 1; }
-
-    /* The prompt's own name for a reference — @Image2. Small and unobtrusive:
-       it matters when you are wiring a prompt and is noise the rest of the
-       time. */
-    /* THE NAME THE PROMPT USES FOR THIS REFERENCE.
-       Legible at rest and brighter on hover: it is the word the user types into
-       SHOT to point at this picture, so it has to be readable without having to
-       go looking for it. 8px in a corner was a smudge nobody could copy.
-       In the caption row rather than floating over it — see .tile__name. */
+    .tile--audio .tile__name { position: static; background: none; color: var(--vs-text, #f3f5f8); padding: 0 8px 7px; }
+    .tile__label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tile__label.is-tagged { font-weight: 600; }
+    /* What the prompt calls this reference. */
     .tile__tagno {
       flex: none;
       padding: 1px 5px;
       border-radius: 4px;
-      font: 700 9px/1.5 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.02em;
+      font: 700 12px/1.35 var(--affine-font-family, sans-serif);
       background: var(--vs-accent-a, #4a9bd9);
       color: #fff;
       cursor: help;
-      opacity: 0.85;
-      transition: opacity 0.12s ease, box-shadow 0.12s ease;
     }
-    .tile:hover .tile__tagno {
-      opacity: 1;
-      box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.25);
+    /* Remove and role: quiet until the pointer is on the tile. */
+    .tile__x {
+      position: absolute;
+      top: 3px; right: 3px;
+      width: 18px; height: 18px;
+      display: grid;
+      place-items: center;
+      border: 0;
+      border-radius: 50%;
+      background: rgba(0, 0, 0, 0.66);
+      color: #fff;
+      font-size: 10px;
+      line-height: 1;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.12s ease;
     }
-    /* A NAMED reference reads as a name, not a filename. */
-    .tile__label.is-tagged { font-weight: 600; letter-spacing: 0.01em; }
-
-    /* Trim window and usage note. Always visible, unlike the hover controls:
-       both change what the shot MEANS, so neither may be discoverable-only. */
+    .tile__role {
+      position: absolute;
+      top: 3px; left: 3px;
+      max-width: calc(100% - 26px);
+      border: 0;
+      border-radius: 5px;
+      padding: 2px 5px;
+      font: 500 12px/1.2 var(--affine-font-family, sans-serif);
+      background: rgba(0, 0, 0, 0.66);
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.12s ease;
+    }
+    .tile:hover .tile__x,
+    .tile:hover .tile__role { opacity: 1; }
     .tile__trim,
     .tile__note {
       position: absolute;
       top: 3px;
-      padding: 1px 4px;
+      padding: 1px 5px;
       border-radius: 4px;
-      font: 600 8px/1.4 var(--affine-font-family, sans-serif);
+      font: 600 12px/1.35 var(--affine-font-family, sans-serif);
       background: rgba(74, 155, 217, 0.9);
       color: #fff;
       pointer-events: none;
     }
     .tile__trim { right: 3px; }
-    .tile__note {
-      left: 3px;
-      background: rgba(0, 0, 0, 0.62);
-      pointer-events: auto;
-      cursor: help;
-    }
-    /* The hover controls take the corners back when the pointer is on the tile —
-       removing something is a deliberate act and needs the bigger target. */
+    .tile__note { left: 3px; background: rgba(0, 0, 0, 0.62); pointer-events: auto; cursor: help; }
     .tile:hover .tile__trim,
     .tile:hover .tile__note { opacity: 0; }
 
-    /* WHAT THIS SHOT IS. First thing under the header, because it changes the
-       slots, the roles, the model line and the cost below it. */
-    .shot__kind {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex: none;
+    /* ── A GRAPHIC: its live composition and the block's own wells ──────── */
+    .shot__previewwrap { position: relative; flex: none; }
+    .shot__preview {
+      position: relative;
+      height: 300px;
+      border-radius: 12px;
+      overflow: hidden;
+      background: #05070b;
+      display: grid;
+      place-items: center;
+      cursor: zoom-in;
     }
-    .shot__kindopt {
+    .shot__preview .vs-blockprev__frame { pointer-events: none; }
+    .shot__preview__empty {
+      padding: 0 24px;
+      text-align: center;
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.6);
+    }
+    .shot__expand {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      width: 28px;
+      height: 28px;
+      display: grid;
+      place-items: center;
       appearance: none;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 999px;
-      padding: 3px 10px;
-      background: transparent;
-      color: var(--vs-text-dim, rgba(26, 26, 46, 0.6));
-      font: 500 9.5px/1.4 var(--affine-font-family, sans-serif);
-      cursor: pointer;
-    }
-    .shot__kindopt:hover { color: var(--vs-text, #1a1a2e); }
-    .shot__kindopt.is-on {
-      border-color: transparent;
-      background: var(--vs-accent-b, #2f6fa3);
+      border: 0;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.55);
       color: #fff;
+      font: 400 14px/1 var(--affine-font-family, sans-serif);
+      cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.12s ease;
     }
-    .shot__comp {
-      flex: 1;
-      min-width: 0;
+    .shot__previewwrap:hover .shot__expand { opacity: 1; }
+    .shot__blockrow { display: flex; align-items: center; gap: 8px; flex: none; }
+    .shot__comp,
+    .shot__fillbtn {
       appearance: none;
-      border: 1px dashed var(--vs-border-strong, rgba(15, 23, 42, 0.25));
-      border-radius: 999px;
-      padding: 3px 10px;
-      background: transparent;
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-      font: 500 9.5px/1.4 var(--affine-font-family, sans-serif);
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 9px;
+      padding: 7px 11px;
+      background: var(--vs-shot-field, rgba(255, 255, 255, 0.035));
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.7));
+      font: 500 13px/1.2 var(--affine-font-family, sans-serif);
       text-align: left;
       cursor: pointer;
-      overflow: hidden;
-      text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .shot__comp.is-set {
-      border-style: solid;
-      color: var(--vs-text, #1a1a2e);
+    .shot__comp { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .shot__comp.is-set { color: var(--vs-text, #f3f5f8); }
+    .shot__comp:hover,
+    .shot__fillbtn:hover { border-color: var(--vs-accent-a, #4a9bd9); }
+    .shot__fillbtn { flex: none; font-variant-numeric: tabular-nums; }
+    .shot__fillbtn.is-done { color: var(--vs-ok, #57b98a); }
+    .shot__gwells { display: flex; gap: 8px; flex-wrap: wrap; }
+    .shot__gwells .shot__slot { width: calc((100% - 16px) / 3); height: 96px; }
+
+    /* ── PROBLEMS, as one plain sentence with a fix ─────────────────────── */
+    .shot__note {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      flex: none;
+      background: var(--vs-warn-tint, rgba(224, 167, 44, 0.12));
+      color: var(--vs-warn-ink, #f1cd7d);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 13px;
+      line-height: 1.45;
     }
-    .shot__comp:hover { border-color: var(--vs-accent-a, #4a9bd9); }
+    .shot__notefix {
+      appearance: none;
+      border: 0;
+      background: none;
+      padding: 0;
+      margin-left: 4px;
+      color: var(--vs-text, #f3f5f8);
+      font: 600 13px/1.45 var(--affine-font-family, sans-serif);
+      white-space: nowrap;
+      cursor: pointer;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .shot__notemore { color: inherit; opacity: 0.75; white-space: nowrap; }
 
-    /* A REAL FOOTER BAR, OUTSIDE THE SCROLLING BODY.
-
-       It used to be the last child of .shot__body. On a fixed-height canvas
-       block with overflow: hidden, that meant the moment the lanes and fields
-       above it added up to more than the card — which for a clip shot they did,
-       by roughly forty pixels — the model line and the duration box were cut
-       off the bottom. Adding padding makes that worse, not better.
-
-       As a SIBLING of the body it is structurally unclippable: the body is the
-       only thing that can give, and the controls are always reachable. */
-    /* THE BOTTOM OF THE CARD, AS ONE BOX.
-       (No backticks in here: this is inside a css template literal.)
-
-       The model line, the length, GENERATE and the takes, held together below
-       the scrolling body. See the markup for why neither half can live inside
-       the body.
-
-       0 1 auto: no grow, so the free space on a nearly empty card goes to the
-       body and this stays against the bottom edge rather than floating in the
-       middle. Shrink, so a card the user has made short gives space back from
-       the take row — but only down to the floor below, which is the height of
-       the controls plus a thumbnail you can still judge. Past that the card is
-       simply too short and the body, which is the part that scrolls, keeps
-       giving instead. */
-    .shot__base {
+    /* ── GRAPHIC LAYERS (only when the shot has some) ───────────────────── */
+    .graphics { flex: none; display: flex; flex-direction: column; gap: 6px; }
+    .graphics.is-over .glayer { border-color: var(--vs-accent-a, #4a9bd9); background: var(--vs-shot-tint, rgba(74, 155, 217, 0.1)); }
+    .graphics__head { display: flex; align-items: center; gap: 8px; }
+    .graphics__head > span { flex: 1; font-size: 12px; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); }
+    .graphics__add {
+      appearance: none;
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 999px;
+      background: transparent;
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.7));
+      font: 500 12px/1.2 var(--affine-font-family, sans-serif);
+      padding: 4px 10px;
+      cursor: pointer;
+    }
+    .graphics__add:hover { border-color: var(--vs-accent-a, #4a9bd9); color: var(--vs-text, #f3f5f8); }
+    .glayer {
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 10px;
+      padding: 7px;
       display: flex;
       flex-direction: column;
-      flex: 0 1 auto;
-      min-height: 0;
-      border-top: 1px solid var(--vs-border, rgba(15, 23, 42, 0.1));
-      background: var(--vs-shot-bg, #fff);
+      gap: 7px;
+      background: var(--vs-shot-well, rgba(255, 255, 255, 0.04));
     }
-    /* The controls are the one thing on this card that never gives up a pixel:
-       flex none, so however short the card gets, the model line and the button
-       are still there. */
+    .glayer__top { display: flex; align-items: center; gap: 5px; }
+    .glayer__block,
+    .glayer__time,
+    .glayer__fill,
+    .glayer__mode,
+    .glayer__btn {
+      appearance: none;
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 7px;
+      background: var(--vs-shot-field, rgba(255, 255, 255, 0.035));
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.7));
+      font: 500 12px/1 var(--affine-font-family, sans-serif);
+      padding: 6px 8px;
+      cursor: pointer;
+      flex: none;
+      white-space: nowrap;
+    }
+    .glayer__block { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+    .glayer__block.is-set { color: var(--vs-text, #f3f5f8); }
+    .glayer__block:not(.is-set) { font-style: italic; }
+    .glayer__fill.is-done { color: var(--vs-ok, #57b98a); }
+    .glayer__mode { min-width: 46px; text-align: center; }
+    .glayer__mode.is-bake { background: var(--vs-accent-b, #2f6fa3); border-color: transparent; color: #fff; }
+    .glayer__warn { font-size: 12px; line-height: 1.4; color: var(--vs-danger, #e07a64); padding: 0 2px; }
+    .glayer__btn--x:hover { border-color: var(--vs-danger, #c8553d); color: var(--vs-danger, #c8553d); }
+    .glayer__block:hover,
+    .glayer__time:hover,
+    .glayer__mode:hover,
+    .glayer__fill:hover,
+    .glayer__btn:hover { border-color: var(--vs-accent-a, #4a9bd9); color: var(--vs-text, #f3f5f8); }
+    .glayer__slots { display: flex; gap: 6px; flex-wrap: wrap; }
+    .gslot {
+      position: relative;
+      width: 90px;
+      aspect-ratio: 16 / 9;
+      border: 1px dashed var(--vs-border-strong, rgba(255, 255, 255, 0.18));
+      border-radius: 7px;
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      background: var(--vs-shot-well, rgba(255, 255, 255, 0.04));
+      flex: none;
+    }
+    .gslot.is-over { border-color: var(--vs-accent-a, #4a9bd9); background: var(--vs-shot-tint, rgba(74, 155, 217, 0.12)); }
+    .gslot.is-filled { border-style: solid; }
+    .gslot__thumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .gslot__label {
+      position: relative;
+      font: 500 12px/1.2 var(--affine-font-family, sans-serif);
+      text-align: center;
+      padding: 2px;
+      pointer-events: none;
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
+    }
+    .gslot.is-filled .gslot__label { align-self: end; justify-self: stretch; background: rgba(6, 10, 20, 0.62); color: #fff; }
+    .gslot__x {
+      position: absolute;
+      top: 2px; right: 2px;
+      width: 16px; height: 16px;
+      padding: 0;
+      border: 0;
+      border-radius: 4px;
+      background: rgba(6, 10, 20, 0.6);
+      color: #fff;
+      font-size: 10px;
+      line-height: 1;
+      cursor: pointer;
+      opacity: 0;
+    }
+    .gslot:hover .gslot__x { opacity: 1; }
+    .glayer__timing { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .glayer__timelabel { font-size: 12px; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); }
+    .glayer__num {
+      width: 60px;
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 7px;
+      background: var(--vs-shot-field, rgba(255, 255, 255, 0.035));
+      color: var(--vs-text, #f3f5f8);
+      font: 400 12px/1 var(--affine-font-family, sans-serif);
+      padding: 5px 6px;
+    }
+
+    /* ── THE FOOTER: one setup line and one button ──────────────────────
+       Outside the scrolling body, so it can never be pushed off the card. */
     .shot__foot {
       position: relative;
       display: flex;
       align-items: center;
-      flex-wrap: wrap;
       gap: 8px;
       flex: none;
-      padding: 9px 14px;
-      font: 500 9.5px/1 var(--affine-font-family, sans-serif);
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
+      padding: 10px 14px 12px;
+      border-top: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
     }
-    /* Length, typed. A number field rather than a slider: people think in
-       whole seconds here ("make it four"), and a slider on a canvas card is a
-       drag that fights the canvas for the same gesture.
-
-       TWO THINGS MADE THIS FEEL BROKEN, and only one of them was visible.
-
-       The invisible one: the input carried no data-range-sync-exclude, so
-       BlockSuite's range binding treated it as stray content inside the editor
-       host and called host.focus() a frame after every caret move — the caret
-       left the field between keystrokes. The attribute is on the element now;
-       the full account is in ui/field-caret.ts, which found and fixed exactly
-       this for the contenteditables and never reached the inputs.
-
-       The visible one: 30px is not a target. It fits "5" and clips the caret
-       typing "10", it has no box to aim at, and it sat in a footer that was
-       being cut off (see .shot__foot). A field you have to hunt for reads as
-       one that refuses you. */
-    .shot__durwrap { flex: none; display: inline-flex; align-items: center; gap: 2px; }
-    /* Size and shape, beside the length — the other two levers on what a clip
-       costs. Styled as the duration box is, because they are the same KIND of
-       control (a small committed value on the generate row) and three different
-       looks along one row reads as three unrelated things. Sized to content
-       rather than fixed: "1080p" and "adaptive" are very different widths, and a
-       fixed box either clips the long one or leaves a hole after the short. */
-    /* NO BACKTICKS IN THIS BLOCK — it is inside a css tagged template, and one
-       in a comment ends the template (284 errors from one comment, once).
-
-       A button and a panel rather than a select: see renderSizeMenu. Styled to
-       match the duration box beside it, because they are the same kind of thing
-       — a small committed value on the generate row — and three different looks
-       along one row reads as three unrelated controls. */
-    .shot__sizewrap { position: relative; display: inline-flex; }
-    .shot__size {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 5px;
-      padding: 3px 6px;
-      background: var(--vs-shot-field, rgba(127, 140, 170, 0.06));
-      color: inherit;
-      font: inherit;
-      line-height: 1;
-      outline: none;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .shot__size:hover,
-    .shot__size.is-open,
-    .shot__size:focus-visible { border-color: var(--vs-accent-a, #4a9bd9); }
-    .shot__sizecaret { opacity: 0.55; font-size: 9px; }
-
-    /* Opens UPWARDS. The generate row is the last thing on the card, so a panel
-       hanging below it would fall outside the card and be clipped by the
-       scrolling body. */
-    .shot__sizemenu {
-      position: absolute;
-      bottom: calc(100% + 4px);
-      left: 0;
-      z-index: 30;
-      display: flex;
-      flex-direction: column;
-      min-width: 100%;
-      padding: 4px;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 8px;
-      background: var(--vs-panel, #fff);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-      max-height: 220px;
-      overflow-y: auto;
-    }
-    .shot__sizeopt {
-      border: 0;
-      border-radius: 5px;
-      padding: 5px 9px;
-      background: transparent;
-      color: inherit;
-      font: inherit;
-      text-align: left;
-      white-space: nowrap;
-      cursor: pointer;
-    }
-    .shot__sizeopt:hover { background: var(--vs-hover, rgba(127, 140, 170, 0.14)); }
-    .shot__sizeopt.is-on { color: var(--vs-accent-a, #4a9bd9); font-weight: 600; }
-
-    .shot__durin {
-      /* Wide enough for three digits and the caret after them. 44px fitted "5"
-         and clipped the caret typing "120", which reads as the box refusing the
-         keystroke rather than as a box that is too small. */
-      width: 56px;
-      appearance: none;
-      -moz-appearance: textfield;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 5px;
-      padding: 3px 5px;
-      background: var(--vs-shot-field, rgba(127, 140, 170, 0.06));
-      color: inherit;
-      font: inherit;
-      text-align: right;
-      outline: none;
-      cursor: text;
-    }
-    .shot__durin:hover { border-color: var(--vs-border-strong, rgba(15, 23, 42, 0.22)); }
-    .shot__durin::-webkit-outer-spin-button,
-    .shot__durin::-webkit-inner-spin-button { appearance: none; margin: 0; }
-    .shot__durin:focus { border-color: var(--vs-accent-a, #4a9bd9); }
-    .shot__cost { flex: none; cursor: help; }
-    /* WHO SPEAKS. Shown only on models that CAN speak — on the rest it would be
-       a switch with nothing behind it, and the card already warns when a
-       narration is written against a model that cannot voice it. */
-    /* THE VERB. The shot has carried every input to a generation since it was
-       built and had no way to run one — the only route to a clip was compiling
-       the whole board into a project. Small and quiet, because it sits on sixty
-       cards at once, but it is the most important control here. */
-    .shot__gen {
-      flex: none;
-      appearance: none;
-      border: 1px solid var(--vs-accent-a, #4a9bd9);
-      border-radius: 999px;
-      padding: 3px 10px;
-      background: transparent;
-      color: var(--vs-accent-b, #2f6fa3);
-      font: 600 9.5px/1 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.02em;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .shot__gen:hover { background: var(--vs-accent-a, #4a9bd9); color: #fff; }
-    /* Secondary to Generate: same pill, neutral border. */
-    .shot__rec {
-      border-color: var(--vs-border, rgba(15, 23, 42, 0.18));
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.6));
-    }
-    .shot__gen[disabled] {
-      opacity: 0.45;
-      cursor: default;
-      border-color: var(--vs-border, rgba(15, 23, 42, 0.18));
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-    }
-    .shot__model {
+    .shot__setup {
       flex: 1;
+      min-width: 0;
       display: flex;
       align-items: center;
-      gap: 4px;
-      min-width: 0;
+      gap: 6px;
       appearance: none;
-      border: 0;
-      padding: 2px 0;
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 10px;
       background: transparent;
-      color: inherit;
-      font: inherit;
+      padding: 8px 10px;
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.7));
+      font: 400 13px/1.2 var(--affine-font-family, sans-serif);
+      white-space: nowrap;
+      overflow: hidden;
       text-align: left;
       cursor: pointer;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
-    .shot__model:hover { color: var(--vs-text, #1a1a2e); }
-    .shot__caret { flex: none; opacity: 0.7; }
-    .shot__dur { flex: none; }
-    .shot__warn { flex: none; color: var(--vs-warn, #c98a12); cursor: help; }
+    .shot__setup:hover,
+    .shot__setup.is-open { border-color: var(--vs-accent-a, #4a9bd9); }
+    .shot__setup b { color: var(--vs-text, #f3f5f8); font-weight: 600; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .shot__setup .shot__dot { color: var(--vs-text-mute, rgba(255, 255, 255, 0.4)); }
+    .shot__setup .shot__caretsm { margin-left: auto; padding-left: 4px; opacity: 0.6; font-size: 12px; }
+    .shot__go {
+      flex: none;
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      appearance: none;
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 14px;
+      background: var(--vs-shot-go-bg, #4a9bd9);
+      color: var(--vs-shot-go-ink, #0d2233);
+      font: 600 14px/1 var(--affine-font-family, sans-serif);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .shot__go small { font-weight: 500; font-size: 12px; opacity: 0.8; }
+    .shot__go:hover { filter: brightness(1.08); }
+    .shot__go[disabled] {
+      cursor: default;
+      filter: none;
+      background: var(--vs-shot-raise, rgba(255, 255, 255, 0.08));
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.45));
+    }
 
-    /* THE PICKER, AS A SHEET OVER THE CARD.
-       It used to be appended to the bottom of the column, which is why a card
-       with the list open drew its own footer, then the list, straight through
-       the bottom edge and over the shot beside it — the card is a fixed-size
-       canvas object and cannot grow to fit a 128-block library. As a sheet it
-       is bounded by the card whatever the list length, and it covers the fields
-       it would otherwise obscure rather than fighting them. */
+    /* ── SHEETS OVER THE CARD (setup, block library, fill) ──────────────── */
     .shot__pick {
       position: absolute;
-      /* Covers the body and nothing else: the card header keeps showing WHICH
-         scene this is, which is the one thing you need while choosing.
-
-         HUGS ITS CONTENT, capped at the body. Stretched to the full height a
-         five-model list sat in a panel four times its size, which reads as a
-         list that failed to load rather than a short list. */
       top: 6px; left: 8px; right: 8px; bottom: auto;
-      max-height: calc(100% - 14px);
-      /* see .shot__pick--down */
+      max-height: calc(100% - 12px);
       z-index: 3;
       display: flex;
       flex-direction: column;
-      border: 1px solid var(--vs-border-strong, rgba(15, 23, 42, 0.2));
-      border-radius: 10px;
-      background: var(--vs-shot-bg, #ffffff);
-      box-shadow: 0 8px 26px rgba(15, 23, 42, 0.18);
+      border: 1px solid var(--vs-border-strong, rgba(255, 255, 255, 0.16));
+      border-radius: 14px;
+      background: var(--vs-panel, #202329);
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.36);
     }
-    /* A SHEET OPENS FROM THE THING THAT OPENED IT.
-       The sheet is anchored to the top of the body, which is right for BLOCK
-       and FILL — their buttons are in the kind row, a few pixels above. It is
-       wrong for MODEL, whose button is in the FOOTER: the list flew to the
-       opposite end of the card from the control that was just pressed, which
-       reads as a different card's menu opening. Same sheet, anchored to the
-       near edge. */
-    .shot__pick--down {
-      top: auto;
-      bottom: 6px;
-    }
+    /* A sheet opens from the thing that opened it: the setup line is in the
+       footer, so its sheet sits on the bottom edge. */
+    .shot__pick--down { top: auto; bottom: 6px; }
     .shot__pickhead {
       flex: none;
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 9px 10px;
-      border-bottom: 1px solid var(--vs-border, rgba(15, 23, 42, 0.1));
+      gap: 8px;
+      padding: 10px 10px 10px 14px;
+      border-bottom: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
     }
-    .shot__picktitle {
-      flex: none;
-      font: 600 9.5px/1 var(--affine-font-family, sans-serif);
-      letter-spacing: 0.07em;
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
+    .shot__picktitle { flex: none; font: 600 13px/1 var(--affine-font-family, sans-serif); color: var(--vs-text, #f3f5f8); }
+    .shot__pickhint {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font-size: 12px;
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
     }
-    /* 128 starter blocks ship as standard. Scrolling to find one is not a
-       browse, it is a search — so the field is here rather than a nicety. */
     .shot__pickq {
       flex: 1;
       min-width: 0;
       appearance: none;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 7px;
-      padding: 4px 7px;
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 8px;
+      padding: 6px 9px;
       background: transparent;
-      color: var(--vs-text, #1a1a2e);
-      font: 400 10.5px/1.2 var(--affine-font-family, sans-serif);
+      color: var(--vs-text, #f3f5f8);
+      font: 400 13px/1.2 var(--affine-font-family, sans-serif);
       outline: none;
     }
     .shot__pickq:focus { border-color: var(--vs-accent-a, #4a9bd9); }
     .shot__pickx {
       flex: none;
       appearance: none;
-      width: 22px; height: 22px;
+      width: 28px; height: 28px;
       border: 0;
-      border-radius: 6px;
+      border-radius: 7px;
       background: transparent;
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-      font: 400 12px/1 var(--affine-font-family, sans-serif);
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
+      font: 400 14px/1 var(--affine-font-family, sans-serif);
       cursor: pointer;
     }
-    .shot__pickx:hover { background: var(--vs-shot-well, rgba(127, 140, 170, 0.1)); }
-    .shot__pickhint {
-      flex: 1;
-      min-width: 0;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      font: 400 10px/1.2 var(--affine-font-family, sans-serif);
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
-    }
-    /* The fill progress pill. A count, not a label: "2/7" is a job to finish,
-       where a button reading "Fill" is a mystery you must open to evaluate. */
-    .shot__fillbtn {
-      flex: none;
-      appearance: none;
-      border: 1px dashed var(--vs-border-strong, rgba(15, 23, 42, 0.28));
-      border-radius: 999px;
-      padding: 3px 9px;
-      background: transparent;
-      color: var(--vs-text-dim, rgba(26, 26, 46, 0.66));
-      font: 500 9.5px/1 var(--affine-font-family, sans-serif);
-      cursor: pointer;
-      font-variant-numeric: tabular-nums;
-    }
-    .shot__fillbtn:hover { border-color: var(--vs-accent-a, #4a9bd9); }
-    .shot__fillbtn.is-done { border-style: solid; color: var(--vs-text, #1a1a2e); }
-
-    .shot__fills {
+    .shot__pickx:hover { background: var(--vs-shot-raise, rgba(255, 255, 255, 0.08)); color: var(--vs-text, #f3f5f8); }
+    .shot__pickbody {
       flex: 1 1 auto;
       min-height: 0;
       overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 10px 12px 14px;
       display: flex;
       flex-direction: column;
-      gap: 7px;
-      padding: 8px;
+      gap: 16px;
     }
+    .shot__sheeth { margin: 0 0 7px; font: 500 12px/1 var(--affine-font-family, sans-serif); color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); }
+    .shot__sheetmodels { display: flex; flex-direction: column; gap: 2px; }
+    .shot__sheetmodel {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
+      appearance: none;
+      border: 0;
+      border-radius: 10px;
+      padding: 8px 10px;
+      background: transparent;
+      color: var(--vs-text, #f3f5f8);
+      text-align: left;
+      cursor: pointer;
+    }
+    .shot__sheetmodel:hover { background: var(--vs-shot-raise, rgba(255, 255, 255, 0.07)); }
+    .shot__sheetmodel.is-on {
+      background: var(--vs-shot-tint, rgba(74, 155, 217, 0.16));
+      box-shadow: inset 0 0 0 1px rgba(74, 155, 217, 0.45);
+    }
+    .shot__sheetmodel > span { flex: 1; min-width: 0; }
+    .shot__sheetmodel b { display: block; font: 600 13px/1.3 var(--affine-font-family, sans-serif); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .shot__sheetmodel small { display: block; font-size: 12px; line-height: 1.35; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); }
+    .shot__sheetmodel em {
+      flex: none;
+      font: 500 12px/1 var(--affine-font-family, sans-serif);
+      font-style: normal;
+      font-variant-numeric: tabular-nums;
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.7));
+      white-space: nowrap;
+    }
+    .shot__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .shot__chip {
+      appearance: none;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 7px 10px;
+      min-width: 40px;
+      background: var(--vs-shot-raise, rgba(255, 255, 255, 0.06));
+      color: var(--vs-text-dim, rgba(255, 255, 255, 0.75));
+      font: 500 13px/1 var(--affine-font-family, sans-serif);
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+    }
+    .shot__chip:hover { border-color: var(--vs-accent-a, #4a9bd9); }
+    .shot__chip.is-on { background: var(--vs-text, #f3f5f8); color: var(--vs-shot-bg, #23262c); }
+    .shot__sheetrow { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; color: var(--vs-text-dim, rgba(255, 255, 255, 0.75)); }
+    .shot__sheetrow span:last-child { color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); }
+    .shot__pickempty { padding: 14px 4px; font-size: 13px; color: var(--vs-text-mute, rgba(255, 255, 255, 0.5)); }
+    .shot__blocklist { display: flex; flex-direction: column; gap: 2px; }
+
+    .shot__fills { display: flex; flex-direction: column; gap: 8px; }
     .shot__fill { display: flex; align-items: center; gap: 8px; }
     .shot__fillkey {
       flex: 0 0 34%;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      font: 500 10px/1.3 var(--affine-font-family, sans-serif);
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
+      font-size: 12px;
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
     }
     .shot__fillinput {
       flex: 1;
       min-width: 0;
       appearance: none;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
-      border-radius: 7px;
-      padding: 5px 8px;
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
+      border-radius: 8px;
+      padding: 6px 9px;
       background: transparent;
-      color: var(--vs-text, #1a1a2e);
-      font: 400 11px/1.3 var(--affine-font-family, sans-serif);
+      color: var(--vs-text, #f3f5f8);
+      font: 400 13px/1.3 var(--affine-font-family, sans-serif);
       outline: none;
     }
     .shot__fillinput:focus { border-color: var(--vs-accent-a, #4a9bd9); }
     .shot__fillcolor {
       flex: none;
-      width: 40px; height: 26px;
+      width: 44px; height: 28px;
       padding: 0;
-      border: 1px solid var(--vs-border, rgba(15, 23, 42, 0.14));
+      border: 1px solid var(--vs-border, rgba(255, 255, 255, 0.1));
       border-radius: 7px;
       background: transparent;
       cursor: pointer;
     }
 
-    .shot__pickempty {
-      padding: 14px 10px;
-      font: 400 10.5px/1.5 var(--affine-font-family, sans-serif);
-      color: var(--vs-text-mute, rgba(26, 26, 46, 0.45));
+    /* ── FAR ZOOM: the picture, the number and the title ───────────────────
+       Set on the root by the board-wide zoom watcher in this file. The title
+       and number grow as the board shrinks, so they stay readable on screen. */
+    :root[data-vs-shot-far] .shot__body > :not(.shot__frame):not(.shot__previewwrap),
+    :root[data-vs-shot-far] .shot__foot,
+    :root[data-vs-shot-far] .shot__scene,
+    :root[data-vs-shot-far] .shot__iconbtn,
+    :root[data-vs-shot-far] .shot__pick,
+    :root[data-vs-shot-far] .shot__menu,
+    :root[data-vs-shot-far] .shot__frame--empty > div,
+    :root[data-vs-shot-far] .shot__framepill { display: none; }
+    :root[data-vs-shot-far] .shot__body { overflow: hidden; padding-bottom: 14px; }
+    :root[data-vs-shot-far] .shot__frame,
+    :root[data-vs-shot-far] .shot__previewwrap,
+    :root[data-vs-shot-far] .shot__preview { flex: 1 1 auto; height: auto; min-height: 0; }
+    :root[data-vs-shot-far] .shot__head { padding: 16px 16px 14px; gap: 14px; }
+    :root[data-vs-shot-far] .shot__title {
+      font-size: clamp(15px, calc(13px / var(--vs-zoom, 1)), 64px);
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
     }
-
-    .shot__models {
-      flex: 0 1 auto;
-      min-height: 0;
-      overflow-y: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      padding: 6px;
-    }
-    .shot__modelopt {
-      display: flex;
-      flex-direction: column;
-      gap: 1px;
-      appearance: none;
-      border: 0;
-      border-radius: 6px;
-      padding: 5px 7px;
-      background: transparent;
-      color: var(--vs-text, #1a1a2e);
-      text-align: left;
-      cursor: pointer;
-    }
-    .shot__modelopt:hover { background: var(--vs-accent-b, #2f6fa3); color: #fff; }
-    .shot__modelopt.is-on { background: rgba(74, 155, 217, 0.22); }
-    .shot__modelname {
-      font: 500 11px/1.3 var(--affine-font-family, sans-serif);
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    }
-    .shot__modelcaps {
-      font: 400 9px/1.3 var(--affine-font-family, sans-serif);
-      opacity: 0.7;
+    :root[data-vs-shot-far] .shot__n {
+      font-size: clamp(14px, calc(13px / var(--vs-zoom, 1)), 60px);
+      height: auto;
+      min-width: 0;
+      padding: 0.3em 0.45em;
+      border-radius: 0.35em;
     }
   `;
 
-  /** Lane currently under a drag, so the drop target is obvious before release. */
+  /** Zone currently under a drag, so the drop target is obvious before release. */
   @state() private accessor _over: string | null = null;
 
-  /** The model list, open. Inline rather than a floating layer: a popover on an
-   *  infinite canvas has to track pan and zoom, and this one does not need to. */
-  @state() private accessor _pickingModel = false;
-  /** Which size menu is open: '' | 'resolution' | 'aspect'. One at a time,
-   *  because two open panels overlap on a 640px row. */
-  @state() private accessor _pickingSize: '' | 'resolution' | 'aspect' = '';
-  /** The block list, open. Same reasoning. */
+  /** The setup sheet (model, length, shape, quality), open. */
+  @state() private accessor _setup = false;
+  /** The ⋯ menu, open. */
+  @state() private accessor _more = false;
+  /** Written boxes opened from their "+" chip but not yet written in. */
+  @state() private accessor _opened: ReadonlySet<string> = new Set();
+  /** The block list, open. */
   @state() private accessor _pickingBlock = false;
-  /** True while the sequence menu is open on this card. */
+  /** True while the scene menu is open on this card. */
   @state() private accessor _pickingSeq = false;
   /** The block's text and colour slots, open for filling. */
   @state() private accessor _filling = false;
@@ -1703,7 +1331,7 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
    */
   private setKind(kind: ShotKind): void {
     if (kind === this.shotKind) return;
-    this._pickingModel = false;
+    this._setup = false;
     this._pickingBlock = false;
     this._filling = false;
     this.store.captureSync();
@@ -1823,7 +1451,8 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
   private openSheet(target: string, which: 'block' | 'fill'): void {
     const same = this._target === target;
     this._target = target;
-    this._pickingModel = false;
+    this._setup = false;
+    this._more = false;
     this._timing = '';
     if (which === 'block') {
       this._filling = false;
@@ -1884,56 +1513,6 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     this.store.updateBlock(this.model, { aspect: value });
   }
 
-  /**
-   * The size / shape menu — built like the MODEL menu, and for the same reason.
-   *
-   * A native `<select>` cannot survive here: `RangeBinding` takes focus to the
-   * editor host on any selection change, and the remedy every other field uses
-   * (take it straight back, see `holdFocus`) is the one thing that closes a
-   * select's list. Measured as `focusin: SELECT → focusout: SELECT →
-   * focusin: EDITOR-HOST` inside a single click.
-   *
-   * A button and a panel of buttons has none of that problem — it is ordinary
-   * DOM this card already owns, it is the interaction the model picker has
-   * always used, and it means these two controls behave like everything else on
-   * the card rather than like a browser widget dropped onto a canvas.
-   */
-  private renderSizeMenu(
-    which: 'resolution' | 'aspect',
-    options: string[],
-    current: string,
-    title: string,
-  ) {
-    const open = this._pickingSize === which;
-    return html`<span class="shot__sizewrap">
-      <button
-        type="button"
-        class="shot__size ${open ? 'is-open' : ''}"
-        title=${title}
-        aria-haspopup="listbox"
-        aria-expanded=${open ? 'true' : 'false'}
-        @pointerdown=${(e: Event) => e.stopPropagation()}
-        @click=${(e: Event) => {
-          e.stopPropagation();
-          this._pickingSize = open ? '' : which;
-        }}
-      >${current}<span class="shot__sizecaret">▾</span></button>
-      ${open ? html`<div class="shot__sizemenu" role="listbox"
-        @pointerdown=${(e: Event) => e.stopPropagation()}
-      >${options.map(opt => html`<button
-          type="button"
-          role="option"
-          aria-selected=${opt === current ? 'true' : 'false'}
-          class="shot__sizeopt ${opt === current ? 'is-on' : ''}"
-          @click=${(e: Event) => {
-            e.stopPropagation();
-            if (which === 'resolution') this.setResolution(opt);
-            else this.setAspect(opt);
-            this._pickingSize = '';
-          }}
-        >${opt}</button>`)}</div>` : nothing}
-    </span>`;
-  }
 
   /**
    * Repaint when the model catalogue arrives.
@@ -1949,6 +1528,8 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
   /** Take progress is not a block prop either — same reason as the catalogues. */
   private disposeTakeProgress: (() => void) | null = null;
   private disposeClipboard: (() => void) | null = null;
+  /** The board-wide far-zoom watcher, shared and counted. */
+  private disposeZoom: (() => void) | null = null;
 
   /**
    * The sequence pill reads the SCREENPLAY block, not this one.
@@ -1977,6 +1558,7 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
      */
     this.disposeClipboard = claimFieldClipboard(this);
 
+    this.disposeZoom = watchBoardZoom(this.std);
     this.disposeCatalogue = onModelCatalogue(() => this.requestUpdate());
     this.disposeBlocks = onBlockCatalogue(() => this.requestUpdate());
     this.disposeTakeProgress = onTakeProgress(() => this.requestUpdate());
@@ -2041,6 +1623,8 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     this.disposeDoc?.();
     this.disposeTakeProgress?.();
     this.disposeClipboard?.();
+    this.disposeZoom?.();
+    this.disposeZoom = null;
     this.disposeCatalogue = null;
     this.disposeBlocks = null;
     this.disposeDoc = null;
@@ -2199,7 +1783,7 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
    * Not a scene number, and the distinction is load-bearing: a scene is a place
    * and a moment in the screenplay, a shot is one set-up covering part of one,
    * and several shots routinely share a scene. The screenplay's number lives on
-   * the pill (`renderSeqPill`) and comes from the script; this one comes from
+   * the scene line (`renderSceneLine`) and comes from the script; this one comes from
    * where the card sits.
    *
    * Off the SHARED shot list rather than rescanning. This used to walk every
@@ -2302,6 +1886,48 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     this.syncFieldText();
     this.syncPreview();
     this.syncTileDrags();
+    this.noticeDrops();
+  }
+
+  /** Media ids seen at the last render, so a new arrival can be told apart. */
+  private knownMedia: Set<string> | null = null;
+  /** When a drag last hovered this card. A new reference soon after is a drop. */
+  private lastDragAt = 0;
+
+  /**
+   * SAY WHY A DROPPED ITEM WILL NOT BE USED, the moment it lands.
+   *
+   * The drop itself is decided in drop.ts and always keeps the item: nothing a
+   * person drags in is thrown away. What the card adds is the sentence. A
+   * picture dropped on a MAGI-2 shot in Frames mode is kept as a reference and
+   * would otherwise vanish into the other mode without a word.
+   *
+   * One convenience: in Frames mode, a picture dropped anywhere on a card that
+   * has no first frame yet BECOMES the first frame, because that is the only
+   * thing it can be there.
+   *
+   * Only for arrivals within a moment of a drag over THIS card, so the agent
+   * attaching references does not set off toasts.
+   */
+  private noticeDrops(): void {
+    const media = this.media;
+    const ids = new Set(media.map(m => m.id));
+    const before = this.knownMedia;
+    this.knownMedia = ids;
+    if (!before || Date.now() - this.lastDragAt > 4000) return;
+    const fresh = media.filter(m => !before.has(m.id));
+    if (!fresh.length || this.shotKind === 'hyperframes') return;
+    const caps = effectiveModel(this.model.props.model ?? '');
+    const shotLike = { inputMode: this.model.props.inputMode ?? '', media };
+    for (const item of fresh) {
+      if (resolveInputMode(shotLike, caps) === 'frames' && item.kind === 'image' && item.role === 'reference'
+          && takesFirstFrame(caps) && !media.some(m => m.role === 'firstFrame')) {
+        setMediaRole(this.std, this.model.id, item.id, 'firstFrame');
+        continue;
+      }
+      const why = dropRefusal(shotLike, item, caps);
+      if (why) toast(why, 'info');
+    }
   }
 
   /**
@@ -2469,80 +2095,6 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     setShotFields(this.std, this.model.id, { sceneKey });
   }
 
-  private renderSeqPill() {
-    const script = readParsed(this.std);
-    const key = this.model.props.sceneKey ?? '';
-    const scene = script.scenes.find(c => c.key === key);
-
-    if (!key) {
-      return html`<button
-        class="shot__seq shot__seq--none"
-        title="Not on a scene yet"
-        @pointerdown=${(e: Event) => e.stopPropagation()}
-        @click=${(e: Event) => { e.stopPropagation(); this._pickingSeq = !this._pickingSeq; }}
-      >+ scene</button>`;
-    }
-
-    /**
-     * A KEY THAT NO LONGER RESOLVES, said plainly.
-     *
-     * This happens when the writer renames a slugline out from under a shot. It
-     * is not corruption and nothing is lost — the shot still holds all its
-     * references — but it must be VISIBLE, because a silent re-bind to the
-     * wrong scene is the one failure that would quietly ruin a storyboard.
-     */
-    if (!scene) {
-      return html`<button
-        class="shot__seq shot__seq--lost"
-        title="This shot's scene is no longer in the screenplay — pick its new one"
-        @pointerdown=${(e: Event) => e.stopPropagation()}
-        @click=${(e: Event) => { e.stopPropagation(); this._pickingSeq = !this._pickingSeq; }}
-      >off-script</button>`;
-    }
-
-    return html`<button
-      class="shot__seq"
-      title=${`Scene ${scene.n} — ${scene.heading}`}
-      @pointerdown=${(e: Event) => e.stopPropagation()}
-      @click=${(e: Event) => { e.stopPropagation(); this._pickingSeq = !this._pickingSeq; }}
-    >sc ${scene.n}</button>`;
-  }
-
-  private renderSeqMenu() {
-    const script = readParsed(this.std);
-    const current = this.model.props.sceneKey ?? '';
-    return html`<div
-      class="seqmenu"
-      @pointerdown=${(e: Event) => e.stopPropagation()}
-      @click=${(e: Event) => e.stopPropagation()}
-      @wheel=${blockScrollWheel}
-    >
-      ${script.scenes.length
-        ? html`
-          <button
-            class="seqmenu__item"
-            aria-current=${current === '' ? 'true' : 'false'}
-            @click=${() => this.setScene('')}
-          >
-            <div class="seqmenu__k">Off-script</div>
-            <div class="seqmenu__h">A visual idea with no scene written for it yet.</div>
-          </button>
-          ${script.scenes.map(c => html`<button
-            class="seqmenu__item"
-            aria-current=${c.key === current ? 'true' : 'false'}
-            @click=${() => this.setScene(c.key)}
-          >
-            <div class="seqmenu__k">${c.n}. ${c.heading}</div>
-            ${c.synopsis.length
-              ? html`<div class="seqmenu__h">${c.synopsis[0]}</div>`
-              : nothing}
-          </button>`)}`
-        : html`<div class="seqmenu__empty">
-            No screenplay yet. Write one first — tell the agent what you want to
-            make, or type it into the screenplay page.
-          </div>`}
-    </div>`;
-  }
 
   /**
    * A click that started on the field's own text.
@@ -2711,12 +2263,12 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
    * One tile.
    *
    * The caption is the TAG when the reference has one, and the filename only
-   * when it does not. That is deliberate: once a reference is named "sarah",
-   * "sarah" is what the prompt says and what the user and the agent call it, so
-   * showing `IMG_4471.jpg` instead would mean the card and the conversation
-   * disagree about what the thing is called.
+   * when it does not: once a reference is named "sarah", that is what the
+   * prompt, the user and the agent call it. Remove and role are quiet until the
+   * pointer is on the tile. `unused` dims a reference this model will not be
+   * sent (over its limit, or a kind it does not take); the note says why.
    */
-  private tile(item: ShotMedia, ordered: ShotMedia[]) {
+  private tile(item: ShotMedia, ordered: ShotMedia[], fit = false, unused = false) {
     const poster = item.kind === 'image' ? displayReference(this.std, item.src, () => this.requestUpdate()) : item.poster;
     const caps = effectiveModel(this.model.props.model ?? '');
     const promptTag = referenceTag(caps, ordered, item.id);
@@ -2725,176 +2277,117 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       item.name,
       roleLabel(item.role),
       item.refKind ? REF_KIND_LABEL[item.refKind] : '',
-      promptTag,
-    ].filter(Boolean).join(' — ');
-
-    // A TRIMMED CLIP MUST LOOK TRIMMED. The window is the difference between
-    // "this take" and "these four seconds of it", and a tile that hides it lets
-    // someone believe the whole recording is going into the shot.
+      promptTag ? `write ${promptTag} in What happens to point at it` : '',
+      unused ? 'not sent to this model' : '',
+    ].filter(Boolean).join(' · ');
+    // A TRIMMED CLIP MUST LOOK TRIMMED.
     const win = isTimed(item.kind) ? trimWindow(item) : null;
+    const audio = item.kind === 'audio';
 
     return html`<div
-      class="tile ${item.kind === 'audio' ? 'tile--audio' : ''}"
+      class="tile ${audio ? 'tile--audio' : ''} ${fit ? 'tile--fit' : ''} ${unused ? 'is-unused' : ''}"
       data-drag-media=${item.id}
-      style=${poster ? `background-image:url("${withToken(poster)}")` : ''}
+      style=${poster && !audio ? `background-image:url("${withToken(poster)}")` : ''}
       title=${win?.trimmed
-        ? `${title} — ${formatTime(win.start)}→${formatTime(win.end)}`
+        ? `${title} · ${formatTime(win.start)} to ${formatTime(win.end)}`
         : title}
       @click=${() => this.openMedia(item)}
     >
       ${item.kind === 'image' ? nothing : html`<span class="tile__badge">${item.kind === 'video' ? '▶' : '♪'}</span>`}
+      ${audio ? html`<span class="tile__wave">${[10, 18, 12, 22, 9, 16, 12, 20, 8, 14].map(h => html`<i style="height:${h}px"></i>`)}</span>` : nothing}
       ${win?.trimmed
         ? html`<span class="tile__trim">${(win.end - win.start).toFixed(1)}s</span>`
         : nothing}
       ${item.note ? html`<span class="tile__note" title=${item.note}>note</span>` : nothing}
-      <!--
-        WHAT THE PROMPT CALLS THIS.
-
-        Only on a model that reads tags — referenceTag returns nothing
-        otherwise, which is the correct silence: writing "@Image1" into a prompt
-        a model parses as prose is worse than not naming the reference at all.
-
-        Always drawn rather than revealed on hover. It is the reference's NAME
-        in the sentence the user is writing three rows above, and a name you have
-        to hover to learn is a name you will not use. Hovering brightens it and
-        explains what to do with it.
-      -->
       <button class="tile__role" @click=${(e: Event) => { e.stopPropagation(); this.cycleRole(item); }}
               title="Change what this is for">${roleLabel(item.role)}</button>
       <button class="tile__x" @click=${(e: Event) => { e.stopPropagation(); this.removeMedia(item.id); }}
               title="Remove from this shot">✕</button>
-      <span class="tile__name">
-        ${promptTag
-          ? html`<span
-              class="tile__tagno"
-              title=${`Write ${promptTag} in SHOT to point at this reference by name`}
-            >${promptTag}</span>`
-          : nothing}
-        <span class="tile__label ${item.tag ? 'is-tagged' : ''}">${label}</span>
-      </span>
+      ${promptTag || audio || fit
+        ? html`<span class="tile__name">
+            ${promptTag
+              ? html`<span class="tile__tagno" title=${`Write ${promptTag} in What happens to point at this reference`}>${promptTag}</span>`
+              : nothing}
+            ${audio || (fit && !promptTag) ? html`<span class="tile__label ${item.tag ? 'is-tagged' : ''}">${audio ? label : ''}</span>` : nothing}
+          </span>`
+        : nothing}
     </div>`;
-  }
-
-  private scrollLane(laneId: string, dir: number): void {
-    const strip = this.querySelector<HTMLElement>(`[data-strip="${laneId}"]`);
-    strip?.scrollBy({ left: dir * 240, behavior: 'smooth' });
   }
 
   override renderGfxBlock() {
     const media = this.media;
     const isGraphic = this.shotKind === 'hyperframes';
-    /**
-     * THE BLOCK SAYS WHAT IT NEEDS.
-     *
-     * `browser-mockup` wants a `screenshot`, `photo-quote-split` wants a
-     * `portrait`. Showing every graphic the same background/figure/logo trio
-     * meant showing most of them three controls that do nothing while hiding
-     * the one that matters. A block with no declared media slots — the 26
-     * baked-in designs — falls back to the generic trio, which is what those
-     * genuinely use.
-     */
-    const slotView = isGraphic ? resolveSlots({
-      composition: this.model.props.composition,
-      compositionVars: this.model.props.compositionVars,
-      media: this.model.props.media,
-    }) : null;
-    const declaredMedia = slotView?.media ?? [];
-    const slots = isGraphic
-      ? (declaredMedia.length
-        ? declaredMedia.map(r => ({
-            role: r.slot.key,
-            label: r.slot.key.replace(/[-_]/g, ' ').toUpperCase(),
-            hint: r.slot.sample ? `e.g. ${r.slot.sample}` : `The ${r.slot.kind} it shows`,
-          }))
-        : GRAPHIC_SLOTS)
-      : CLIP_SLOTS;
-    const slotted = new Map(
-      slots.map(s => [s.role as MediaRole, media.find(m => m.role === s.role)] as const),
-    );
+    const caps = isGraphic ? null : effectiveModel(this.model.props.model ?? '');
     /**
      * The order a MODEL would receive these in, which is the order the prompt
      * tags are numbered from. Computed once and passed down, so every tile on
-     * the card agrees — and so it agrees with what compile emits, which sorts
-     * the same way.
+     * the card agrees with what compile and generation emit.
      */
     const ordered = [...media].sort(
       (a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role),
     );
-    const caps = effectiveModel(this.model.props.model ?? '');
-    const block = findBlock(this.model.props.composition ?? '');
-    // Computed once per render rather than twice in the template — the filter
-    // walks the whole library, and the list is drawn on every keystroke.
-    const blocksShown = this._pickingBlock ? this.visibleBlocks() : [];
     const shotForChecks = {
       kind: this.shotKind,
       model: this.model.props.model ?? '',
       durationSec: this.model.props.durationSec ?? 0,
-      // WITHOUT THIS THE ESTIMATE IGNORES THE PICKER. `estimateShotCredits`
-      // prices the resolution it is given and falls back to the model's first —
-      // so omitting it here quotes 480p over a shot set to 1080p, which on
-      // Seedance 2.5 is out by more than 4×.
+      // Without this the estimate ignores the size the shot is set to.
       resolution: this.model.props.resolution ?? '',
+      aspect: this.model.props.aspect ?? '',
+      inputMode: this.model.props.inputMode ?? '',
       voiceover: this.model.props.voiceover ?? '',
       composition: this.model.props.composition ?? '',
       compositionVars: this.model.props.compositionVars ?? {},
       media,
     };
-    const warnings = checkShot(shotForChecks);
     const credits = estimateShotCredits(shotForChecks);
-    // What the model takes, said before the work rather than after it.
-    const capabilities = isGraphic ? [] : capChips(caps);
+    const notes: CardNote[] = isGraphic
+      ? checkShot(shotForChecks).map(w => ({ text: w.message }))
+      : cardNotes(shotForChecks, caps, this.firstFrameRatio(caps));
 
     return html`<div class="shot">
       <div class="shot__head" data-drag-region>
         <!--
-          A SHOT NUMBER, AND IT IS NOT A SCENE NUMBER.
-          This badge is the card's position in the filmstrip, and it said
-          "SCENE" — beside a pill that says which SCREENPLAY scene the shot
-          covers, which is a different number with a different meaning. Two
-          controls an inch apart both reading "scene" and disagreeing is how a
-          board stops being trustworthy. A scene is a place and a moment in the
-          script; a shot is one set-up that covers part of it, and several shots
-          can share a scene. Only the pill speaks for the screenplay.
+          A SHOT NUMBER, AND IT IS NOT A SCENE NUMBER. The badge is the card's
+          place in the filmstrip; the line under the title says which scene of
+          the screenplay it covers.
         -->
-        <span class="shot__n" title="This shot's place in the film. The pill beside it is the screenplay scene it covers.">SHOT ${this.shotNumber}</span>
-        <!--
-          WHAT THIS SHOT IS FOR, on the card.
-
-          A shot only knows what it SHOWS. The scene it covers is what says
-          where and when it happens and what it is FOR. Put here rather than in
-          a panel because "which scene is this?" is a question you ask while
-          looking at the filmstrip, and an answer you have to go and open
-          something to get is one nobody checks.
-
-          Unattached reads "+ scene" — an invitation, not a warning. A visual
-          idea sketched before its scene is written is normal work.
-        -->
-        ${this.renderSeqPill()}
-        <!--
-          SINGLE CLICK MOVES THE CARD, DOUBLE CLICK RENAMES IT.
-
-          The title is flex:1, so it covers nearly the whole header — which
-          is also the only place to grab a card. Claiming the caret on a single
-          pointerdown therefore made the shot immovable: every attempt to drag
-          it by the header put a caret in the title instead. Deferring to
-          double-click is what every canvas tool does with a card title, and it
-          gives the header back as a drag handle.
-        -->
-        <div
-          class="shot__title"
-          contenteditable="plaintext-only"
-          data-range-sync-exclude="true"
-          data-placeholder="Name this shot…"
-          title="Double-click to rename · drag to move"
-          @pointerdown=${this.titlePointerDown}
-          @dblclick=${this.editTitle}
-          @keydown=${this.stopKeys}
-          @blur=${(e: FocusEvent) => this.commit('title', e.target as HTMLElement)}
-          data-textbind="title"
-        ></div>
+        <span class="shot__n" title="This shot's place in the film">${this.shotNumber}</span>
+        <div class="shot__ttl">
+          <!--
+            SINGLE CLICK MOVES THE CARD, DOUBLE CLICK RENAMES IT. The header is
+            the only place to grab a card, so the title must not take the press.
+          -->
+          <div
+            class="shot__title"
+            contenteditable="plaintext-only"
+            data-range-sync-exclude="true"
+            data-placeholder="Name this shot…"
+            title="Double-click to rename · drag to move"
+            @pointerdown=${this.titlePointerDown}
+            @dblclick=${this.editTitle}
+            @keydown=${this.stopKeys}
+            @blur=${(e: FocusEvent) => this.commit('title', e.target as HTMLElement)}
+            data-textbind="title"
+          ></div>
+          ${this.renderSceneLine()}
+        </div>
+        <button
+          class="shot__iconbtn ${this._more ? 'is-open' : ''}"
+          title="More"
+          aria-label="More"
+          aria-haspopup="menu"
+          aria-expanded=${this._more ? 'true' : 'false'}
+          @pointerdown=${(e: Event) => e.stopPropagation()}
+          @click=${(e: Event) => {
+            e.stopPropagation();
+            this._pickingSeq = false;
+            this._more = !this._more;
+          }}
+        >⋯</button>
       </div>
 
       ${this._pickingSeq ? this.renderSeqMenu() : nothing}
+      ${this._more ? this.renderMoreMenu(isGraphic) : nothing}
 
       <div class="shot__main">
       <div
@@ -2903,72 +2396,12 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
         @dblclick=${(e: Event) => e.stopPropagation()}
         @wheel=${this.onBodyWheel}
       >
-        <!--
-          WHAT THIS SHOT IS. A two-way switch rather than a setting buried
-          somewhere: it changes the slots, the roles, the model line and the
-          cost, so it has to be the first thing on the card and obviously
-          changeable.
-        -->
-        <div class="shot__kind">
-          ${SHOT_KINDS.map(k => html`<button
-            class="shot__kindopt ${this.shotKind === k ? 'is-on' : ''}"
-            title=${SHOT_KIND_HINT[k]}
-            @click=${(e: Event) => { e.stopPropagation(); this.setKind(k); }}
-          >${SHOT_KIND_LABEL[k]}</button>`)}
-          ${isGraphic ? html`<button
-            class="shot__comp ${this.model.props.composition ? 'is-set' : ''}"
-            title=${block
-              ? `${block.name}${block.description ? ` — ${block.description}` : ''}`
-              : 'Choose a HyperFrames block for this graphic'}
-            @click=${(e: Event) => { e.stopPropagation(); this.openSheet('', 'block'); }}
-          >${this.model.props.composition || 'choose a block'} <span class="shot__caret">▾</span></button>` : nothing}
-          <!--
-            HOW MUCH OF THE BLOCK IS FILLED, and the way in.
+        ${isGraphic ? this.renderGraphicTop() : this.renderFrame(caps)}
+        ${isGraphic ? nothing : this.renderTakes()}
 
-            Media slots are wells you drop onto, right below. Words and colours
-            are TYPED, and there can be nine of them — so they live behind this
-            rather than turning a shot card into a form. The count is the point:
-            "2/7" is a job to finish, where a button labelled "Fill" is a
-            mystery you have to open to evaluate.
-          -->
-          ${isGraphic && slotView?.values.length
-            ? html`<button
-                class="shot__fillbtn ${slotView.values.every(v => !v.empty) ? 'is-done' : ''}"
-                title="Fill in this block’s words and colours"
-                @click=${(e: Event) => { e.stopPropagation(); this.openSheet('', 'fill'); }}
-              >${slotView.values.filter(v => !v.empty).length}/${slotView.values.length} filled</button>`
-            : nothing}
-        </div>
-
-        <!--
-          THE WORDS COME FIRST, and that ordering is the card's whole argument.
-
-          A shot starts as a sentence — "he says welcome my viewers, then a
-          sci-fi title falls" — and everything below is in service of it: the
-          frames that pin its ends, the references that steer its look, the
-          model that renders it, the takes it produced. The card used to open
-          with three empty drop wells and put that sentence below three lanes
-          and a strip of results, so the first thing it asked for was a file and
-          the last thing was the idea. That is backwards for the way anybody
-          actually works, and it made a blank card look like a form rather than
-          like somewhere to think.
-
-          CAMERA IS HIDDEN unless it already holds text — see FIELD_SPECS.
-          Framing now belongs in SHOT, in the sentence, which is how a shot list
-          is actually written. A board made before that change still has
-          direction in this field, so the box appears for those shots and for
-          nobody else. Nothing is cleared and nothing is rewritten.
-
-          It is hidden on a GRAPHIC either way: a composition is rendered, not
-          filmed, and the field feeds motion_prompt — which a graphic never
-          reads.
-
-          YOUR LINES follows the same rule: shown once it holds text or the shot
-          has a recorded take, so a board of AI shots never sees it.
-        -->
         <div class="fields">
           ${FIELD_SPECS
-            .filter(spec => isFieldShown(spec.key, this.model.props, isGraphic))
+            .filter(spec => isFieldShown(spec.key, this.model.props, isGraphic, this._opened))
             .map(spec => html`<div
               class="field"
               data-field=${spec.key}
@@ -2976,596 +2409,747 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
               @dblclick=${(e: Event) => e.stopPropagation()}
             >
             <span class="field__label">${spec.label}</span>
-            <div
-              class="field__text"
-              contenteditable="plaintext-only"
-              data-range-sync-exclude="true"
-              data-placeholder=${spec.placeholder}
-              @pointerdown=${this.claimCaret}
-              @keydown=${this.stopKeys}
-              @blur=${(e: FocusEvent) => this.commit(spec.key, e.target as HTMLElement)}
-              data-textbind=${spec.key}
-            ></div>
+            <div class="field__box">
+              <div
+                class="field__text"
+                contenteditable="plaintext-only"
+                data-range-sync-exclude="true"
+                data-placeholder=${spec.placeholder}
+                @pointerdown=${this.claimCaret}
+                @keydown=${this.stopKeys}
+                @blur=${(e: FocusEvent) => {
+                  this.commit(spec.key, e.target as HTMLElement);
+                  // An opened box that stayed empty folds back into its chip.
+                  if (this._opened.has(spec.key) && !(this.model.props[spec.key] ?? '').trim()) {
+                    const next = new Set(this._opened);
+                    next.delete(spec.key);
+                    this._opened = next;
+                  }
+                }}
+                data-textbind=${spec.key}
+              ></div>
+            </div>
           </div>`)}
         </div>
+        ${this.renderAdds(isGraphic)}
 
-        <!--
-          WHAT THIS GRAPHIC ACTUALLY LOOKS LIKE.
+        ${isGraphic ? this.renderGraphicInputs(ordered) : this.renderInputs(caps, ordered)}
 
-          A block is layout, typography AND motion, so a name and a slot count
-          do not tell anyone whether it is the right one — and there are no
-          preview images on disk to fall back to. The composition is a
-          self-contained document that renders in milliseconds, so the card runs
-          it, with this shot's own slot values in it. That makes the card show
-          the scene rather than a description of it.
+        ${this.renderNotes(notes)}
 
-          Sandboxed and mounted lazily — see syncPreview below.
-        -->
-        ${isGraphic
-          ? html`<div class="shot__previewwrap">
-              <div
-                class="shot__preview"
-                data-preview
-                title="Double-click to see it full size"
-                @dblclick=${(e: Event) => this.expandPreview(e)}
-                @pointerenter=${() => this.preview?.setLoop(true)}
-                @pointerleave=${() => this.preview?.setLoop(false)}
-              >
-                ${this.model.props.composition
-                  ? nothing
-                  : html`<span class="shot__preview__empty">
-                      Drag a block here from Blocks in the media panel
-                    </span>`}
-              </div>
-              ${this.model.props.composition
-                ? html`<button
-                    class="shot__expand"
-                    title="See it full size — or double-click the preview"
-                    @pointerdown=${(e: Event) => e.stopPropagation()}
-                    @click=${(e: Event) => this.expandPreview(e)}
-                  >⤢</button>`
-                : nothing}
-            </div>`
-          : nothing}
-
-        <!--
-          WHAT THIS MODEL WILL TAKE, ON THE CARD.
-
-          Models differ in ways that change what you DO — whether the shot can be
-          made to land on an exact frame, whether the prompt can point at a
-          reference by name, whether it speaks, whether it makes its own sound,
-          and how long a clip may be. That was knowable and unsaid: the card drew
-          the same three wells whatever the model was, and only told you after
-          you had filled one in. See capChips in models.ts.
-        -->
-        ${!isGraphic && capabilities.length
-          ? html`<div class="caps">
-              ${capabilities.map(c => html`<span
-                class="caps__chip ${c.on ? 'is-on' : 'is-off'}"
-                title=${c.title}
-              >${c.label}</span>`)}
-            </div>`
-          : nothing}
-
-        <div class="shot__slots${isGraphic ? ' shot__slots--slim' : ''}">
-          ${slots.map(slot => {
-            const item = slotted.get(slot.role as MediaRole);
-            /**
-             * A WELL THE MODEL CANNOT READ SAYS SO, and keeps its shape.
-             *
-             * Never marked away while it HOLDS something: the reference really
-             * is attached, it has to stay visible and draggable, and `checkShot`
-             * is what explains that it will not survive generation. A card that
-             * hid media because the model changed would be losing work quietly,
-             * which is the one thing worse than wasting it.
-             */
-            const support = isGraphic || item
-              ? { supported: true, why: '' }
-              : slotSupport(caps, slot.role);
-            return html`<div
-              class="slot ${this._over === slot.role ? 'is-over' : ''} ${
-                support.supported ? '' : 'is-unsupported'}"
-              data-slot=${support.supported ? slot.role : ''}
-              title=${support.why}
-            >
-              ${item
-                ? this.tile(item, ordered)
-                : html`<span class="slot__label">${slot.label}<br />${
-                    support.supported ? slot.hint : `not on ${caps?.label ?? 'this model'}`}</span>`}
-            </div>`;
-          })}
-        </div>
-
-        ${(isGraphic ? GRAPHIC_LANES : LANES).map(lane => {
-          const items = media.filter(m =>
-            (lane.id === 'other' ? true : m.kind === lane.id) && !slotted.get(m.role as never));
-          return html`<div class="lane ${lane.id === 'other' ? 'lane--other' : ''}">
-            <div class="lane__head">
-              <span class="lane__label">${lane.label}</span>
-              ${items.length > 3 ? html`
-                <span class="lane__count">${items.length}</span>
-                <button class="lane__nav" @click=${() => this.scrollLane(lane.id, -1)} aria-label="Scroll left">‹</button>
-                <button class="lane__nav" @click=${() => this.scrollLane(lane.id, 1)} aria-label="Scroll right">›</button>
-              ` : items.length ? html`<span class="lane__count">${items.length}</span>` : nothing}
-            </div>
-            <div
-              class="lane__strip ${this._over === lane.id ? 'is-over' : ''}"
-              data-strip=${lane.id}
-              data-lane=${lane.id}
-              @wheel=${this.onLaneWheel}
-            >
-              ${items.length
-                ? repeat(items, m => m.id, m => this.tile(m, ordered))
-                : html`<span class="lane__empty">${lane.empty}</span>`}
-            </div>
-          </div>`;
-        })}
-
-        <!--
-          WHAT IS DRAWN OVER THIS SHOT.
-
-          LAST in the body, and that ordering is the argument the card has been
-          making all the way down: the sentence, then the frames that pin it,
-          then the references that steer it, then what gets laid on top. A layer
-          is the last decision anybody makes about a shot, and putting it above
-          the references would push the shot's own inputs below the fold to make
-          room for a section most shots never use.
-
-          Present on a CLIP as well as a graphic. That is the whole feature —
-          "her name while she talks" used to mean turning the clip into a title
-          card and losing the footage.
-        -->
-        ${this.renderGraphics()}
-
+        ${(this.model.props.graphics ?? []).length ? this.renderGraphics() : nothing}
       </div>
 
-        <!--
-          THE BOTTOM OF THE CARD, AS ONE BOX, OUTSIDE THE SCROLLING BODY.
-
-          Both halves used to be somewhere else and both were wrong for the same
-          reason: the body is the one part of the card that can overflow, so
-          anything left inside it can be pushed off the bottom edge.
-
-            • The take row went first. On a shot with a written prompt and a few
-              references, the fields above it added up to more than the card and
-              the previews were cut in half — reachable only by scrolling a box
-              nobody expects to scroll.
-            • The model line and the GENERATE button went next, and that one is
-              worse: shorten the card and the button a person is looking for
-              simply is not there, with a strip of takes sitting where it should
-              be. A control you cannot reach is not a layout problem, it is a
-              card that cannot be used.
-
-          Out here neither can be clipped. They are one box because they are one
-          thought — what this shot will be made with, the button that makes it,
-          and what came back — and one box means one border, one background and
-          one thing that holds the bottom of the card no matter how short it is.
-        -->
-        <div class="shot__base">
-          ${this.renderFoot(isGraphic, caps, credits, warnings)}
-          ${this.renderTakes()}
-        </div>
+        ${this.renderFoot(isGraphic, caps, credits)}
 
         <!--
         THE SHEETS ARE SIBLINGS OF THE BODY, NOT CHILDREN OF IT — they pin to
-        .shot__main, which is the body's visible box and does not scroll. Inside
-        the body they would scroll away from the control that opened them.
+        .shot__main, which is the body's visible box and does not scroll.
         -->
+        ${this._pickingBlock ? this.renderBlockSheet() : nothing}
+        ${this._filling ? this.renderFillSheet() : nothing}
+        ${this._setup ? this.renderSetupSheet(isGraphic, caps) : nothing}
+      </div>
+    </div>`;
+  }
 
-        <!--
-        THE BLOCK LIBRARY, AS A SHEET OVER THE CARD.
+  /**
+   * THE SCENE, as a quiet second line under the title.
+   *
+   * A button, because "which scene is this?" is asked while looking at the
+   * filmstrip and the answer should be one click from changing. A key that no
+   * longer resolves (the slugline was renamed) says so in amber, because a
+   * silent re-bind to the wrong scene is the one failure that would quietly
+   * ruin a storyboard.
+   */
+  private renderSceneLine() {
+    const script = readParsed(this.std);
+    const key = this.model.props.sceneKey ?? '';
+    const scene = key ? script.scenes.find(c => c.key === key) : undefined;
+    const open = (e: Event) => {
+      e.stopPropagation();
+      this._more = false;
+      this._pickingSeq = !this._pickingSeq;
+    };
+    const label = !key
+      ? 'No scene yet'
+      : !scene
+        ? 'Its scene left the script · pick a new one'
+        : `Scene ${scene.n} · ${sceneName(scene.heading)}`;
+    return html`<button
+      class="shot__scene ${key && !scene ? 'shot__scene--lost' : ''}"
+      title=${scene ? `Scene ${scene.n}: ${scene.heading}. Click to change.` : 'Choose the scene this shot covers'}
+      @pointerdown=${(e: Event) => e.stopPropagation()}
+      @click=${open}
+    >${label}</button>`;
+  }
 
-        It used to be appended to the bottom of the column, and a shot card is a
-        fixed-size canvas object: with 128 starter blocks in the list, the card
-        drew its footer, then the list, straight through its own bottom edge and
-        over the shot beside it. As a sheet it is bounded by the card whatever
-        the library holds.
+  private renderSeqMenu() {
+    const script = readParsed(this.std);
+    const current = this.model.props.sceneKey ?? '';
+    return html`<div
+      class="shot__menu shot__menu--scene"
+      role="menu"
+      @pointerdown=${(e: Event) => e.stopPropagation()}
+      @click=${(e: Event) => e.stopPropagation()}
+      @wheel=${blockScrollWheel}
+    >
+      ${script.scenes.length
+        ? html`
+          <button
+            class="shot__menuitem"
+            aria-current=${current === '' ? 'true' : 'false'}
+            @click=${() => this.setScene('')}
+          >
+            <span>No scene<small>A visual idea with no scene written for it yet.</small></span>
+          </button>
+          ${script.scenes.map(c => html`<button
+            class="shot__menuitem"
+            aria-current=${c.key === current ? 'true' : 'false'}
+            @click=${() => this.setScene(c.key)}
+          >
+            <span>Scene ${c.n} · ${sceneName(c.heading)}${c.synopsis.length
+              ? html`<small>${c.synopsis[0]}</small>`
+              : nothing}</span>
+          </button>`)}`
+        : html`<div class="shot__menuempty">
+            No screenplay yet. Write one first: tell the agent what you want to
+            make, or type it into the screenplay page.
+          </div>`}
+    </div>`;
+  }
 
-        User blocks first — a user's own block SHADOWS a starter of the same
-        name, which is the rule the server already applies when it reads one, so
-        showing the starter first would offer a block that is not the one they
-        would get. An "adapt" block is called out on its row rather than hidden:
-        one that bakes its content in is a starting DESIGN, not a template, and
-        using it as-is renders the designer's copy in your video.
-        -->
-        ${this._pickingBlock ? html`<div
-        class="shot__pick"
-        @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
-        @dblclick=${(e: Event) => e.stopPropagation()}
+  /**
+   * THE ⋯ MENU: everything a shot can do that is not needed every time.
+   * Nothing was removed from the card, only moved here until it is used.
+   */
+  private renderMoreMenu(isGraphic: boolean) {
+    const close = () => { this._more = false; };
+    const item = (label: string, run: () => void, opts: { on?: boolean; hint?: string } = {}) => html`<button
+      class="shot__menuitem"
+      role="menuitem"
+      @click=${(e: Event) => { e.stopPropagation(); close(); run(); }}
+    ><span class="shot__tick">${opts.on ? '✓' : ''}</span><span>${label}${opts.hint ? html`<small>${opts.hint}</small>` : nothing}</span></button>`;
+    const hiddenFields = (['voiceover', 'lines'] as const)
+      .filter(k => !isFieldShown(k, this.model.props, isGraphic, this._opened));
+    return html`<div
+      class="shot__menu"
+      role="menu"
+      @pointerdown=${(e: Event) => e.stopPropagation()}
+      @click=${(e: Event) => e.stopPropagation()}
+      @wheel=${blockScrollWheel}
+    >
+      ${SHOT_KINDS.map(k => item(SHOT_KIND_LABEL[k], () => this.setKind(k), {
+        on: this.shotKind === k, hint: SHOT_KIND_HINT[k],
+      }))}
+      <div class="shot__menusep"></div>
+      ${isGraphic ? nothing : item('Record yourself', () => this.requestRecord(), {
+        hint: 'The recording is added beside the other takes',
+      })}
+      ${hiddenFields.map(k => item(k === 'voiceover' ? 'Add narration' : 'Add spoken lines', () => this.openField(k)))}
+      ${item('Add a graphic over the shot', () => {
+        const id = addGraphic(this.std, this.model.id);
+        if (id) this.openSheet(id, 'block');
+      }, { hint: 'A lower third, a stat, a ticker. The picture keeps playing.' })}
+      ${isGraphic ? item('Choose a block', () => this.openSheet('', 'block')) : nothing}
+      ${isGraphic && this.model.props.composition
+        ? item('See it full size', () => this.expandPreview(new Event('click')))
+        : nothing}
+      ${item('Change scene', () => { this._pickingSeq = true; })}
+      ${isGraphic ? nothing : item('Setup', () => { this._setup = true; }, {
+        hint: 'Model, length, shape and quality',
+      })}
+    </div>`;
+  }
+
+  /** Open a hidden written box and put the caret in it. */
+  private openField(key: 'voiceover' | 'lines'): void {
+    const next = new Set(this._opened);
+    next.add(key);
+    this._opened = next;
+    void this.updateComplete.then(() => {
+      const el = this.querySelector<HTMLElement>(`.field[data-field="${key}"] .field__text`);
+      if (el) focusField(this.std, el);
+    });
+  }
+
+  /** "+ Narration", "+ Spoken lines" — the boxes a shot does not need until it does. */
+  private renderAdds(isGraphic: boolean) {
+    const hidden = (['voiceover', 'lines'] as const)
+      .filter(k => !isFieldShown(k, this.model.props, isGraphic, this._opened));
+    if (!hidden.length) return nothing;
+    return html`<div class="shot__adds">
+      ${hidden.map(k => html`<button
+        class="shot__add"
+        title=${k === 'voiceover'
+          ? 'A voice over the picture, added as its own track'
+          : 'What you say on camera when you record this shot'}
+        @click=${(e: Event) => { e.stopPropagation(); this.openField(k); }}
+      >+ ${k === 'voiceover' ? 'Narration' : 'Spoken lines'}</button>`)}
+    </div>`;
+  }
+
+  /**
+   * THE PICTURE FIRST: the chosen take, big, or what to do when there is none.
+   *
+   * A running take shows here as well, with its progress and (when this page
+   * can stop it) a Stop button, because that is where the eye goes.
+   */
+  private renderFrame(caps: ModelCaps | null) {
+    const takes = this.model.props.takes ?? [];
+    const chosen = chosenTake(takes, this.model.props.chosenTakeId ?? '');
+    const newest = takes.length
+      ? takes.reduce((a, t) => (t.createdAt > a.createdAt ? t : a), takes[0]!)
+      : null;
+    const running = newest && newest.status === 'running' ? newest : null;
+    const failed = !chosen && newest && newest.status === 'failed' ? newest : null;
+
+    const stateLayer = running
+      ? html`<div class="shot__framestate">
+          <div>${takeProgress(running.id)?.label || `Making take ${takes.indexOf(running) + 1}…`}</div>
+          <div class="shot__bar"><i></i></div>
+          ${takeProgress(running.id)?.cancellable
+            ? html`<button
+                title="Stop this render. It frees the computer straight away."
+                @pointerdown=${(e: Event) => e.stopPropagation()}
+                @click=${(e: Event) => { e.stopPropagation(); this.stopTake(running.id); }}
+              >Stop</button>`
+            : nothing}
+        </div>`
+      : failed
+        ? html`<div class="shot__framestate shot__framestate--failed">
+            <div>Take ${takes.indexOf(failed) + 1} failed. ${failed.error || ''}</div>
+          </div>`
+        : nothing;
+
+    if (chosen) {
+      const thumb = takeThumb(chosen);
+      return html`<div
+        class="shot__frame"
+        title="Click to watch it full size"
+        @click=${(e: Event) => { e.stopPropagation(); this.openTake(chosen); }}
+      >
+        ${thumb
+          ? html`<img src=${withToken(thumb)} alt="" draggable="false" decoding="async" />`
+          : nothing}
+        ${chosen.durationSec
+          ? html`<span class="shot__framepill">▶ ${clock(chosen.durationSec)}</span>`
+          : html`<span class="shot__framepill">▶ Take ${takes.indexOf(chosen) + 1}</span>`}
+        ${stateLayer}
+      </div>`;
+    }
+
+    const mode = resolveInputMode({ inputMode: this.model.props.inputMode, media: this.media }, caps);
+    const canFirst = takesFirstFrame(caps) && mode !== 'refs';
+    const hasFirst = this.media.some(m => m.role === 'firstFrame');
+    // An empty frame is also a drop target for the first frame, when that is
+    // something this model takes and the shot has none yet.
+    const dropFirst = canFirst && !hasFirst;
+    const name = caps?.label ?? 'The model';
+    const hint = mode === 'refs'
+      ? `${name} will keep the people and places from your references.`
+      : isTextOnly(caps)
+        ? `${name} can make this clip from your words alone. Write what happens and press Generate${
+          canFirst ? ', or drop a picture to start from it' : ''}.`
+        : canFirst
+          ? 'Drop a picture to start from it, or write what happens and press Generate.'
+          : 'Write what happens and press Generate.';
+    return html`<div
+      class="shot__frame shot__frame--empty ${dropFirst && this._over === 'firstFrame' ? 'is-over' : ''}"
+      data-slot=${dropFirst ? 'firstFrame' : ''}
+    >
+      ${running || failed ? stateLayer : html`<div><b>Nothing made yet</b>${hint}</div>`}
+    </div>`;
+  }
+
+  /** A graphic: its live composition, and the block it is built from. */
+  private renderGraphicTop() {
+    const block = findBlock(this.model.props.composition ?? '');
+    const slotView = resolveSlots({
+      composition: this.model.props.composition,
+      compositionVars: this.model.props.compositionVars,
+      media: this.model.props.media,
+    });
+    return html`<div class="shot__previewwrap">
+        <div
+          class="shot__preview"
+          data-preview
+          title="Double-click to see it full size"
+          @dblclick=${(e: Event) => this.expandPreview(e)}
+          @pointerenter=${() => this.preview?.setLoop(true)}
+          @pointerleave=${() => this.preview?.setLoop(false)}
         >
-        <div class="shot__pickhead">
-          <span class="shot__picktitle">BLOCK</span>
-          <input
-            class="shot__pickq"
-            type="text"
-            data-range-sync-exclude="true"
-            placeholder="stat, lower third, quote…"
-            .value=${this._blockQuery}
-            @pointerdown=${this.claimField}
-            @blur=${() => this.flushDeferred()}
-            @keydown=${this.stopKeys}
-            @input=${(e: Event) => {
-              // The list under this box filters from it, so this render is one
-              // the focused field is asking for — see `allowOneRender`.
-              this.allowOneRender = true;
-              this._blockQuery = (e.target as HTMLInputElement).value;
-            }}
-          />
-          <button class="shot__pickx" title="Close"
-            @click=${(e: Event) => {
-              e.stopPropagation();
-              this._pickingBlock = false;
-              this._blockQuery = '';
-            }}>✕</button>
+          ${this.model.props.composition
+            ? nothing
+            : html`<span class="shot__preview__empty">
+                Drag a block here from Blocks in the media panel, or choose one below.
+              </span>`}
         </div>
-        <div class="shot__models">
+        ${this.model.props.composition
+          ? html`<button
+              class="shot__expand"
+              title="See it full size"
+              @pointerdown=${(e: Event) => e.stopPropagation()}
+              @click=${(e: Event) => this.expandPreview(e)}
+            >⤢</button>`
+          : nothing}
+      </div>
+      <div class="shot__blockrow">
+        <button
+          class="shot__comp ${this.model.props.composition ? 'is-set' : ''}"
+          title=${block
+            ? `${block.name}${block.description ? `: ${block.description}` : ''}`
+            : 'Choose a block for this graphic'}
+          @click=${(e: Event) => { e.stopPropagation(); this.openSheet('', 'block'); }}
+        >${this.model.props.composition || 'Choose a block'} ▾</button>
+        ${slotView.values.length
+          ? html`<button
+              class="shot__fillbtn ${slotView.values.every(v => !v.empty) ? 'is-done' : ''}"
+              title="Fill in this block's words and colours"
+              @click=${(e: Event) => { e.stopPropagation(); this.openSheet('', 'fill'); }}
+            >${slotView.values.filter(v => !v.empty).length} of ${slotView.values.length} filled</button>`
+          : nothing}
+      </div>`;
+  }
+
+  /**
+   * WHAT THE CLIP STARTS FROM — and only what this model can take.
+   *
+   * A model that takes frames OR references (MAGI-2) gets a switch, stored on
+   * the shot. A model that mixes them gets its frame slots and one tray. An
+   * input the model cannot take is never drawn; media already attached for the
+   * other mode is kept and counted in one quiet line, never deleted.
+   */
+  private renderInputs(caps: ModelCaps | null, ordered: ShotMedia[]) {
+    const media = this.media;
+    const shotLike = { inputMode: this.model.props.inputMode ?? '', media };
+    const modes = inputModesOf(caps);
+    const mode = resolveInputMode(shotLike, caps);
+    const showFrames = mode !== 'refs';
+    const showFirst = showFrames && takesFirstFrame(caps);
+    const showLast = showFrames && takesLastFrame(caps);
+    const kinds = refKindsTaken(caps);
+    const sent = new Set(sentMedia(shotLike, caps).map(m => m.id));
+
+    const inSlot = (m: ShotMedia) =>
+      (m.role === 'firstFrame' && showFirst) || (m.role === 'lastFrame' && showLast);
+    // What the tray holds: everything not in a visible slot, minus what is
+    // parked for the other mode.
+    const trayItems = media.filter(m => {
+      if (inSlot(m)) return false;
+      if (mode === 'frames' && !isFrameRole(m.role) && !isEditOnlyAudio(m)) return false;
+      if (mode === 'refs' && isFrameRole(m.role)) return false;
+      return true;
+    });
+    const showTray = mode === 'refs' || (mode === null && kinds.length > 0) || trayItems.length > 0;
+
+    const parked = mode === 'frames'
+      ? media.filter(m => !isFrameRole(m.role) && !isEditOnlyAudio(m)).length
+      : mode === 'refs'
+        ? media.filter(m => isFrameRole(m.role)).length
+        : 0;
+
+    if (!showFirst && !showLast && !showTray && modes !== 'framesOrRefs') return nothing;
+
+    const counts = kinds.map(k => {
+      const n = media.filter(m => m.kind === k && sent.has(m.id) && !isFrameRole(m.role)).length;
+      const max = refLimit(caps, k);
+      const [one, many] = KIND_WORDS[k];
+      return max === undefined ? `${n} ${n === 1 ? one : many}` : `${n} of ${max} ${max === 1 ? one : many}`;
+    });
+
+    const slot = (role: 'firstFrame' | 'lastFrame', label: string, hint: string) => {
+      const item = media.find(m => m.role === role);
+      return html`<div
+        class="shot__slot ${item ? 'is-filled' : ''} ${this._over === role ? 'is-over' : ''}"
+        data-slot=${role}
+      >
+        ${item
+          ? html`${this.tile(item, ordered, true)}<span class="shot__slotcap">${label}</span>`
+          : html`<span class="shot__slotlabel">${label}<small>${hint}</small></span>`}
+      </div>`;
+    };
+
+    return html`<div class="shot__inputs">
+      <div class="shot__inputshead">
+        <span>Starts from</span>
+        ${modes === 'framesOrRefs'
+          ? html`<div class="shot__seg" role="radiogroup" aria-label="Starts from">
+              ${(['frames', 'refs'] as const).map(m => html`<button
+                role="radio"
+                aria-checked=${mode === m ? 'true' : 'false'}
+                class=${mode === m ? 'is-on' : ''}
+                title=${m === 'frames'
+                  ? `${caps?.label ?? 'This model'} starts from the frame you give it`
+                  : `${caps?.label ?? 'This model'} keeps the people and places from your references`}
+                @click=${(e: Event) => { e.stopPropagation(); this.setInputMode(m); }}
+              >${m === 'frames' ? 'Frames' : 'References'}</button>`)}
+            </div>`
+          : nothing}
+      </div>
+      ${showFirst || showLast
+        ? html`<div class="shot__slots">
+            ${showFirst ? slot('firstFrame', 'First frame', 'Drop or paste') : nothing}
+            ${showLast ? slot('lastFrame', 'Last frame', 'Optional') : nothing}
+          </div>`
+        : nothing}
+      ${showTray
+        ? html`<div
+            class="shot__tray ${trayItems.length ? '' : 'is-empty'} ${this._over === 'tray' ? 'is-over' : ''}"
+            data-lane="tray"
+            data-strip="tray"
+            @wheel=${this.onLaneWheel}
+          >
+            ${trayItems.length
+              ? repeat(trayItems, m => m.id, m => this.tile(m, ordered, false, !sent.has(m.id) && !isEditOnlyAudio(m)))
+              : html`<span class="shot__trayempty">Drop ${trayWords(kinds)} here</span>`}
+          </div>`
+        : nothing}
+      ${showTray && counts.length ? html`<div class="shot__counts">${counts.join(' · ')}</div>` : nothing}
+      ${parked
+        ? html`<div class="shot__aside">${mode === 'frames'
+            ? `${parked} ${parked === 1 ? 'reference is' : 'references are'} kept for References and not sent.`
+            : `${parked === 1 ? 'A frame is' : `${parked} frames are`} kept for Frames and not sent.`}</div>`
+        : nothing}
+    </div>`;
+  }
+
+  /**
+   * A graphic's inputs: the wells its BLOCK declares (or the generic three),
+   * and one tray for anything else parked on the scene.
+   */
+  private renderGraphicInputs(ordered: ShotMedia[]) {
+    const media = this.media;
+    const slotView = resolveSlots({
+      composition: this.model.props.composition,
+      compositionVars: this.model.props.compositionVars,
+      media: this.model.props.media,
+    });
+    const slots = slotView.media.length
+      ? slotView.media.map(r => ({ role: r.slot.key, label: roleLabel(r.slot.key) }))
+      : GRAPHIC_SLOTS.map(s => ({ role: s.role as string, label: s.label }));
+    const slotted = new Set(slots.map(s => s.role));
+    const others = media.filter(m => !slotted.has(String(m.role)));
+    return html`<div class="shot__inputs">
+      <div class="shot__inputshead"><span>What it shows</span></div>
+      <div class="shot__gwells">
+        ${slots.map(s => {
+          const item = media.find(m => m.role === s.role);
+          return html`<div
+            class="shot__slot ${item ? 'is-filled' : ''} ${this._over === s.role ? 'is-over' : ''}"
+            data-slot=${s.role}
+          >${item
+            ? html`${this.tile(item, ordered, true)}<span class="shot__slotcap">${s.label}</span>`
+            : html`<span class="shot__slotlabel">${s.label}<small>Drop a picture</small></span>`}</div>`;
+        })}
+      </div>
+      ${others.length
+        ? html`<div
+            class="shot__tray ${this._over === 'tray' ? 'is-over' : ''}"
+            data-lane="tray"
+            data-strip="tray"
+            @wheel=${this.onLaneWheel}
+          >${repeat(others, m => m.id, m => this.tile(m, ordered))}</div>`
+        : nothing}
+    </div>`;
+  }
+
+  /** One problem, in one sentence, with the action that fixes it. */
+  private renderNotes(notes: CardNote[]) {
+    if (!notes.length) return nothing;
+    const first = notes[0]!;
+    const more = notes.length - 1;
+    return html`<div class="shot__note" role="status">
+      <span aria-hidden="true">⚠</span>
+      <span>${first.text}${first.fix
+        ? html`<button
+            class="shot__notefix"
+            @click=${(e: Event) => { e.stopPropagation(); this.applyFix(first.fix!); }}
+          >${first.fix.label}</button>`
+        : nothing}${more
+        ? html` <span class="shot__notemore" title=${notes.slice(1).map(n => n.text).join('\n')}>· ${more} more</span>`
+        : nothing}</span>
+    </div>`;
+  }
+
+  private applyFix(fix: NoteFix): void {
+    if (fix.kind === 'aspect') this.setAspect(fix.value);
+    else if (fix.kind === 'duration') this.setDuration(String(fix.value));
+    else if (fix.kind === 'remove') this.removeMedia(fix.mediaId);
+  }
+
+  private setInputMode(mode: CardInputMode): void {
+    if ((this.model.props.inputMode ?? '') === mode) return;
+    this.store.captureSync();
+    this.store.updateBlock(this.model, { inputMode: mode });
+  }
+
+  /**
+   * The shape of the first frame that will be sent, measured once per picture.
+   * Needed to warn when it does not match the shot's shape (MAGI-2 refuses the
+   * mismatch after charging).
+   */
+  private firstFrameRatio(caps: ModelCaps | null): number | null {
+    const first = sentMedia({ inputMode: this.model.props.inputMode ?? '', media: this.media }, caps)
+      .find(m => m.role === 'firstFrame' && m.kind === 'image');
+    if (!first) return null;
+    const src = displayReference(this.std, first.src, () => this.requestUpdate());
+    if (!src) return null;
+    const url = withToken(src);
+    const known = RATIO_CACHE.get(url);
+    if (known !== undefined) return known || null;
+    RATIO_CACHE.set(url, 0);
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      if (img.naturalWidth && img.naturalHeight) {
+        RATIO_CACHE.set(url, img.naturalWidth / img.naturalHeight);
+        this.requestUpdate();
+      }
+    };
+    img.src = url;
+    return null;
+  }
+
+  /**
+   * THE FOOTER: one setup line and one button.
+   *
+   * The line replaces the model button, the length box, the shape and quality
+   * menus, the price and the warning tooltip; it opens one sheet. The price
+   * moves into the button, because the button is where it is spent. A graphic
+   * has no model and no button: it renders from its block, exactly and free.
+   */
+  private renderFoot(isGraphic: boolean, caps: ModelCaps | null, credits: number | null) {
+    const props = this.model.props;
+    const seconds = plannedSeconds({ kind: this.shotKind, model: props.model ?? '', durationSec: props.durationSec ?? 0 });
+    const parts: string[] = [];
+    if (isGraphic) {
+      parts.push(`${seconds || 5} s`);
+    } else if (caps) {
+      if (seconds) parts.push(`${seconds} s`);
+      const shape = aspectFor(props as { aspect?: string; model: string }, caps);
+      if (shape) parts.push(shape);
+      if ((caps.resolutions?.length ?? 0) > 1) parts.push(resolutionFor(props as { resolution?: string; model: string }, caps));
+      parts.push(caps.nativeAudio || caps.nativeDialogue ? 'Sound on' : 'No sound');
+    }
+    const hasText = !!(props.action ?? '').trim();
+    const ready = readyTakes(props.takes ?? []).length > 0;
+    const price = buttonPrice(credits);
+    return html`<div class="shot__foot" @dblclick=${(e: Event) => e.stopPropagation()}>
+      <button
+        class="shot__setup ${this._setup ? 'is-open' : ''}"
+        title=${isGraphic
+          ? 'How long this graphic holds on screen'
+          : props.model
+            ? 'Model, length, shape and quality. Click to change.'
+            : 'This shot uses the board’s first model. Click to choose one.'}
+        @click=${(e: Event) => {
+          e.stopPropagation();
+          this._pickingBlock = false;
+          this._filling = false;
+          this._setup = !this._setup;
+        }}
+      >
+        <b>${isGraphic ? 'Graphic' : caps ? caps.label : 'Choose a model'}</b>
+        ${parts.map(p => html`<span class="shot__dot">·</span><span>${p}</span>`)}
+        <span class="shot__caretsm">▾</span>
+      </button>
+      ${isGraphic ? nothing : html`<button
+        class="shot__go"
+        ?disabled=${!hasText}
+        title=${hasText
+          ? `Make a ${ready ? 'new ' : ''}take of this shot. It is added beside the others, never over them.${
+            price && price !== 'Free' ? ` About ${price}; the exact charge is made when it runs.` : ''}`
+          : 'Write what happens first. A model has to be told what to film.'}
+        @click=${(e: Event) => { e.stopPropagation(); this.requestGenerate(); }}
+      >${ready ? 'Again' : 'Generate'}${price ? html`<small>${price}</small>` : nothing}</button>`}
+    </div>`;
+  }
+
+  /**
+   * THE SETUP SHEET: only real choices, all from the model's own data.
+   *
+   * Lengths and shapes are chips from the model's lists. Quality shows only
+   * when there is more than one. The model list says, per row, one plain line
+   * and the price per second.
+   */
+  private renderSetupSheet(isGraphic: boolean, caps: ModelCaps | null) {
+    const props = this.model.props;
+    const close = (e: Event) => { e.stopPropagation(); this._setup = false; };
+    const seconds = plannedSeconds({ kind: this.shotKind, model: props.model ?? '', durationSec: props.durationSec ?? 0 });
+    const lengths = isGraphic ? [...GRAPHIC_LENGTHS] : lengthChoices(caps);
+    const shapes = caps?.aspectRatios ?? [];
+    const sizes = caps?.resolutions ?? [];
+    const shape = caps ? aspectFor(props as { aspect?: string; model: string }, caps) : '';
+    const size = caps ? resolutionFor(props as { resolution?: string; model: string }, caps) : '';
+    const models = allModels();
+    const chip = (label: string, on: boolean, run: () => void) => html`<button
+      class="shot__chip ${on ? 'is-on' : ''}"
+      aria-pressed=${on ? 'true' : 'false'}
+      @click=${(e: Event) => { e.stopPropagation(); run(); }}
+    >${label}</button>`;
+
+    return html`<div
+      class="shot__pick shot__pick--down"
+      @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
+      @dblclick=${(e: Event) => e.stopPropagation()}
+      @wheel=${(e: WheelEvent) => claimScrollWheel(e, (e.currentTarget as HTMLElement).querySelector('.shot__pickbody') as HTMLElement, 'y')}
+    >
+      <div class="shot__pickhead">
+        <span class="shot__picktitle">${isGraphic ? 'Graphic' : 'Setup'}</span>
+        <span class="shot__pickhint">${isGraphic ? 'Rendered from its block, with no model cost' : 'What makes this shot'}</span>
+        <button class="shot__pickx" title="Close" @click=${close}>✕</button>
+      </div>
+      <div class="shot__pickbody">
+        ${isGraphic ? nothing : html`<div>
+          <h4 class="shot__sheeth">Model</h4>
+          <div class="shot__sheetmodels">
+            ${models.length
+              ? models.map(m => html`<button
+                  class="shot__sheetmodel ${caps && m.id === caps.id ? 'is-on' : ''}"
+                  title=${m.locked ? `${m.label} needs a Plus plan` : m.label}
+                  @click=${(e: Event) => { e.stopPropagation(); this.chooseModel(m.id); }}
+                >
+                  <span><b>${m.label}</b><small>${modelLine(m)}</small></span>
+                  <em>${priceLine(m, m.id === caps?.id ? size : '')}</em>
+                </button>`)
+              : html`<span class="shot__pickempty">Still loading the model list…</span>`}
+          </div>
+        </div>`}
+        <div>
+          <h4 class="shot__sheeth">Length</h4>
+          <div class="shot__chips">
+            ${lengths.map(n => chip(`${n} s`, n === (seconds || (isGraphic ? 5 : 0)), () => this.setDuration(String(n))))}
+          </div>
+        </div>
+        ${shapes.length > 1 ? html`<div>
+          <h4 class="shot__sheeth">Shape</h4>
+          <div class="shot__chips">${shapes.map(a => chip(a, a === shape, () => this.setAspect(a)))}</div>
+        </div>` : nothing}
+        ${sizes.length > 1 ? html`<div>
+          <h4 class="shot__sheeth">Quality</h4>
+          <div class="shot__chips">${sizes.map(r => chip(r, r === size, () => this.setResolution(r)))}</div>
+        </div>` : nothing}
+        ${!isGraphic && caps && sizes.length === 1 ? html`<div class="shot__sheetrow">
+          <span>Quality</span><span>${sizes[0]}, the only option on ${caps.label}</span>
+        </div>` : nothing}
+        ${!isGraphic && caps ? html`<div class="shot__sheetrow">
+          <span>Sound</span><span>${caps.nativeAudio || caps.nativeDialogue
+            ? `${caps.label} makes its own sound`
+            : `${caps.label} makes no sound`}</span>
+        </div>` : nothing}
+      </div>
+    </div>`;
+  }
+
+  /** The block library, as a sheet over the card. */
+  private renderBlockSheet() {
+    const blocksShown = this.visibleBlocks();
+    return html`<div
+      class="shot__pick"
+      @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
+      @dblclick=${(e: Event) => e.stopPropagation()}
+    >
+      <div class="shot__pickhead">
+        <span class="shot__picktitle">Block</span>
+        <input
+          class="shot__pickq"
+          type="text"
+          data-range-sync-exclude="true"
+          placeholder="Stat, lower third, quote…"
+          .value=${this._blockQuery}
+          @pointerdown=${this.claimField}
+          @blur=${() => this.flushDeferred()}
+          @keydown=${this.stopKeys}
+          @input=${(e: Event) => {
+            // The list under this box filters from it, so this render is one
+            // the focused field is asking for — see allowOneRender.
+            this.allowOneRender = true;
+            this._blockQuery = (e.target as HTMLInputElement).value;
+          }}
+        />
+        <button class="shot__pickx" title="Close"
+          @click=${(e: Event) => {
+            e.stopPropagation();
+            this._pickingBlock = false;
+            this._blockQuery = '';
+          }}>✕</button>
+      </div>
+      <div class="shot__pickbody">
+        <div class="shot__blocklist">
           ${blocksShown.length
             ? blocksShown.map(b => html`<button
-                class="shot__modelopt ${b.name === this.targetBlockName() ? 'is-on' : ''}"
+                class="shot__sheetmodel ${b.name === this.targetBlockName() ? 'is-on' : ''}"
                 title=${b.description ?? b.name}
                 @click=${(e: Event) => { e.stopPropagation(); this.chooseBlock(b.name); }}
               >
-                <span class="shot__modelname">${b.name}${b.tier === 'user' ? ' · yours' : ''}</span>
-                <span class="shot__modelcaps">${[
+                <span><b>${b.name}${b.tier === 'user' ? ' · yours' : ''}</b><small>${[
                   b.category,
                   b.slots.length ? `${b.slots.length} slot${b.slots.length === 1 ? '' : 's'}` : '',
                   b.fill === 'adapt' ? 'needs adapting' : '',
                   b.overlay ? 'overlay' : '',
-                ].filter(Boolean).join(' · ')}</span>
+                ].filter(Boolean).join(' · ')}</small></span>
               </button>`)
             : html`<span class="shot__pickempty">${allBlocks().length
                 ? 'Nothing matches that.'
-                : 'No blocks yet. They live on your machine — open the desktop app and they appear here.'}
+                : 'No blocks yet. They live on your computer: open the desktop app and they appear here.'}
               </span>`}
         </div>
-        </div>` : nothing}
+      </div>
+    </div>`;
+  }
 
-          <!--
-          THE BLOCK'S OWN WORDS AND COLOURS.
-
-          Generated from what the block DECLARES, so it is right for all 128 of
-          them and stays right for one the user saves tomorrow. The sample is
-          the placeholder because it is the designer's own — it shows both the
-          shape and the tone the slot expects, which no generic hint can.
-
-          Committed on change, not per keystroke: every write is an undo step
-          and repaints the preview.
-        -->
-        ${this._filling ? html`<div
-          class="shot__pick"
-          @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
-          @dblclick=${(e: Event) => e.stopPropagation()}
-        >
-          <div class="shot__pickhead">
-            <span class="shot__picktitle">FILL</span>
-            <span class="shot__pickhint">${this.targetBlockName()}${
-              this.targetGraphic() ? ' · graphic layer' : ''}</span>
-            <button class="shot__pickx" title="Close"
-              @click=${(e: Event) => { e.stopPropagation(); this._filling = false; }}>✕</button>
-          </div>
-          <div class="shot__fills">
-            ${this.targetValueRows().map(r => html`<label class="shot__fill">
-              <span class="shot__fillkey">${r.slot.key}</span>
-              ${r.slot.kind === 'color'
-                ? html`<input
-                    class="shot__fillcolor"
-                    type="color"
-                    data-range-sync-exclude="true"
-                    .value=${r.value || r.slot.sample || '#000000'}
-                    @keydown=${this.stopKeys}
-                    @change=${(e: Event) => this.setSlotValue(r.slot.key, (e.target as HTMLInputElement).value)}
-                  />`
-                : html`<input
-                    class="shot__fillinput"
-                    type="text"
-                    data-range-sync-exclude="true"
-                    placeholder=${r.slot.sample ?? ''}
-                    .value=${r.value ?? ''}
-                    @pointerdown=${this.claimField}
-                    @blur=${() => this.flushDeferred()}
-                    @keydown=${this.stopKeys}
-                    @change=${(e: Event) => this.setSlotValue(r.slot.key, (e.target as HTMLInputElement).value)}
-                  />`}
-            </label>`)}
-          </div>
-        </div>` : nothing}
-
-      <!--
-        THE MODEL LIST, with the facts that decide the choice on each row.
-        A bare list of names would make this a lottery: the whole reason a shot
-        carries its own model is that the shot's needs — a spoken line, an exact
-        end frame, a long take — pick it. So each row says what it can do and
-        what it costs, in the same words the warnings use.
-        -->
-        ${this._pickingModel ? html`<div
-        class="shot__pick shot__pick--down"
-        @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
-        @dblclick=${(e: Event) => e.stopPropagation()}
-        >
-        <div class="shot__pickhead">
-          <span class="shot__picktitle">MODEL</span>
-          <span class="shot__pickhint">what generates this shot</span>
-          <button class="shot__pickx" title="Close"
-            @click=${(e: Event) => { e.stopPropagation(); this._pickingModel = false; }}>✕</button>
+  /** The block's own words and colours, committed on change. */
+  private renderFillSheet() {
+    return html`<div
+      class="shot__pick"
+      @pointerdown=${(e: PointerEvent) => e.stopPropagation()}
+      @dblclick=${(e: Event) => e.stopPropagation()}
+    >
+      <div class="shot__pickhead">
+        <span class="shot__picktitle">Fill</span>
+        <span class="shot__pickhint">${this.targetBlockName()}${
+          this.targetGraphic() ? ' · graphic layer' : ''}</span>
+        <button class="shot__pickx" title="Close"
+          @click=${(e: Event) => { e.stopPropagation(); this._filling = false; }}>✕</button>
+      </div>
+      <div class="shot__pickbody">
+        <div class="shot__fills">
+          ${this.targetValueRows().map(r => html`<label class="shot__fill">
+            <span class="shot__fillkey">${r.slot.key}</span>
+            ${r.slot.kind === 'color'
+              ? html`<input
+                  class="shot__fillcolor"
+                  type="color"
+                  data-range-sync-exclude="true"
+                  .value=${r.value || r.slot.sample || '#000000'}
+                  @keydown=${this.stopKeys}
+                  @change=${(e: Event) => this.setSlotValue(r.slot.key, (e.target as HTMLInputElement).value)}
+                />`
+              : html`<input
+                  class="shot__fillinput"
+                  type="text"
+                  data-range-sync-exclude="true"
+                  placeholder=${r.slot.sample ?? ''}
+                  .value=${r.value ?? ''}
+                  @pointerdown=${this.claimField}
+                  @blur=${() => this.flushDeferred()}
+                  @keydown=${this.stopKeys}
+                  @change=${(e: Event) => this.setSlotValue(r.slot.key, (e.target as HTMLInputElement).value)}
+                />`}
+          </label>`)}
         </div>
-        <div class="shot__models">
-          ${allModels().length
-            ? allModels().map(m => html`<button
-                class="shot__modelopt ${m.id === this.model.props.model ? 'is-on' : ''}"
-                title=${m.locked
-                  ? `${m.label} — needs a Plus plan`
-                  : m.local
-                    // The LABEL already ends in the machine name ("MiniMax H3 ·
-                    // Workhorse GPU"), so repeating it here read as "… · This
-                    // computer runs on This computer". Only add what the label
-                    // does not already say.
-                    ? `${m.label}${m.local.ready ? '' : ' — not set up on that machine yet'}`
-                    : m.label}
-                @click=${(e: Event) => { e.stopPropagation(); this.chooseModel(m.id); }}
-              >
-                <span class="shot__modelname">${m.label}${m.locked ? ' · Plus' : ''}</span>
-                <!--
-                  A LOCAL MODEL SAYS SO HERE, because everything else about it
-                  reads as the best row in the list: it is offered, it is
-                  selectable, and it costs zero credits. The one thing it cannot
-                  do is be generated from this button, and that was discovered
-                  only by pressing it. Still selectable — the choice is
-                  legitimate and the studio chat can run it — but no longer
-                  silent about what it means.
-                -->
-                <span class="shot__modelcaps">${[
-                  `${m.maxDurationSec}s`,
-                  m.nativeDialogue ? 'speaks' : '',
-                  m.supportsLastFrame ? 'end frame' : '',
-                  m.usesReferenceTags ? '@tags' : '',
-                  m.local ? 'not from the board yet' : '',
-                ].filter(Boolean).join(' · ')}</span>
-              </button>`)
-            : html`<span class="shot__pickempty">
-                Still loading the model list…
-              </span>`}
-        </div>
-        </div>` : nothing}
       </div>
     </div>`;
   }
 
   /**
-   * WHAT THIS SHOT WILL BE MADE WITH, AND WHAT IT WILL COST.
+   * WHAT IS DRAWN OVER THIS SHOT — only once it has something.
    *
-   * A model is not a setting buried in a menu here — it decides which references
-   * are legal and how long the clip can be, so a person editing the shot should
-   * be able to see it without going looking. Unset reads "(default)", which is
-   * an invitation rather than a silent choice: the agent's job is to ask, and a
-   * shot that never got asked about is visible at a glance.
-   *
-   * ── WHERE IT SITS, AND WHY IT MOVED TWICE ────────────────────────────────
-   * It began inside the body and was clipped: a fixed-height, overflow-hidden
-   * body only shows a footer while everything above it happens to fit, and on a
-   * clip card with three wells, three lanes and the written fields it did not.
-   * The fix then was to pin it outside the body.
-   *
-   * That solved the clipping and put it in the wrong place. "Choose a model and
-   * press Generate" is a DECISION, and it comes after the sentence, the frames
-   * and the references — not stapled to the bottom of the card underneath the
-   * results of the last one. So it is back inside the body, in the order the
-   * work actually happens, and the clipping is solved the way it should have
-   * been: the body SCROLLS (`overflow-y: auto`), so nothing below the fold is
-   * lost, it is just below the fold.
-   *
-   * It still claims its own pointer events. They are redundant inside the body
-   * now, and harmless — and they are what makes it safe to move this again.
-   */
-  private renderFoot(
-    isGraphic: boolean,
-    caps: ReturnType<typeof effectiveModel>,
-    credits: number | null,
-    warnings: ReturnType<typeof checkShot>,
-  ) {
-    return html`<div
-      class="shot__foot"
-      @dblclick=${(e: Event) => e.stopPropagation()}
-    >
-      <!--
-        A DEFAULT IS NOT A DECISION, and the card must not present it as one.
-        An unset shot still resolves to the project default — that IS what would
-        be generated — but saying just "Grok Imagine" would read as a choice
-        somebody made, and the whole point of per-shot models is that the choice
-        gets made deliberately. So the fallback is labelled.
-
-        A GRAPHIC HAS NO MODEL LINE at all: it is rendered, not generated, and a
-        model picker on it would be a control with nothing behind it.
-      -->
-      ${isGraphic
-        ? html`<span class="shot__model" title="A graphic is rendered from a block on your own computer — there is no model to choose and no generation cost.">Rendered, not generated</span>`
-        : html`<button
-            class="shot__model"
-            title=${this.model.props.model
-              ? 'The video model this shot will be generated with — click to change'
-              : 'No model chosen for this shot — click to pick one'}
-            @click=${(e: Event) => {
-              e.stopPropagation();
-              this._pickingBlock = false;
-              this._filling = false;
-              this._pickingModel = !this._pickingModel;
-            }}
-          >
-            ${caps
-              ? (this.model.props.model ? caps.label : `${caps.label} (default)`)
-              : 'Model — not chosen'}
-            <span class="shot__caret">▾</span>
-          </button>`}
-
-      <!--
-        LENGTH, AND WHAT IT COSTS, side by side.
-        Duration is the single biggest lever on price — a 15s shot on the top
-        tier is several times a 5s one — and nobody discovers that until after
-        they have paid for twelve. Putting the estimate next to the control turns
-        "how long should this be" into a decision with a visible consequence. The
-        tilde is not decoration: the real charge happens at generation against
-        the registry, with resolution and per-image surcharges this cannot know.
-      -->
-      <span class="shot__durwrap" title=${isGraphic
-        ? 'How long this graphic holds on screen. Blank renders 5 seconds.'
-        : 'Roughly how long this shot runs — the biggest lever on what it costs'}>
-        <!--
-          data-range-sync-exclude IS WHAT MAKES THIS TYPEABLE. See the note on
-          .shot__durin in the styles above, and the full account in
-          ui/field-caret.ts. Without it BlockSuite pulls focus back to the
-          editor host between keystrokes and the box reads as broken.
-        -->
-        <input
-          class="shot__durin"
-          type="number" min="0" max="600" step="1"
-          inputmode="numeric"
-          data-range-sync-exclude="true"
-          .value=${String(this.model.props.durationSec || '')}
-          placeholder=${isGraphic ? '5' : '—'}
-          @pointerdown=${this.claimField}
-          @keydown=${this.stopKeys}
-          @change=${(e: Event) => this.setDuration((e.target as HTMLInputElement).value)}
-          @blur=${(e: FocusEvent) => {
-            // `change` does not fire when the value was not altered, so the
-            // deferred repaint has to hang off blur — otherwise leaving the box
-            // untouched leaves the card frozen at whatever it showed when the
-            // caret arrived.
-            this.setDuration((e.target as HTMLInputElement).value);
-            this.flushDeferred();
-          }}
-        />s
-      </span>
-
-      <!--
-        SIZE AND SHAPE, from the model itself.
-
-        Both lists come off the chosen model rather than a shared table, because
-        they genuinely differ — Seedance 2.5 reaches 1080p, MiniMax H3 reaches
-        2K, Fast stops at 720p — and offering a size a model cannot render is a
-        generation that fails at the provider, after the user has waited.
-
-        Beside the length on purpose: these are the three things that decide what
-        a clip costs, and the estimate to their right moves when any of them
-        does. Hidden entirely when the model offers no choice, rather than shown
-        with one option — a control that cannot be changed is furniture.
-      -->
-      ${isGraphic || (caps?.resolutions?.length ?? 0) < 2 ? nothing : this.renderSizeMenu(
-        'resolution',
-        caps!.resolutions ?? [],
-        resolutionFor(this.model.props as any, caps),
-        'Output size. Bigger costs more per second — the estimate follows.',
-      )}
-      ${isGraphic || (caps?.aspectRatios?.length ?? 0) < 2 ? nothing : this.renderSizeMenu(
-        'aspect',
-        caps!.aspectRatios ?? [],
-        aspectFor(this.model.props as any, caps),
-        'Frame shape. Does not change the price.',
-      )}
-
-      ${credits !== null
-        ? html`<span class="shot__cost" title=${isGraphic
-            ? 'A composition is rendered, not generated — no model credits'
-            : 'Estimated generation cost. The exact charge is made when it runs.'}
-          >${formatCredits(credits)}</span>`
-        : nothing}
-
-      <!--
-        THERE WAS A SPEAKS / SILENT TOGGLE HERE. It is gone, and the reasoning
-        is worth keeping because it will look like a missing feature.
-
-        It asked "does this video speak?" — a question the card has already been
-        answered twice over. SHOT describes the video, dialogue included;
-        NARRATION is by definition a separate track laid over the top. Whether
-        there is speech is therefore a property of what has been WRITTEN, and a
-        third control claiming to decide it is a fourth way for the card to
-        contradict itself.
-
-        It also defaulted to SILENT, which is the answer that contradicts the
-        prompt: somebody who wrote a line of dialogue into SHOT and pressed
-        Generate got a silent clip, and nothing on the card said why.
-
-        voiceMode still exists and is still sent — gen-clip-start reads it — but
-        it is now DERIVED from the model rather than asked about. A model that
-        can speak is allowed to; the prompt decides whether it does. See
-        board-shot-gen-input in agent/rpc.ts.
-        (No backticks in here: this is inside a template literal.)
-      -->
-
-      <!--
-        RUN IT.
-
-        A graphic has no button: it renders from its block on the user's own
-        machine, exactly and for free, so a "generate" here would charge for a
-        worse version of something already available.
-
-        Disabled with a REASON in the tooltip rather than hidden. A control that
-        vanishes when the shot is empty teaches nobody what to do next; one that
-        says "write what happens first" does.
-      -->
-      ${isGraphic ? nothing : html`<button
-        class="shot__gen"
-        ?disabled=${!(this.model.props.action ?? '').trim()}
-        title=${(this.model.props.action ?? '').trim()
-          ? 'Generate a take of this shot — it is added beside the others, never over them'
-          : 'Write what happens in this shot first — a model has to be told what to film'}
-        @click=${(e: Event) => { e.stopPropagation(); this.requestGenerate(); }}
-      >▶ Generate</button>`}
-      <!--
-        RECORD YOURSELF. Beside Generate and quieter than it: the take lands
-        on the same strip, so a shot can mix a recording with generations.
-        Not offered on a graphic, which is rendered, not filmed. The page opens
-        the recorder; nothing is written here.
-      -->
-      ${isGraphic ? nothing : html`<button
-        class="shot__gen shot__rec"
-        title="Record yourself for this shot — the take is added beside the others"
-        @click=${(e: Event) => { e.stopPropagation(); this.requestRecord(); }}
-      >● Record</button>`}
-      ${warnings.length
-        ? html`<span class="shot__warn" title=${warnings.map(w => w.message).join('\n\n')}>
-            ⚠ ${warnings.length}
-          </span>`
-        : nothing}
-    </div>`;
-  }
-
-  /**
-   * WHAT THIS SHOT HAS ACTUALLY PRODUCED.
-   *
-   * Hidden entirely until there is something to show. An empty row labelled
-   * TAKES on every card of a fresh board would be sixty pixels of furniture
-   * answering a question nobody has asked yet — and the card has no sixty
-   * pixels to spare.
-   *
-   * ── WHAT A CLICK DOES, AND WHY IT CHANGED ────────────────────────────────
-   * It used to choose the take, and nothing on the card could show you one. So
-   * the row asked "which of these five?" while offering no way to see any of
-   * them at more than 104 pixels — you picked by squinting at a poster, and the
-   * only way to actually WATCH a take was to drag it out onto the canvas.
-   *
-   * A click now OPENS it, which is exactly what a click on a reference tile does
-   * three rows above. One rule for every picture on the card: click to look at
-   * it, and the corner buttons do things to it. The tick moved into a corner
-   * button of its own, beside the ✕ that was already there, and the viewer
-   * offers the same choice again with the take full-size in front of you — which
-   * is where the decision is actually made.
-   *
-   * A running or failed take has nothing to open, so its click still falls
-   * through to `chooseTake`, which refuses it. A spinner is a no-op, as before.
-   */
-  /**
-   * WHAT IS DRAWN OVER THIS SHOT.
-   *
-   * ── PRESENT ON EVERY SHOT, AND THAT IS THE FEATURE ───────────────────────
-   * A shot used to be a clip OR a graphic, so "put a name on screen while she
-   * talks" had no answer: making it a graphic threw away the footage. Layers are
-   * how a shot keeps its picture AND gains something over it, and they read the
-   * same over generated footage, over a phone recording and over a graphic bed.
-   *
-   * ── THE TIMING IS RELATIVE TO THE SHOT, NEVER TO A TAKE ──────────────────
-   * The card cannot know how long the shot will run — that is whatever the take
-   * the user eventually picks measures — so the controls talk in offsets and an
-   * anchor, and the timeline resolves them against the real slot. It is also
-   * what keeps a layer correct when somebody swaps an 8s take for a 5s one.
+   * A layer is the last decision anybody makes about a shot, so the section is
+   * absent until there is one (added from the ⋯ menu). The timing is relative
+   * to the shot, never to a take, so a layer survives a different take being
+   * chosen.
    */
   private renderGraphics() {
     const layers = this.model.props.graphics ?? [];
@@ -3575,35 +3159,23 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       class="graphics ${over ? 'is-over' : ''}"
       data-graphics-drop
     >
-      <div class="lane__head">
-        <span class="lane__label">GRAPHICS</span>
-        ${layers.length
-          ? html`<span
-              class="lane__count"
-              title="Rendered transparent and laid over this shot on their own tracks, so the picture underneath keeps playing."
-            >${layers.length} over this shot</span>`
-          : nothing}
+      <div class="graphics__head">
+        <span title="Rendered see-through and laid over this shot on their own tracks, so the picture keeps playing.">Graphics over this shot</span>
         <button
           class="graphics__add"
-          title="Add a graphic over this shot — a lower third, a stat, a ticker. The picture keeps playing underneath."
+          title="Add another graphic over this shot"
           @pointerdown=${(e: Event) => e.stopPropagation()}
           @click=${(e: Event) => {
             e.stopPropagation();
             const id = addGraphic(this.std, this.model.id);
-            // Straight into the picker: a layer with no block is a row that
-            // cannot do anything yet, and making the user find the button a
-            // second time is a step with no decision in it.
             if (id) this.openSheet(id, 'block');
           }}
         >+ Graphic</button>
       </div>
-      ${layers.length
-        ? repeat(layers, g => g.id, (g, i) => this.renderLayer(g, i, layers.length))
-        : html`<span class="graphics__empty">
-            Drag a block here, or press + Graphic — it draws over this shot
-          </span>`}
+      ${repeat(layers, g => g.id, (g, i) => this.renderLayer(g, i, layers.length))}
     </div>`;
   }
+
 
   /** One layer row. */
   private renderLayer(g: ShotGraphic, i: number, count: number) {
@@ -3836,85 +3408,46 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     </div>`;
   }
 
+  /**
+   * THE TAKES, as small thumbnails under the frame — only when there are some.
+   *
+   * A click CHOOSES the take: the frame above shows it, and it is the one that
+   * plays on the timeline. Click the frame to watch it full size. Every ready
+   * take still goes to the editor, stacked above the chosen one; ✕ discards.
+   * A running take can be stopped from here when this page started it.
+   */
   private renderTakes() {
     const takes = this.model.props.takes ?? [];
     if (!takes.length) return nothing;
-
     const chosen = chosenTake(takes, this.model.props.chosenTakeId ?? '');
-    const ready = takes.filter(t => t.status === 'ready').length;
+    const at = chosen ? takes.indexOf(chosen) + 1 : 0;
 
     return html`<div class="takes">
-      <div class="lane__head">
-        <span class="lane__label">TAKES</span>
-        <!--
-          SAYS WHAT WILL HAPPEN, because the tick is easy to misread.
-
-          EVERY ready take goes to the editor, stacked at the same moment on its
-          own track. The tick only says which one PLAYS; the rest sit above it,
-          muted, ready to cut to. Nothing is thrown away by not being ticked —
-          discarding is the ✕, and it is a separate, deliberate act.
-        -->
-        <span
-          class="lane__count"
-          title=${ready
-            ? `All ${ready} ready take${ready > 1 ? 's' : ''} go to the editor, lined up at `
-              + 'this moment. The ticked one plays; the others stack above it to cut to.'
-            : 'Nothing finished yet.'}
-        >${ready ? `${ready} ready` : `${takes.length}`}</span>
-      </div>
       <div class="takes__strip" @wheel=${this.onLaneWheel}>
         ${repeat(takes, t => t.id, (t, i) => {
           const on = chosen?.id === t.id;
-          /**
-           * THE POSTER, AND ONLY THE POSTER.
-           *
-           * This was `t.poster || t.src`, and `src` on a video take is the
-           * CLIP. Every take without a still therefore handed an .mp4 to an
-           * `<img>`: the browser downloaded the whole file, failed to decode it,
-           * and drew nothing. Nine takes on a card was nine video downloads for
-           * nine blank tiles, and a board of fifty shots was a stall with no
-           * visible cause. `src` is a legitimate thumbnail only when the take IS
-           * a picture, which is exactly what `kind` says.
-           */
+          // The poster, and only the poster: a video take's src is the clip,
+          // and handing that to an img downloads the whole file to draw nothing.
           const thumb = takeThumb(t);
+          const progress = t.status === 'running' ? takeProgress(t.id) : undefined;
           return html`<button
             class="take ${on ? 'is-on' : ''} ${t.status === 'failed' ? 'take--failed' : ''} ${
-              thumb ? '' : 'take--nothumb'}"
+              t.status === 'running' ? 'take--running' : ''}"
             data-drag-take=${t.id}
             title=${t.status === 'failed'
-              ? `Take ${i + 1} failed — ${t.error || 'no reason given'}`
+              ? `Take ${i + 1} failed: ${t.error || 'no reason given'}`
               : t.status === 'running'
-                /**
-                 * SAY WHY THERE IS NO STOP BUTTON.
-                 *
-                 * Only a render on your own machine can be stopped: a cloud
-                 * generation is already paid for and the provider has no
-                 * cancel. A card that simply omits the control on some takes
-                 * and not others reads as a bug, so the tooltip names the
-                 * reason — and distinguishes "cannot" from "cannot any more",
-                 * which is what a reloaded tab is really saying.
-                 */
-                ? takeProgress(t.id)?.cancellable
-                  ? `Take ${i + 1} is generating on your machine — ■ stops it`
+                ? progress?.cancellable
+                  ? `Take ${i + 1} is being made on your computer. ■ stops it.`
                   : t.runtime === 'local'
-                    ? `Take ${i + 1} was rendering on your machine and this board no longer has a handle for it, so it cannot be stopped or finished. Discard it with ✕ and generate again; if it completed, the clip is in your Library.`
-                    : `Take ${i + 1} is generating in the cloud. Cloud renders cannot be stopped — it will finish on its own and land in your Library.`
-                : `Click to watch it full size.${on
-                    ? ' This is the one that plays on the timeline; the others stack above it.'
-                    : ' It goes to the editor either way — ✓ makes it the one that plays.'
-                  }${t.model ? ` · ${t.model}` : ''}`}
+                    ? `Take ${i + 1} was being made on your computer and this board lost track of it. Discard it with ✕ and try again; if it finished, the clip is in your Library.`
+                    : `Take ${i + 1} is being made in the cloud. It finishes on its own and lands in your Library.`
+                : on
+                  ? `Take ${i + 1}: the one that plays. Click the picture above to watch it.`
+                  : `Take ${i + 1}: click to make it the one that plays. All takes still go to the editor.`}
             @pointerdown=${(e: Event) => e.stopPropagation()}
-            @click=${(e: Event) => { e.stopPropagation(); this.openTake(t); }}
+            @click=${(e: Event) => { e.stopPropagation(); this.pickTake(t.id); }}
           >
-            <!--
-              A film is hundreds of shots and thousands of takes, so off screen
-              must cost NOTHING: loading=lazy means the browser makes no request
-              at all until the strip scrolls the tile into view, and
-              decoding=async keeps the decode off the frame the canvas is
-              painting. draggable=false because the tile's own drag is
-              registered on the BUTTON (see syncTileDrags), and a nested native
-              image drag would race it.
-            -->
             ${thumb
               ? html`<img
                   class="take__thumb"
@@ -3925,74 +3458,32 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
                   decoding="async"
                 />`
               : nothing}
-            ${
-              /**
-               * THE TICK IS NOW A BUTTON, and it is drawn on every ready take
-               * rather than only on the chosen one.
-               *
-               * Choosing used to be the tile's own click, so it needed no
-               * control and the ✓ was pure indication. Now that a click opens
-               * the take, the choice needs somewhere to live — and a control
-               * that appears only once it has already been used cannot be the
-               * way you use it. Filled and always visible on the chosen take
-               * (this is the row's whole answer, and it must not depend on
-               * hover); outlined and hover-revealed on the others, like the ✕.
-               */
-              t.status === 'ready'
-                ? html`<span
-                    class="take__tick ${on ? 'is-on' : ''}"
-                    role="button"
-                    title=${on
-                      ? 'This take plays on the timeline.'
-                      : 'Make this the take that plays. The others still go to the editor, stacked above it.'}
-                    @pointerdown=${(e: Event) => e.stopPropagation()}
-                    @click=${(e: Event) => { e.stopPropagation(); this.pickTake(t.id); }}
-                  >✓</span>`
-                : nothing
-            }
             ${t.status === 'ready'
-              ? nothing
-              : html`<span class="take__state">${t.status === 'running'
-                  ? (takeProgress(t.id)?.label || 'generating…')
-                  : (t.error || 'failed')}</span>`}
-            ${
-              /**
-               * STOP, WHERE THE TAKE WAS STARTED.
-               *
-               * Only for a take the page can actually stop — see
-               * `take-progress.ts`. A reloaded tab has lost the job handle, so
-               * the control correctly disappears rather than becoming a button
-               * that reports failure every time it is pressed.
-               *
-               * `pointerdown` is stopped as well as `click`, like the ✕ beside
-               * it: without that the press starts a take DRAG and the click
-               * never lands, so the button looks dead while the card follows
-               * the cursor.
-               */
-              t.status === 'running' && takeProgress(t.id)?.cancellable
-                ? html`<span
-                    class="take__stop"
-                    role="button"
-                    title="Stop this render. It frees the GPU straight away; nothing else queued is affected."
-                    @pointerdown=${(e: Event) => e.stopPropagation()}
-                    @click=${(e: Event) => { e.stopPropagation(); this.stopTake(t.id); }}
-                  >■</span>`
-                : nothing
-            }
-            <span class="take__n">${t.label || `Take ${i + 1}`}${
-              t.durationSec ? ` · ${Math.round(t.durationSec)}s` : ''}</span>
+              ? (thumb ? nothing : html`<span class="take__state">${i + 1}</span>`)
+              : html`<span class="take__state">${t.status === 'running' ? '…' : '!'}</span>`}
+            ${t.status === 'running' && progress?.cancellable
+              ? html`<span
+                  class="take__stop"
+                  role="button"
+                  title="Stop this render"
+                  @pointerdown=${(e: Event) => e.stopPropagation()}
+                  @click=${(e: Event) => { e.stopPropagation(); this.stopTake(t.id); }}
+                >■</span>`
+              : nothing}
             <span
               class="take__x"
               role="button"
-              title="Discard this take — it stops going to the editor. The file stays in your Library."
+              title="Discard this take. The file stays in your Library."
               @pointerdown=${(e: Event) => e.stopPropagation()}
               @click=${(e: Event) => { e.stopPropagation(); this.dropTake(t.id); }}
             >✕</span>
           </button>`;
         })}
       </div>
+      <span class="takes__count">${at ? `Take ${at} of ${takes.length}` : `${takes.length} take${takes.length === 1 ? '' : 's'}`}</span>
     </div>`;
   }
+
 
   /**
    * Ask the HOST PAGE to generate this shot.
@@ -4070,12 +3561,17 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     removeTake(this.std, this.model.id, takeId);
   }
 
-  /** Pick a model for this shot, and close the list. */
+  /**
+   * Pick a model for this shot. The setup sheet stays open, because the next
+   * thing anyone does after choosing a model is check its length and shape.
+   */
   private chooseModel(id: string): void {
-    this._pickingModel = false;
     if (id === this.model.props.model) return;
     this.store.captureSync();
-    this.store.updateBlock(this.model, { model: id });
+    // A model that mixes frames and references shows both, so a choice made
+    // for a frames-OR-references model must not keep filtering what is sent.
+    const mixes = inputModesOf(findModel(id)) === 'mixed';
+    this.store.updateBlock(this.model, mixes ? { model: id, inputMode: '' } : { model: id });
   }
 
   /**
@@ -4097,6 +3593,7 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
 
   /** Highlight a drop zone. Called by the board's drop controller. */
   setDropTarget(id: string | null): void {
+    if (id !== null || this._over !== null) this.lastDragAt = Date.now();
     this._over = id;
   }
 

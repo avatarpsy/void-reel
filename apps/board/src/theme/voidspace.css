@@ -114,6 +114,16 @@
   --vs-shot-head: rgba(255, 255, 255, 0.05);
   --vs-shot-well: rgba(255, 255, 255, 0.04);
   --vs-shot-field: rgba(255, 255, 255, 0.035);
+  /* The redesigned card (5 Dec 2026): a raised step for chips and badges, the
+     empty frame, the one-sentence warning and the Generate button. */
+  --vs-shot-raise: #2f333b;
+  --vs-shot-frame: rgba(255, 255, 255, 0.04);
+  --vs-shot-go-bg: #4a9bd9;
+  --vs-shot-go-ink: #0d2233;
+  --vs-shot-tint: rgba(74, 155, 217, 0.16);
+  --vs-warn-tint: rgba(224, 167, 44, 0.12);
+  --vs-warn-ink: #f1cd7d;
+  --vs-ok: #57b98a;
 }
 
 /* ── Light ──────────────────────────────────────────────────────────────── */
@@ -168,6 +178,14 @@
   --vs-shot-head: rgba(15, 23, 42, 0.04);
   --vs-shot-well: rgba(15, 23, 42, 0.035);
   --vs-shot-field: rgba(15, 23, 42, 0.03);
+  --vs-shot-raise: rgba(15, 23, 42, 0.07);
+  --vs-shot-frame: rgba(15, 23, 42, 0.035);
+  --vs-shot-go-bg: #2f6fa3;
+  --vs-shot-go-ink: #ffffff;
+  --vs-shot-tint: rgba(47, 111, 163, 0.12);
+  --vs-warn-tint: rgba(154, 107, 6, 0.1);
+  --vs-warn-ink: #6f4d04;
+  --vs-ok: #2f8f5b;
 }
 
 

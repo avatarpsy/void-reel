@@ -13,6 +13,8 @@ import { rolesFor } from './model';
 import {
   checkShot, defaultModel, effectiveModel, estimateShotCredits, findModel, formatCredits,
   capChips, plannedSeconds, referenceTag, setModelCatalogue, slotSupport, type ModelCaps,
+  buttonPrice, cardNotes, closestAspect, dropRefusal, lengthChoices, priceLine, refKindsTaken,
+  resolveInputMode, sentMedia,
 } from './models';
 
 const SEEDANCE: ModelCaps = {
@@ -566,7 +568,13 @@ describe('slotSupport — what the card may offer', () => {
 
     const motion = slotSupport(caps, 'motionRef');
     expect(motion.supported).toBe(false);
-    expect(motion.why).toMatch(/tagged references/i);
+    expect(motion.why).toMatch(/no clips as references/i);
+  });
+
+  it('gates the motion clip on the clip-reference count, not on @-tags', () => {
+    const magi: ModelCaps = { ...KLING, id: 'sand-ai/magi-2', label: 'MAGI-2', maxRefVideos: 5 };
+    expect(slotSupport(magi, 'motionRef').supported).toBe(true);
+    expect(slotSupport({ ...SEEDANCE, maxRefVideos: 0 }, 'motionRef').supported).toBe(false);
   });
 
   it('offers everything while the catalogue is still loading', () => {
@@ -610,5 +618,65 @@ describe('capChips — the facts that change what you do', () => {
 
   it('is empty with no catalogue, rather than asserting a default', () => {
     expect(capChips(null)).toEqual([]);
+  });
+});
+
+describe('the shot card, driven by the model', () => {
+  const MAGI: ModelCaps = {
+    ...SEEDANCE,
+    id: 'sand-ai/magi-2',
+    label: 'MAGI-2',
+    minDurationSec: 4,
+    maxDurationSec: 30,
+    allowedDurations: [],
+    pricePerSec: { '1080p': 11.5 },
+    resolutions: ['1080p'],
+    aspectRatios: ['9:16', '16:9', '1:1'],
+    supportsLastFrame: false,
+    maxRefImages: 10,
+    maxRefVideos: 5,
+    maxRefAudios: 5,
+    inputModes: 'framesOrRefs',
+    textOnly: true,
+  };
+  const media = [
+    { id: 'f', kind: 'image', role: 'firstFrame' },
+    { id: 'r', kind: 'image', role: 'reference' },
+    { id: 's', kind: 'audio', role: 'sfx' },
+  ];
+
+  it('offers Frames or References only on a framesOrRefs model, resolving from what the shot holds', () => {
+    expect(resolveInputMode({ media }, SEEDANCE)).toBeNull();
+    expect(resolveInputMode({ media }, MAGI)).toBe('frames');
+    expect(resolveInputMode({ media: [media[1]!] }, MAGI)).toBe('refs');
+    expect(resolveInputMode({ inputMode: 'refs', media }, MAGI)).toBe('refs');
+  });
+
+  it('sends only the chosen mode, and never edit-only sound', () => {
+    expect(sentMedia({ media }, MAGI).map(m => m.id)).toEqual(['f']);
+    expect(sentMedia({ inputMode: 'refs', media }, MAGI).map(m => m.id)).toEqual(['r']);
+    expect(sentMedia({ media }, SEEDANCE).map(m => m.id)).toEqual(['f', 'r']);
+  });
+
+  it('offers lengths, kinds and prices from the model itself', () => {
+    expect(lengthChoices(MAGI)).toEqual([4, 5, 6, 8, 10, 12, 15, 20, 25, 30]);
+    expect(lengthChoices(KLING)).toEqual([5, 10]);
+    expect(refKindsTaken(MAGI)).toEqual(['image', 'video', 'audio']);
+    expect(priceLine(MAGI)).toBe('11.5 cr/s');
+    expect(priceLine(KLING)).toBe('45 cr a clip');
+    expect(buttonPrice(92.4)).toBe('92 cr');
+    expect(buttonPrice(0)).toBe('Free');
+  });
+
+  it('warns in one sentence with a fix when the first frame is the wrong shape', () => {
+    const notes = cardNotes({ model: MAGI.id, durationSec: 8, aspect: '9:16', media }, MAGI, 16 / 9);
+    expect(notes[0]?.text).toBe('The first frame is wide (16:9) but this shot is 9:16.');
+    expect(notes[0]?.fix).toMatchObject({ kind: 'aspect', value: '16:9' });
+    expect(closestAspect(1.5, ['9:16', '16:9', '1:1'])).toBe('16:9');
+  });
+
+  it('says why a dropped reference will not be used in Frames mode', () => {
+    expect(dropRefusal({ media }, media[1]!, MAGI)).toMatch(/switch to References/);
+    expect(dropRefusal({ inputMode: 'refs', media }, media[1]!, MAGI)).toBe('');
   });
 });
