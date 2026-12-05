@@ -198,6 +198,21 @@ describe('board_read', () => {
     expect(read.shots[0].estimatedCredits).toBeCloseTo(19.2, 5);
   });
 
+  it('clears a Frames/References choice when the agent switches to a model that mixes them', async () => {
+    const MAGI: ModelCaps = { ...SEEDANCE, id: 'sand-ai/magi-2', label: 'MAGI-2', inputModes: 'framesOrRefs' };
+    setModelCatalogue([SEEDANCE, MAGI], SEEDANCE.id);
+    const add = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = add.shots[0].id;
+    const props = () => board.store.getBlock(shotId)!.model.props as { inputMode?: string };
+    await call('voidspace:board-set-shot-model', { shotId, model: MAGI.id });
+    board.store.updateBlock(board.store.getBlock(shotId)!.model, { inputMode: 'refs' });
+    // Staying on a frames-or-references model keeps the choice.
+    await call('voidspace:board-set-shot-model', { shotId, model: MAGI.id, durationSec: 8 });
+    expect(props().inputMode).toBe('refs');
+    await call('voidspace:board-set-shot-model', { shotId, model: SEEDANCE.id });
+    expect(props().inputMode).toBe('');
+  });
+
   it('carries the url of a ready take and of the chosen take, never of a running one', async () => {
     const add = await call('voidspace:board-add-shots', { titles: ['A'] });
     const shotId = add.shots[0].id;

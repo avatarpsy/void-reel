@@ -101,7 +101,8 @@ function bounds(m: { xywh?: string }): { x: number; y: number; w: number; h: num
 }
 import {
   allModels, aspectFor, checkShot, creditConversion, effectiveModel, estimateShotCredits, findModel,
-  plannedSeconds, referenceTag, resolutionFor, setCreditConversion, setModelCatalogue, type ModelCaps,
+  inputModesOf, plannedSeconds, referenceTag, resolutionFor, setCreditConversion, setModelCatalogue,
+  type ModelCaps,
 } from '../shot/models';
 import {
   addGraphic, addMedia, addTake, boardPlan, chooseTake, createShots, deleteShot, moveMedia, readShot,
@@ -1671,7 +1672,13 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         );
       }
       const caps = findModel(modelId);
-      const patch: { model: string; durationSec?: number; aspect?: string; resolution?: string } = { model: modelId };
+      const patch: {
+        model: string; durationSec?: number; aspect?: string; resolution?: string; inputMode?: '';
+      } = { model: modelId };
+      // Same rule as the card's model picker: a model that mixes frames and
+      // references shows both, so a Frames/References choice made for MAGI-2
+      // must not keep filtering what the generate request sends.
+      if (inputModesOf(caps) === 'mixed') patch.inputMode = '';
       for (const key of ['aspect', 'resolution'] as const) {
         if (args[key] === undefined) continue;
         const value = String(args[key]).trim();
