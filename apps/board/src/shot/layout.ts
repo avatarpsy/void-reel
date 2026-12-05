@@ -34,6 +34,7 @@
  */
 import { actIndexAtLine, type ParsedScript } from './fountain';
 import { SHOT_GAP, SHOT_H, SHOT_W } from './model';
+import { REF_W, TILE_GAP } from '../board/metrics';
 
 /**
  * Room down the left for the brackets, and it is not decoration.
@@ -51,6 +52,29 @@ export const SEQ_GAP = 150;
 export const ACT_GAP = 300;
 /** A scene with no shots yet still gets a row — it is how you SEE the gap. */
 export const EMPTY_ROW_H = 132;
+
+/**
+ * ── WHERE A SCENE'S MEDIA LIVES: ITS SHELF ─────────────────────────────────
+ *
+ * Every scene row has a SHELF immediately left of the spine: three tile columns
+ * (`metrics.ts` owns the tile), aligned to the row's top, moving with the row.
+ * It replaced a 2,088-wide "thinking" flow right-aligned 940 units left of the
+ * origin, which put a scene's references 1,300–2,700 units from its shots and
+ * left them behind whenever the row moved.
+ *
+ * Left to right the board now reads: Unsorted · screenplay · shelves · spine ·
+ * shots. Every x below is derived from the one beside it so none can drift.
+ */
+export const SHELF_COLS = 3;
+export const SHELF_W = SHELF_COLS * REF_W + (SHELF_COLS - 1) * TILE_GAP;
+/** Air between a shelf and the spine's rails (which start at x = 0). */
+export const SHELF_GAP = 64;
+export const SHELF_RIGHT = -SHELF_GAP;
+export const SHELF_X = SHELF_RIGHT - SHELF_W;
+/** Air between the screenplay panel and the shelves. */
+export const SCRIPT_SHELF_GAP = 140;
+/** The screenplay's right edge — `screenplay-doc.ts` places the panel from it. */
+export const SCREENPLAY_RIGHT = SHELF_X - SCRIPT_SHELF_GAP;
 
 export interface BoardRow {
   /** '' for the trailing row of shots that are not on the script. */
@@ -120,6 +144,14 @@ function hasStructure(script: ParsedScript): boolean {
 export function planBoard(
   script: ParsedScript,
   shots: Array<{ id: string; sceneKey: string; x: number }>,
+  opts: {
+    /**
+     * How tall each scene's SHELF is (`board/homes.ts`), by scene key. A row is
+     * at least as tall as its shelf, so a shelf that wraps into a third row of
+     * tiles pushes the next scene down instead of spilling into it.
+     */
+    shelfHeights?: ReadonlyMap<string, number>;
+  } = {},
 ): BoardPlan {
   const flat = !hasStructure(script);
 
@@ -177,7 +209,10 @@ export function planBoard(
 
     const ids = byScene.get(scene.key) ?? [];
     byScene.delete(scene.key);
-    const height = ids.length ? SHOT_H : EMPTY_ROW_H;
+    const height = Math.max(
+      ids.length ? SHOT_H : EMPTY_ROW_H,
+      Math.ceil(opts.shelfHeights?.get(scene.key) ?? 0),
+    );
     ids.forEach((id, i) => place.set(id, { x: shotX(i), y, w: SHOT_W, h: SHOT_H }));
 
     rows.push({

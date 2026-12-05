@@ -18,13 +18,13 @@ import { readCanvas } from './canvas';
 import { SHOT_H, SHOT_W } from '../shot/model';
 import { createShots } from '../shot/shots';
 import { writeScript } from '../shot/screenplay-doc';
-import { REF_W } from './metrics';
 import {
   type Box, THINKING_EDGE, bboxOf, clearanceBelow, flow, occupancy, overlaps, ownedBand,
   reserveFlow, thinkingOrigin,
 } from './space';
 
-const ref = { w: REF_W, h: 203 };
+// The old 360-wide reference: these flow tests are about the arithmetic, not the tile.
+const ref = { w: 360, h: 203 };
 
 describe('flow — reading order survives the layout', () => {
   it('runs left to right on one row while it fits', () => {

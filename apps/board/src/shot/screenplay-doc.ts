@@ -35,6 +35,7 @@ import type { BlockStdScope } from '@blocksuite/std';
 import { GfxCompatible, type GfxCommonBlockProps } from '@blocksuite/std/gfx';
 
 import { parseFountain, type ParsedScript } from './fountain';
+import { SCREENPLAY_RIGHT } from './layout';
 
 export interface ScreenplayProps extends GfxCommonBlockProps {
   /**
@@ -59,8 +60,11 @@ export const SCREENPLAY_H = 860;
  * `SCREENPLAY_W + SCREENPLAY_GUTTER` rather than repeating the number. While the
  * 140 was inlined here, the region's boundary was a separate guess — and the
  * symptom was the agent's thinking landing on top of the script.
+ *
+ * Since December 2026 the scene SHELVES sit between the panel and the spine
+ * (`shot/layout.ts`), so the gap is derived from them: 972, not 140.
  */
-export const SCREENPLAY_GUTTER = 140;
+export const SCREENPLAY_GUTTER = -SCREENPLAY_RIGHT;
 
 export const ScreenplayBlockSchema = defineBlockSchema({
   flavour: 'voidspace:screenplay',

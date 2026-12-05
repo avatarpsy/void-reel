@@ -13,12 +13,11 @@
  * These tests are about WIDTHS, not characters, because that is the mistake.
  */
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 
 import { makeTestBoard } from '../blocksuite/test-board';
 import { writeScript } from '../shot/screenplay-doc';
-import { installSpine, trimToWidth } from './spine';
+import { boardPlan } from '../shot/shots';
+import { LABEL_MAX_PX, LABEL_MIN_PX, labelPx, lodFor, paintSpine, strokePx, trimToWidth, wrapTwoLines } from './spine';
 
 /** A stand-in font: every glyph one unit wide, so the arithmetic is visible. */
 const unit = (s: string) => s.length;
@@ -72,47 +71,62 @@ describe('trimToWidth', () => {
   });
 });
 
-/**
- * The measuring fallback needs the font size, and the font size lives in CSS.
- * Two declarations of one number drift; this is the guard that says so.
- */
-describe('the label sizes the spine measures with', () => {
-  const css = readFileSync(
-    join(__dirname, '..', 'theme', 'voidspace.css'),
-    'utf8',
-  );
+describe('wrapTwoLines', () => {
+  it('keeps a heading that fits on one line', () => {
+    expect(wrapTwoLines('INT. KITCHEN', 100, unit)).toEqual(['INT. KITCHEN']);
+  });
 
-  const sizeOf = (selector: string): number => {
-    const block = new RegExp(`\\${selector}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? '';
-    return Number(/font-size:\s*(\d+)px/.exec(block)?.[1]);
-  };
+  it('wraps at a word break and only ever cuts the SECOND line', () => {
+    const out = wrapTwoLines('INT. FARMHOUSE KITCHEN — EARLY MORNING LIGHT', 20, unit);
+    expect(out.length).toBe(2);
+    expect(out[0]).toBe('INT. FARMHOUSE');
+    expect(out[0]!.endsWith('…')).toBe(false);
+    expect(out[1]!.endsWith('…')).toBe(true);
+    for (const line of out) expect(unit(line)).toBeLessThanOrEqual(20);
+  });
 
-  it('matches the stylesheet', () => {
-    // Mirrored in `spine.ts` as SCENE_H_SIZE / SCENE_N_SIZE.
-    expect(sizeOf('.vs-spine__scene-h')).toBe(19);
-    expect(sizeOf('.vs-spine__scene-n')).toBe(24);
+  it('cuts a single word longer than the line rather than overflowing', () => {
+    const out = wrapTwoLines('SUPERCALIFRAGILISTIC', 8, unit);
+    expect(out.length).toBe(1);
+    expect(unit(out[0]!)).toBeLessThanOrEqual(8);
   });
 });
 
 /**
- * THE WHOLE DRAWING, checked for collisions — the report, reproduced.
- *
- * The script is the one from the screenshot: a sequence, three scenes, no shots
- * on any of them. Every label was drawn and then measured; before the fix the
- * heading and "no shots yet" intersected on all three rows.
+ * TYPE SIZED ON SCREEN, NOT ON THE BOARD. A 46-unit act title was 7px at 15%
+ * zoom and 55px at 120%; every label is now 11–18 screen pixels at any zoom.
+ */
+describe('labels and rails at every zoom', () => {
+  it('clamps every label to 11–18 screen px', () => {
+    for (const zoom of [0.05, 0.15, 0.35, 0.7, 1.2, 4]) {
+      for (const design of [12, 15, 20]) {
+        const px = labelPx(design, zoom);
+        expect(px).toBeGreaterThanOrEqual(LABEL_MIN_PX);
+        expect(px).toBeLessThanOrEqual(LABEL_MAX_PX);
+      }
+      expect(strokePx(zoom)).toBeGreaterThanOrEqual(1.5);
+      expect(strokePx(zoom)).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it('changes detail with zoom, the way a map hides street names', () => {
+    expect(lodFor(0.15)).toBe('far');
+    expect(lodFor(0.35)).toBe('mid');
+    expect(lodFor(0.7)).toBe('near');
+    expect(lodFor(1.2)).toBe('near');
+  });
+});
+
+/**
+ * THE WHOLE DRAWING, checked for collisions at the zooms a person uses.
+ * The script is the one from the original report: a sequence, three scenes, no
+ * shots on any of them.
  */
 describe('the spine on the reported board', () => {
-  /** Class → font size, matching `voidspace.css`. */
-  const SIZE: Record<string, number> = {
-    'vs-spine__label--act': 46,
-    'vs-spine__label--seq': 30,
-    'vs-spine__scene-n': 24,
-    'vs-spine__scene-h': 19,
-    'vs-spine__empty': 22,
-  };
-
   const SCRIPT = [
     'Title: Sofia - Small Moments',
+    '',
+    '# ACT ONE',
     '',
     '## SEQUENCE 1 — THE MOMENT',
     '= Twenty seconds, vertical.',
@@ -128,54 +142,71 @@ describe('the spine on the reported board', () => {
   ].join('\n');
 
   /**
-   * A label's ink box. `y` is the BASELINE, so the glyphs sit above it.
-   *
-   * A GLYPH BOX IS TALLER THAN ITS FONT SIZE, and the first version of this test
-   * assumed it was not — so it passed while `sc 1` and the heading really did
-   * overlap by two pixels, which only a real browser saw. Measured with `getBBox`
-   * in Chromium: a 24px label draws a 29px box and a 19px one a 23px box, both
-   * about 1.22×, because the box carries the face's full ascent and descent
-   * whether the string uses them or not. The top sits a full font-size above the
-   * baseline and the descent hangs below it.
+   * A label's ink box. `y` is the BASELINE. A GLYPH BOX IS TALLER THAN ITS FONT
+   * SIZE — measured in Chromium, about 1.22× with the top a full size above the
+   * baseline — so a test that models it as `size` tall passes while real labels
+   * overlap.
    */
-  const ASCENT = 1.0;
-  const BOX_H = 1.22;
-
   function boxOf(node: Element) {
-    const cls = (node.getAttribute('class') ?? '').split(/\s+/).find(c => c in SIZE) ?? '';
-    const size = SIZE[cls] ?? 20;
+    const size = Number(node.getAttribute('font-size'));
     const x = Number(node.getAttribute('x'));
     const y = Number(node.getAttribute('y'));
-    // The same estimate the spine falls back to when there are no text metrics,
-    // which is what this environment has.
     const w = (node.textContent ?? '').length * size * 0.55;
-    return {
-      x, y: y - size * ASCENT, w, h: size * BOX_H, text: node.textContent ?? '',
-    };
+    const left = node.getAttribute('text-anchor') === 'end' ? x - w : x;
+    return { x: left, y: y - size, w, h: size * 1.22, size, text: node.textContent ?? '' };
   }
-
-  const hit = (a: ReturnType<typeof boxOf>, b: ReturnType<typeof boxOf>) =>
+  const hit = (a: { x: number; y: number; w: number; h: number }, b: typeof a) =>
     a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
-  it('draws no two labels on top of each other', () => {
-    const board = makeTestBoard();
-    writeScript(board.std, board.surfaceId, SCRIPT);
-    const host = document.createElement('div');
-    document.body.append(host);
-    const dispose = installSpine(board as never, host);
+  for (const zoom of [0.15, 0.35, 0.7, 1.2]) {
+    it(`draws no two labels on top of each other, and no rail through a label, at ${zoom}`, () => {
+      const board = makeTestBoard();
+      writeScript(board.std, board.surfaceId, SCRIPT);
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      paintSpine(svg, boardPlan(board.std), zoom, board.std);
 
-    const boxes = [...host.querySelectorAll('text')].map(boxOf);
-    expect(boxes.length).toBeGreaterThanOrEqual(10);
-
-    const clashes: string[] = [];
-    for (let i = 0; i < boxes.length; i++) {
-      for (let j = i + 1; j < boxes.length; j++) {
-        if (hit(boxes[i], boxes[j])) clashes.push(`"${boxes[i].text}" × "${boxes[j].text}"`);
+      const texts = [...svg.querySelectorAll('text')].filter(t => t.textContent);
+      const boxes = texts.map(boxOf);
+      // Every label is 11–18px ON SCREEN.
+      for (const b of boxes) {
+        expect(b.size * zoom).toBeGreaterThanOrEqual(LABEL_MIN_PX - 0.01);
+        expect(b.size * zoom).toBeLessThanOrEqual(LABEL_MAX_PX + 0.01);
       }
-    }
-    expect(clashes).toEqual([]);
+      const clashes: string[] = [];
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          if (hit(boxes[i]!, boxes[j]!)) clashes.push(`"${boxes[i]!.text}" × "${boxes[j]!.text}"`);
+        }
+      }
+      expect(clashes).toEqual([]);
 
-    dispose();
-    host.remove();
-  });
+      // No rail crosses a label.
+      for (const line of svg.querySelectorAll('line')) {
+        const x = Number(line.getAttribute('x1'));
+        const y1 = Number(line.getAttribute('y1'));
+        const y2 = Number(line.getAttribute('y2'));
+        for (const b of boxes) {
+          const crosses = x > b.x && x < b.x + b.w && b.y < y2 && b.y + b.h > y1;
+          expect(crosses, `rail at ${x} through "${b.text}"`).toBe(false);
+        }
+      }
+
+      // Detail follows the zoom.
+      const all = texts.map(t => t.textContent).join(' | ');
+      if (zoom < 0.3) {
+        expect(all).toContain('ACT ONE');
+        expect(all).not.toContain('Scene 1');
+        expect(all).not.toContain('SOFIA');
+      } else if (zoom <= 0.6) {
+        expect(svg.querySelectorAll('.vs-spine__num').length).toBe(3);
+        expect(all).not.toContain('SOFIA');
+      } else {
+        expect(all).toContain('Scene 1');
+        expect(all).toContain('SOFIA');
+        expect(all).toContain('No shots yet');
+      }
+      // Nothing drawn like a brace or a cut arrow any more.
+      expect(svg.querySelectorAll('path').length).toBe(0);
+    });
+  }
 });

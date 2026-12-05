@@ -2543,7 +2543,6 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
        * its lyrics, a shot's material beside its row, and like with like —
        * instead of "clear space" the user then has to go and search.
        */
-      const anchorIds = rows.flatMap(r => (Array.isArray(r.referenceIds) ? r.referenceIds.map(String) : []));
       const near = parseNear(args.near);
 
       /**
@@ -2557,6 +2556,8 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         (typeof row.sceneKey === 'string' && row.sceneKey ? row.sceneKey : callScene);
 
       const placedIds: string[] = [];
+      /** The request row each placed block came from, by index in `placedIds`. */
+      const placedRows: Array<Record<string, unknown>> = [];
       let placedNear: PlacedNear | null = null;
       const problems: string[] = [];
       let missingDisplay = 0;
@@ -2591,18 +2592,13 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
           bytes: typeof row.bytes === 'number' ? row.bytes : undefined,
           createdBy: 'agent',
           /**
-           * A LONE GENERATION IS A HERO; EVERYTHING ELSE IS A REFERENCE.
-           *
-           * The distinction is not what the media IS, it is what the user is
-           * doing with it. Six library stills are a set being compared and
-           * belong at reference size; one picture the agent has just made from
-           * their references is the answer to a question and is worth a card one
-           * shot wide. `prompt` is the honest marker — only a generation carries
-           * one — and only when it arrives alone.
+           * ONE TILE FOR EVERYTHING (December 2026). A lone generation used to
+           * land as a 640-wide "hero" — and every hero broke the row of 240
+           * tiles it landed in, which is most of "it is struggling to
+           * organise". The full-size inspector is how a result is judged at
+           * size; the canvas keeps every picture and clip the same tile.
            */
-          size: rows.length === 1 && typeof row.prompt === 'string' && row.prompt
-            ? 'hero'
-            : 'ref',
+          size: 'ref',
           // Provenance travels with the asset — see `BlockMeta`.
           ...(typeof row.prompt === 'string' ? { prompt: row.prompt } : {}),
           ...(Array.isArray(row.referenceIds) ? { referenceIds: row.referenceIds.map(String) } : {}),
@@ -2617,6 +2613,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         // empty canvas.
         if (!placed.ok) { problems.push(`${row.name ?? url}: ${placed.message}`); continue; }
         placedIds.push(placed.blockId);
+        placedRows.push(row);
       }
 
       if (!placedIds.length) {
@@ -2658,35 +2655,58 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
        * for ever.
        */
       {
-        const entries = placedIds.flatMap(id => {
+        const entries = placedIds.flatMap((id, at) => {
           const model = board.store.getBlock(id)?.model;
           const box = model ? bounds(model.props as { xywh?: string }) : null;
-          return model && box ? [{ model, box }] : [];
+          return model && box ? [{ id, model, box, row: placedRows[at] ?? {} }] : [];
         });
 
-        const first = rows.find(r => String(r.displayUrl ?? r.url ?? '')) ?? rows[0] ?? {};
-        const plan = planPlacement(board.std, entries.map(e => e.box), {
-          item: {
-            kind: first.kind === 'video' || first.kind === 'audio' ? first.kind : 'image',
-            name: typeof first.name === 'string' ? first.name : undefined,
-            sceneKey: sceneKeyFor(first) || undefined,
-          },
-          near,
-          referenceIds: anchorIds,
-          exclude: placedIds,
-        });
-        const slots = plan.boxes;
-        placedNear = plan.placedNear;
-        problems.push(...plan.problems);
-
-        entries.forEach((entry, i) => {
-          const slot = slots[i];
-          if (slot) {
-            board.store.updateBlock(entry.model, {
-              xywh: `[${slot.x},${slot.y},${slot.w},${slot.h}]`,
-            });
-          }
-        });
+        /**
+         * ONE PLACEMENT PER (SCENE, KIND) GROUP, not one for the whole call
+         * decided by its FIRST item. A call holding scene 2's stills and a
+         * song went wherever the first still went — the song onto scene 2's
+         * shelf, or the stills beside the lyrics. Each group now asks the
+         * allocator for its own home; groups not placed yet are excluded, since
+         * they are still standing wherever `placeAsset` dropped them.
+         */
+        const groups = new Map<string, typeof entries>();
+        for (const e of entries) {
+          const key = `${sceneKeyFor(e.row)}|${e.row.kind === 'audio' ? 'audio' : 'visual'}`;
+          groups.set(key, [...(groups.get(key) ?? []), e]);
+        }
+        let shelved = false;
+        const unplaced = new Set(entries.map(e => e.id));
+        for (const members of groups.values()) {
+          const first = members[0]!.row;
+          const plan = planPlacement(board.std, members.map(e => e.box), {
+            item: {
+              kind: first.kind === 'video' || first.kind === 'audio' ? first.kind : 'image',
+              name: typeof first.name === 'string' ? first.name : undefined,
+              sceneKey: sceneKeyFor(first) || undefined,
+            },
+            near,
+            referenceIds: members.flatMap(e => {
+              const r = e.row.referenceIds;
+              return Array.isArray(r) ? r.map(String) : [];
+            }),
+            exclude: [...unplaced],
+          });
+          placedNear = placedNear ?? plan.placedNear;
+          problems.push(...plan.problems);
+          if (plan.shelf) shelved = true;
+          members.forEach((entry, k) => {
+            const slot = plan.boxes[k];
+            unplaced.delete(entry.id);
+            if (slot) {
+              board.store.updateBlock(entry.model, {
+                xywh: `[${slot.x},${slot.y},${slot.w},${slot.h}]`,
+              });
+            }
+          });
+        }
+        // A shelf that grew taller than its row makes the row taller; the
+        // rows below move down and take their shelves with them.
+        if (shelved) relayoutShots(board.std, readShots(board.std).map(s => s.id), { capture: false });
       }
 
       rev++;
@@ -2796,6 +2816,10 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         ...(parseNear(args.near) ? { near: parseNear(args.near)! } : {}),
       });
 
+      // A tidy with nothing to do did its job: everything is already home.
+      if (result.alreadyTidy) {
+        return { ok: true as const, rev, moved: 0, note: 'Everything is already in its home — nothing moved.' };
+      }
       // Already exactly beside the anchor is a success, not a no-op to refuse.
       if (!result.moved && result.placedNear && !result.problems.length) {
         return { ok: true as const, rev, moved: 0, placedNear: result.placedNear };
@@ -2956,6 +2980,9 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         layer.show(id, kind, ids, typeof args.aspect === 'string' ? args.aspect : undefined, {
           name: typeof args.name === 'string' ? args.name : undefined,
           near: parseNear(args.near),
+          // The scene it is for, so the spinner stands on that scene's shelf —
+          // where `board-insert-media` will put the result.
+          sceneKey: typeof args.sceneKey === 'string' ? args.sceneKey : undefined,
         });
       }
       return { ok: true as const, rev };

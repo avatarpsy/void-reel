@@ -31,11 +31,14 @@ import { Text } from '@blocksuite/store';
 import { adoptIntoFrame } from './canvas';
 import { type NearSpec, type PlacedNear, planPlacement, resolveNear } from './near';
 import { readBlockMeta } from './board-meta';
+import { byReadingOrder, shelfLayout, tileFor, tileKindOf, writeBlockBox } from './homes';
 import { CARD_GAP } from './metrics';
-import { boardPlan } from '../shot/shots';
+import { SHELF_X } from '../shot/layout';
+import { boardPlan, readShots, relayoutShots } from '../shot/shots';
 import {
-  type Box, OWNED_FLAVOURS, ROW_MAX_W, bboxOf, boundsOf, drawnBounds, flow, isLayoutInert,
-  reserveFlow, shiftModel, thinkingOrigin,
+  type Box, OWNED_FLAVOURS, ROW_MAX_W, UNSORTED_RIGHT, UNSORTED_TOP, batchClearance, bboxOf,
+  boundsOf, drawnBounds, flow, isLayoutInert, layoutUnits, occupancy, reserveFlow, shiftModel,
+  translateUnit,
 } from './space';
 
 export type ArrangeAs = 'row' | 'column' | 'grid' | 'tidy';
@@ -73,6 +76,8 @@ export interface ArrangeRequest {
 
 export interface ArrangeResult {
   moved: number;
+  /** A home tidy that found everything already home — a success, not a no-op. */
+  alreadyTidy?: boolean;
   frameId?: string;
   problems: string[];
   /** With `near`: where it went, in words the agent can repeat. */
@@ -180,10 +185,93 @@ function sceneScoped(std: BlockStdScope, sceneKey: string): string[] {
   return out;
 }
 
-/** The y of a scene's row on the board, or null when it has none. */
-function sceneRowY(std: BlockStdScope, sceneKey: string): number | null {
-  const row = boardPlan(std).rows.find(r => r.sceneKey === sceneKey);
-  return row ? row.y : null;
+/** A scene's row on the board, or null when it has none (or the board is flat). */
+function sceneRow(std: BlockStdScope, sceneKey: string): { sceneKey: string; y: number } | null {
+  const plan = boardPlan(std);
+  if (plan.flat) return null;
+  return plan.rows.find(r => r.sceneKey === sceneKey) ?? null;
+}
+
+/**
+ * ── TIDY = EVERY ITEM BACK TO ITS HOME (`board/homes.ts`) ───────────────────
+ *
+ * A bare tidy used to pour everything loose into one flow in the thinking
+ * region, ordered by y-bands — so a scene's references were mixed with every
+ * other scene's and with notes about nothing. Now each unit goes home:
+ *
+ *   • a block that names a scene with a row → that scene's SHELF, pictures and
+ *     clips first, then tracks, each resized to the one tile (`metrics.ts`);
+ *   • everything else → UNSORTED, one flow from its fixed top-left origin.
+ *
+ * NEVER a shot, never the screenplay (they are not units). A frame moves whole
+ * with what it holds. IDEMPOTENT by construction: the order is exact reading
+ * order and the tiles are already tiles, so a second tidy reproduces the first
+ * and writes nothing — pinned by `arrange.test.ts`.
+ */
+function tidyHomes(std: BlockStdScope): ArrangeResult {
+  const gfx = std.get(GfxControllerIdentifier);
+  const doc = std.store.doc.spaceDoc;
+  const plan = boardPlan(std);
+  const units = layoutUnits(std);
+  if (!units.length) return { moved: 0, problems: ['Nothing on the canvas could be arranged.'] };
+
+  interface Item { unit: (typeof units)[number]; box: Box; size: { w: number; h: number }; audio: boolean }
+  const shelves = new Map<string, Item[]>();
+  const rest: Item[] = [];
+  for (const unit of units) {
+    const single = unit.models.length === 1 ? unit.models[0]! : null;
+    const kind = single ? tileKindOf(std, single) : 'other';
+    const size = tileFor(kind, unit.box);
+    const item: Item = { unit, box: unit.box, size, audio: kind === 'audio' };
+    const key = single ? readBlockMeta(doc, unit.id)?.sceneKey : undefined;
+    const row = key && !plan.flat ? plan.rows.find(r => r.sceneKey === key) : undefined;
+    if (row) shelves.set(key!, [...(shelves.get(key!) ?? []), item]);
+    else rest.push(item);
+  }
+
+  const targets = new Map<Item, Box>();
+  for (const [key, list] of shelves) {
+    const row = plan.rows.find(r => r.sceneKey === key)!;
+    const ordered = [
+      ...byReadingOrder(list.filter(i => !i.audio)),
+      ...byReadingOrder(list.filter(i => i.audio)),
+    ];
+    shelfLayout(ordered.map(i => i.size), { x: SHELF_X, y: row.y })
+      .forEach((b, k) => targets.set(ordered[k]!, b));
+  }
+  if (rest.length) {
+    const ordered = byReadingOrder(rest);
+    const sizes = ordered.map(i => i.size);
+    const w = bboxOf(flow(sizes, { x: 0, y: 0 }, { maxRowW: ROW_MAX_W }))!.w;
+    let laid = flow(sizes, { x: UNSORTED_RIGHT - w, y: UNSORTED_TOP }, { maxRowW: ROW_MAX_W });
+    // Only the storyboard can be in the way: every loose unit is being moved.
+    const dy = batchClearance(laid, occupancy(std, { exclude: units.flatMap(u => u.models.map(m => (m as unknown as { id: string }).id)) }));
+    if (dy) laid = laid.map(b => ({ ...b, y: b.y + dy }));
+    laid.forEach((b, k) => targets.set(ordered[k]!, b));
+  }
+
+  let moved = 0;
+  const problems: string[] = [];
+  std.store.captureSync();
+  std.store.transact(() => {
+    for (const [item, to] of targets) {
+      const sameSize = to.w === item.box.w && to.h === item.box.h;
+      if (to.x === item.box.x && to.y === item.box.y && sameSize) continue;
+      try {
+        if (item.unit.models.length === 1 && !sameSize) {
+          writeBlockBox(std, item.unit.id, to);
+        } else {
+          translateUnit(gfx as never, item.unit, to.x - item.box.x, to.y - item.box.y);
+        }
+        moved++;
+      } catch (err) {
+        problems.push(`${item.unit.id}: ${(err as Error)?.message ?? String(err)}`);
+      }
+    }
+  });
+  // A shelf taller than its row makes the row taller; one undo step with the tidy.
+  if (shelves.size) relayoutShots(std, readShots(std).map(s => s.id), { capture: false });
+  return { moved, problems, ...(!moved && !problems.length ? { alreadyTidy: true } : {}) };
 }
 
 /**
@@ -201,6 +289,10 @@ export function arrangeCanvas(std: BlockStdScope, req: ArrangeRequest): ArrangeR
   }
 
   const as: ArrangeAs = req.as ?? 'tidy';
+  if (as === 'tidy' && !req.ids?.length && !req.sceneKey && !req.near && !req.inPlace
+      && req.frame === undefined) {
+    return tidyHomes(std);
+  }
   /**
    * A SCENE'S OWN REFERENCES, when a scene was named and no ids were.
    *
@@ -276,7 +368,10 @@ export function arrangeCanvas(std: BlockStdScope, req: ArrangeRequest): ArrangeR
    * in the screenplay, or the slugline was rewritten) — a wrong row would be worse
    * than none.
    */
-  const rowY = req.sceneKey ? sceneRowY(std, req.sceneKey) : null;
+  // A scene's references go onto its SHELF whatever shape was asked for: the
+  // shelf IS that scene's arrangement, and a row of them anywhere else would be
+  // left behind the next time the row moves.
+  const row = req.sceneKey && !req.inPlace && !req.near ? sceneRow(std, req.sceneKey) : null;
 
   let placedNear: PlacedNear | undefined;
   const nearPlan = req.near
@@ -299,12 +394,8 @@ export function arrangeCanvas(std: BlockStdScope, req: ArrangeRequest): ArrangeR
         exclude: items.map(i => i.id),
         maxRowW,
       })
-    : rowY !== null
-      ? reserveFlow(std, sizes, {
-          at: { ...thinkingOrigin(std, bboxOf(flow(sizes, { x: 0, y: 0 }, { maxRowW }))!.w), y: rowY },
-          exclude: items.map(i => i.id),
-          maxRowW,
-        })
+    : row
+      ? shelfSlots(std, row, items)
       : reserveFlow(std, sizes, { exclude: items.map(i => i.id), maxRowW });
 
   let moved = 0;
@@ -313,15 +404,19 @@ export function arrangeCanvas(std: BlockStdScope, req: ArrangeRequest): ArrangeR
     items.forEach((item, i) => {
       const slot = slots[i];
       if (!slot) return;
-      if (slot.x === item.box.x && slot.y === item.box.y) return;
+      const resized = slot.w !== item.box.w || slot.h !== item.box.h;
+      if (slot.x === item.box.x && slot.y === item.box.y && !resized) return;
       try {
-        writeBox(std, crud, item, slot);
+        if (resized) writeBlockBox(std, item.id, slot);
+        else writeBox(std, crud, item, slot);
         moved++;
       } catch (err) {
         problems.push(`${item.id}: ${(err as Error)?.message ?? String(err)}`);
       }
     });
   });
+
+  if (row) relayoutShots(std, readShots(std).map(s => s.id), { capture: false });
 
   let frameId: string | undefined;
   if (req.frame !== undefined) {
@@ -331,6 +426,18 @@ export function arrangeCanvas(std: BlockStdScope, req: ArrangeRequest): ArrangeR
   }
 
   return { moved, frameId, problems, ...(placedNear ? { placedNear } : {}) };
+}
+
+/** A scene's references, on its shelf: tiles, pictures first, then tracks. */
+function shelfSlots(std: BlockStdScope, row: { y: number }, items: Movable[]): Box[] {
+  const kinds = items.map(i => tileKindOf(std, i.model));
+  const order = items.map((_, k) => k).sort((a, b) =>
+    Number(kinds[a] === 'audio') - Number(kinds[b] === 'audio')
+    || items[a]!.box.y - items[b]!.box.y || items[a]!.box.x - items[b]!.box.x);
+  const laid = shelfLayout(order.map(k => tileFor(kinds[k]!, items[k]!.box)), { x: SHELF_X, y: row.y });
+  const out: Box[] = new Array(items.length);
+  order.forEach((k, n) => { out[k] = laid[n]!; });
+  return out;
 }
 
 /** The media kind a block records, for `near`'s section choice (a track beside lyrics). */

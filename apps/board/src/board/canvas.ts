@@ -64,7 +64,7 @@ import type { BoardWorkspace } from '../blocksuite/workspace';
 import { readSheet } from '../sheet/sheet-data';
 import {
   type Box, OWNED_FLAVOURS, PUSH_GAP, batchClearance, bboxOf, boundsOf, collisionCount, drawnBounds,
-  isLayoutInert, moveDown, overlaps, oversizeIds, ownedBand, thinkingOrigin,
+  isLayoutInert, moveDown, overlaps, oversizeIds, ownedBand, shiftModel, thinkingOrigin,
 } from './space';
 import { SHOT_H, SHOT_W } from '../shot/model';
 
@@ -1396,22 +1396,27 @@ export function clearOfOwned(std: BlockStdScope, createdIds: string[]): number {
   const batch = bboxOf(mine.map(m => m.box))!;
   if (!overlaps(batch, band)) return 0;
 
-  // Down to just below the band. Never up: above the strip is where the user's
-  // own earlier work tends to be, and a batch that jumps backwards past it is
-  // no better than one that lands on the strip.
-  const dy = band.y + band.h - batch.y;
-  if (dy <= 0) return 0;
+  /**
+   * INTO UNSORTED, AS ONE — not below the whole board.
+   *
+   * This used to push the batch to just below the band, and the band is the
+   * WHOLE storyboard: on a forty-scene board a note the agent drew beside scene
+   * 2 landed twenty thousand units down, under scene 40, where nobody would ever
+   * look — and the next scene the writer added landed on it. A drawing with no
+   * clear place belongs in Unsorted (`space.ts`), the same home every other
+   * coordinate-less write uses. The batch moves by ONE offset, so its internal
+   * layout (a title over two columns) arrives intact.
+   */
+  const target = thinkingOrigin(std, batch.w, createdIds);
+  const dx = Math.round(target.x - batch.x);
+  const dy = Math.round(target.y - batch.y);
+  if (!dx && !dy) return 0;
 
   for (const m of mine) {
-    moveDown(gfx as never, m.model, dy);
-    // `moveDown` moves a frame's MEMBERS; the frame's own box goes with them,
-    // or the batch arrives with its section boxes left behind on the strip.
-    const kids = (m.model as unknown as { childElements?: unknown[] }).childElements;
-    if ((m.model as unknown as { flavour?: string }).flavour === 'affine:frame'
-        && Array.isArray(kids) && kids.length) {
-      const b = boundsOf(m.model);
-      if (b) gfx.updateElement(m.model as never, { xywh: `[${b.x},${b.y + dy},${b.w},${b.h}]` });
-    }
+    // A frame carries its members; a group (mind map) moves its children; the
+    // board's own blocks are never members of a fresh batch (`adoptsExisting`
+    // returned above), so nothing of the storyboard can move with it.
+    shiftModel(gfx as never, m.model, dx, dy);
   }
   return mine.length;
 }

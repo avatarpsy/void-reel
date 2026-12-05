@@ -1799,74 +1799,55 @@ editor-host {
   overflow: visible;
 }
 
-/* STROKES SCALE BACK OUT. The whole SVG is scaled by the canvas zoom, so a
-   brace drawn at 10% would be a hairline and at 400% a slab. Dividing by the
-   zoom keeps every line the same weight on screen, which is what makes the
-   marks read as pen rather than as geometry. */
-.vs-spine__brace {
+/* THE RAILS. Straight, round-capped, no wobble (December 2026): a brace 30
+   units deep over a 3,000-unit span read as a bent line. Their weight is set
+   per paint in SCREEN pixels (1.5-3px, `strokePx` in ui/spine.ts) and written
+   as an attribute, so nothing here divides by the zoom any more. */
+.vs-spine__rail {
   fill: none;
-  stroke: var(--vs-spine-ink, rgba(150, 165, 200, 0.55));
-  stroke-width: calc(2.4px / var(--vs-spine-zoom, 1));
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.vs-spine__brace--act { stroke: var(--vs-spine-act, rgba(180, 160, 240, 0.62)); }
-.vs-spine__brace--seq { stroke: var(--vs-spine-seq, rgba(120, 175, 225, 0.55)); }
-
-.vs-spine__tick {
-  fill: none;
-  stroke: var(--vs-spine-ink, rgba(150, 165, 200, 0.4));
-  stroke-width: calc(1.6px / var(--vs-spine-zoom, 1));
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-/* THE CUT. Dashed, because it is not a thing that exists — it is the join
-   between two shots, and a solid line would read as a connector the user could
-   grab. */
-.vs-spine__cut {
-  fill: none;
-  stroke: var(--vs-spine-ink, rgba(150, 165, 200, 0.42));
-  stroke-width: calc(2px / var(--vs-spine-zoom, 1));
-  stroke-dasharray: calc(9px / var(--vs-spine-zoom, 1)) calc(7px / var(--vs-spine-zoom, 1));
   stroke-linecap: round;
 }
-.vs-spine__head { fill: var(--vs-spine-ink, rgba(150, 165, 200, 0.55)); }
+.vs-spine__rail--act { stroke: var(--vs-spine-act, rgba(170, 160, 235, 0.75)); }
+.vs-spine__rail--seq { stroke: var(--vs-spine-seq, rgba(110, 170, 225, 0.75)); }
 
-/* Type sized in MODEL units, so it grows and shrinks with the board like the
-   cards do — a label that stayed 12px would be unreadable zoomed out and
-   enormous zoomed in, and it belongs to the drawing rather than to the chrome. */
-.vs-spine__label {
+/* Labels are sized in SCREEN pixels (11-18px, clamped per paint) and the size
+   is written as a `font-size` attribute in model units, so no rule here sets a
+   size. A pill carries its own background, so whatever it sits over can never
+   print through it. */
+.vs-spine__pill { stroke: var(--vs-spine-seq, rgba(110, 170, 225, 0.9)); }
+.vs-spine__pill--act {
+  fill: var(--vs-spine-act, rgba(170, 160, 235, 0.95));
+  stroke: none;
+}
+.vs-spine__pill--seq { fill: var(--vs-shot-raise, #23262c); }
+.vs-spine__pill-text,
+.vs-spine__num,
+.vs-spine__scene-n,
+.vs-spine__scene-h,
+.vs-spine__meta,
+.vs-spine__unsorted {
   font-family: var(--affine-font-family, sans-serif);
-  font-weight: 600;
-  letter-spacing: 0.14em;
 }
-.vs-spine__label--act {
-  font-size: 46px;
-  fill: var(--vs-spine-act, rgba(180, 160, 240, 0.72));
-}
-.vs-spine__label--seq {
-  font-size: 30px;
+.vs-spine__pill-text--act {
+  font-weight: 700;
   letter-spacing: 0.06em;
-  fill: var(--vs-spine-seq, rgba(120, 175, 225, 0.75));
+  fill: #15171b;
 }
-.vs-spine__scene-n {
-  font-family: var(--affine-font-family, sans-serif);
-  font-size: 24px;
+.vs-spine__pill-text--seq {
   font-weight: 600;
-  letter-spacing: 0.08em;
-  fill: var(--vs-text-mute, rgba(150, 165, 200, 0.85));
+  fill: var(--vs-text, #f3f5f8);
 }
-.vs-spine__scene-h {
-  font-family: var(--affine-font-family, sans-serif);
-  font-size: 19px;
-  fill: var(--vs-text-mute, rgba(150, 165, 200, 0.55));
+.vs-spine__dot { fill: var(--vs-spine-seq, rgba(110, 170, 225, 0.95)); }
+.vs-spine__num,
+.vs-spine__scene-n {
+  font-weight: 600;
+  fill: var(--vs-text, #f3f5f8);
 }
-.vs-spine__empty {
-  font-family: var(--affine-font-family, sans-serif);
-  font-size: 22px;
-  font-style: italic;
-  fill: var(--vs-text-mute, rgba(150, 165, 200, 0.38));
+.vs-spine__scene-h { fill: var(--vs-text-mute, rgba(243, 245, 248, 0.7)); }
+.vs-spine__meta { fill: var(--vs-text-faint, rgba(243, 245, 248, 0.45)); }
+.vs-spine__unsorted {
+  font-weight: 600;
+  fill: var(--vs-text-mute, rgba(243, 245, 248, 0.55));
 }
 
 /* ══ Canvas context menu ═══════════════════════════════════════════════════

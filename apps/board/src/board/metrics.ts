@@ -44,13 +44,30 @@ export interface Size {
 }
 
 /**
- * A REFERENCE — the default, and what nearly everything is.
+ * A REFERENCE — the default, and what nearly everything is. ONE TILE.
  *
  * Smaller than a shot card in both dimensions, always, because that is the
  * semantic truth: a reference is a thing a shot points at.
+ *
+ * ── WHY 240 × 320 NOW (December 2026) ───────────────────────────────────────
+ * Media has a home beside its scene — the SHELF (`board/homes.ts`), three tile
+ * columns wide immediately left of the spine — and a shelf only reads as a shelf
+ * when every picture and clip on it is the same tile. 360 × 420 was a good card
+ * in a free-form mood board and too big for a row of three beside a scene, and
+ * the lone-generation "hero" at 640 broke every row it landed in (the founder's
+ * "it is struggling to organise"). So one envelope for every still and clip:
+ * 240 wide, contained in 320 tall — a landscape still is 240 × 135, a square
+ * 240 × 240, a 9:16 frame 180 × 320. Shelf slots are 240 wide, so a narrower
+ * portrait tile sits centred in its slot and the columns stay straight.
  */
-export const REF_W = 360;
-export const REF_MAX_H = 420;
+export const REF_W = 240;
+export const REF_MAX_H = 320;
+
+/** A TRACK is a slim strip: a name, a waveform and a play button need no more. */
+export const AUDIO_TILE_H = 72;
+
+/** Between tiles on a shelf or in Unsorted. */
+export const TILE_GAP = 24;
 
 /**
  * A HERO — one result, on its own, that the user is judging.
@@ -114,13 +131,15 @@ export function fit(natural: Size | null | undefined, size: CardSize = 'ref'): S
 /**
  * A TRACK has no picture, so it has no aspect to honour.
  *
- * It is a name, a waveform and a play button, and it gets the landscape box the
- * default ratio describes — which is what the clip path has always given it.
+ * It is a name, a waveform and a play button, so at reference size it is a slim
+ * strip one tile wide.
  * Separate from `fit` so nobody is tempted to feed a song's "dimensions" in.
  */
 export function audioBox(size: CardSize = 'ref'): Size {
   const { w } = BOX[size];
-  return { w, h: Math.round(w * DEFAULT_RATIO) };
+  // A strip, not a landscape card: a 240 × 135 slab of nothing was the "blank
+  // audio card" in the audit. Every row of a shelf stays even with strips in it.
+  return size === 'ref' ? { w, h: AUDIO_TILE_H } : { w, h: Math.round(w * DEFAULT_RATIO) };
 }
 
 /** The box a card of this kind should occupy. The one door: every write path

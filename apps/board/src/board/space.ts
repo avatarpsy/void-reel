@@ -263,6 +263,21 @@ export function ownedBand(std: BlockStdScope): Box | null {
 export const THINKING_EDGE = -(SCREENPLAY_W + SCREENPLAY_GUTTER + SPINE_MARGIN);
 
 /**
+ * ── UNSORTED — what the thinking region became (December 2026) ──────────────
+ *
+ * The region above did two jobs: it held work about NO scene, and it held each
+ * scene's references at that scene's y. The second job moved to the scene
+ * SHELVES beside the spine (`board/homes.ts`), so what is left here is only
+ * what has no scene yet — the top-left column, left of the screenplay, growing
+ * down from y = 0. The same edge, the same right-aligned batches; a new name for
+ * a narrower job. `THINKING_EDGE` keeps its name because a dozen call sites and
+ * tests speak it.
+ */
+export const UNSORTED_RIGHT = THINKING_EDGE;
+/** Unsorted's fixed top. Nothing ever starts above it; batches stack down. */
+export const UNSORTED_TOP = 0;
+
+/**
  * Where the next batch of thinking goes.
  *
  * RIGHT-ALIGNED against `THINKING_EDGE`, which is why the batch's own width is an
@@ -278,11 +293,21 @@ export const THINKING_EDGE = -(SCREENPLAY_W + SCREENPLAY_GUTTER + SPINE_MARGIN);
 export function thinkingOrigin(
   std: BlockStdScope,
   batchWidth = 0,
+  exclude: Iterable<string> = [],
 ): { x: number; y: number } {
   const gfx = std.get(GfxControllerIdentifier);
+  const skip = new Set(exclude);
   let bottom = 0;
 
   for (const model of gfx.gfxElements as GfxModel[]) {
+    /**
+     * `exclude` HONOURED HERE TOO. The batch being placed already exists, often
+     * IN the region (a tidy re-lays what is already there), and counting it made
+     * the region's bottom its own bottom — so every tidy walked the batch one
+     * batch-height further down the board.
+     */
+    const id = (model as unknown as { id?: string }).id;
+    if (id && skip.has(id)) continue;
     const box = drawnBounds(model);
     if (!box) continue;
     // In the region only: anything reaching x >= 0 belongs to the board's side.
@@ -355,6 +380,8 @@ export function reserveFlow(
     exclude?: Iterable<string>;
     gap?: number;
     maxRowW?: number;
+    /** Space taken by something not on the canvas yet (a generation spinner). */
+    extra?: readonly Box[];
   } = {},
 ): Box[] {
   if (!sizes.length) return [];
@@ -368,11 +395,11 @@ export function reserveFlow(
   let at = opts.at;
   if (!at) {
     const probe = bboxOf(flow(sizes, { x: 0, y: 0 }, opts))!;
-    at = thinkingOrigin(std, probe.w);
+    at = thinkingOrigin(std, probe.w, opts.exclude ?? []);
   }
 
   const laid = flow(sizes, at, opts);
-  const obstacles = occupancy(std, { exclude: opts.exclude });
+  const obstacles = [...occupancy(std, { exclude: opts.exclude }), ...(opts.extra ?? [])];
   const dy = clearanceBelow(bboxOf(laid)!, obstacles);
 
   return dy ? laid.map(b => ({ ...b, y: b.y + dy })) : laid;

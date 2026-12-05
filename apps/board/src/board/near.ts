@@ -39,13 +39,16 @@ import type { BlockStdScope } from '@blocksuite/std';
 
 import { readBlockMeta } from './board-meta';
 import { readCanvas, type CanvasItem } from './canvas';
+import { inShelfColumn, placeOnShelf } from './homes';
+import { SHELF_X } from '../shot/layout';
 import { CARD_GAP, type Size } from './metrics';
 import {
   type Box, ROW_MAX_W, bboxOf, clearanceBelow, flow, occupancy, overlaps,
-  ownedBand, reserveFlow, thinkingOrigin, PUSH_GAP,
+  ownedBand, reserveFlow, PUSH_GAP,
 } from './space';
 import { withoutMarks } from '../document/align-marks';
-import { readShots } from '../shot/shots';
+import type { BoardRow } from '../shot/layout';
+import { boardPlan, readShots } from '../shot/shots';
 
 export type NearSide = 'right' | 'below' | 'left';
 
@@ -61,7 +64,7 @@ export interface NearSpec {
 /** Why the board chose the spot — surfaced so the agent can say it. */
 export type NearReason =
   | 'asked' | 'references' | 'scene' | 'shot' | 'lyrics' | 'section'
-  | 'group' | 'media-area' | 'thinking';
+  | 'group' | 'media-area' | 'shelf' | 'unsorted';
 
 export interface PlacedNear {
   /** The canvas element it was placed beside ('' for an area, not an element). */
@@ -387,18 +390,8 @@ export function defaultAnchor(
   const skip = new Set(exclude);
   const name = item.name ?? '';
 
-  // 3. A scene or a shot this is about.
+  // 3. A shot this is about (a named SCENE is a shelf — see `planPlacement`).
   const shots = readShots(std);
-  if (item.sceneKey) {
-    const shot = shots.find(s => s.sceneKey === item.sceneKey);
-    const card = shot && readCanvas(std, { ids: [shot.id] })[0];
-    if (card) {
-      return {
-        box: boxOf(card), id: card.id, kind: 'shot', owned: true, side: 'left', reason: 'scene',
-        label: `the row of scene ${item.sceneKey}`,
-      };
-    }
-  }
   if (name && shots.length) {
     let best: { id: string; title: string; score: number } | null = null;
     for (const s of shots) {
@@ -444,7 +437,11 @@ export function defaultAnchor(
     }
   }
 
-  // 5. Its own kind — the media area grows by kind, in creation order.
+  // 5. Its own kind — the media area grows by kind, in creation order. Only on
+  // a board with no storyboard: on a storyboard, media with no scene has ONE
+  // home, Unsorted, and "beside the last image" was how a scene's shelf filled
+  // up with pictures about nothing.
+  if (ownedBand(std)) return null;
   // Media parked beside a document belongs to THAT section (a song beside its
   // lyrics); joining it would file an unrelated card under someone else's
   // heading, so the group ignores anything sitting alongside a note.
@@ -487,18 +484,6 @@ function obstaclesFor(std: BlockStdScope, exclude: Iterable<string>): Box[] {
   return out;
 }
 
-/** How far LEFT a box has to move to stand on nothing (away from the storyboard). */
-function clearanceLeft(box: Box, obstacles: readonly Box[]): number {
-  let x = box.x;
-  let guard = 0;
-  while (guard++ < 200) {
-    const hit = obstacles.find(o => overlaps({ ...box, x }, o));
-    if (!hit) break;
-    x = hit.x - box.w - PUSH_GAP;
-  }
-  return Math.max(0, Math.round(box.x - x));
-}
-
 /** How far RIGHT a box has to move to stand on nothing. Mirrors clearanceBelow. */
 function clearanceRight(box: Box, obstacles: readonly Box[]): number {
   let x = box.x;
@@ -529,19 +514,7 @@ function layBeside(
   let at: { x: number; y: number };
   let opts: { maxRowW?: number } = column;
 
-  if (anchor.owned) {
-    /**
-     * BESIDE A SHOT MEANS BESIDE ITS ROW, ON THE THINKING SIDE.
-     *
-     * Right of a shot is the next shot and below it is the next scene row — the
-     * storyboard grows into both. So a shot's material lines up with its row in
-     * the thinking region left of the script, which is where `board_arrange`
-     * with a `sceneKey` puts a scene's references too.
-     */
-    const w = bboxOf(flow(sizes, { x: 0, y: 0 }, { maxRowW: ROW_MAX_W }))!.w;
-    at = { x: thinkingOrigin(std, w).x, y: anchor.box.y };
-    opts = { maxRowW: ROW_MAX_W };
-  } else if (anchor.side === 'below') {
+  if (anchor.side === 'below') {
     at = { x: anchor.box.x, y: anchor.box.y + anchor.box.h + gap };
     // A track group stays a column; anything else continues as a row.
     opts = anchor.reason === 'group' ? column : { maxRowW: ROW_MAX_W };
@@ -563,14 +536,9 @@ function layBeside(
   if (!dy) return laid;
   /**
    * Down unless it is far and sideways is nearer: RIGHT beside a note (still
-   * beside it, a little further out), LEFT in the thinking region (further from
-   * the storyboard, still level with the shot's row). Never toward the strip.
+   * beside it, a little further out). Never toward the strip — an anchor ON the
+   * storyboard never gets here (`planPlacement` sends it to a shelf).
    */
-  if (anchor.owned) {
-    const dl = clearanceLeft(bb, obstacles);
-    if (dy > 600 && dl < dy) return laid.map(b => ({ ...b, x: b.x - dl }));
-    return laid.map(b => ({ ...b, y: b.y + dy }));
-  }
   const dx = anchor.side === 'below' ? Infinity : clearanceRight(bb, obstacles);
   if (dy > 600 && dx < dy) return laid.map(b => ({ ...b, x: b.x + dx }));
   return laid.map(b => ({ ...b, y: b.y + dy }));
@@ -594,29 +562,99 @@ export interface Placement {
   boxes: Box[];
   placedNear: PlacedNear | null;
   problems: string[];
+  /** The scene whose shelf took it, when one did — the caller re-flows the rows
+   *  (`relayoutShots`), since a shelf that grew makes its row taller. */
+  shelf?: string;
 }
 
 function describe(anchor: Anchor): PlacedNear {
   const where = anchor.reason === 'group'
     ? `with ${anchor.label}`
-    : anchor.owned
-      ? `beside ${anchor.label}, in the thinking area left of the script`
-      : `${anchor.side === 'below' ? 'below' : anchor.side === 'left' ? 'left of' : 'next to'} the ${anchor.label}`;
+    : `${anchor.side === 'below' ? 'below' : anchor.side === 'left' ? 'left of' : 'next to'} the ${anchor.label}`;
   return {
     id: anchor.id,
     kind: anchor.kind,
     ...(anchor.section ? { section: anchor.section.heading, sectionId: anchor.section.id } : {}),
-    side: anchor.owned ? 'left' : anchor.side,
+    side: anchor.side,
     reason: anchor.reason,
     where,
   };
 }
 
+/** The scene row a key names, when the board draws one. */
+export function rowOfScene(std: BlockStdScope, sceneKey: string | undefined): BoardRow | null {
+  if (!sceneKey) return null;
+  const plan = boardPlan(std);
+  if (plan.flat) return null;
+  return plan.rows.find(r => r.sceneKey === sceneKey) ?? null;
+}
+
+/** A shelf placement, in the same shape every other home answers in. */
+function onShelf(
+  std: BlockStdScope,
+  row: BoardRow,
+  sizes: readonly Size[],
+  exclude: Iterable<string>,
+  extra: readonly Box[],
+  reason: NearReason,
+  problems: string[],
+): Placement {
+  return {
+    boxes: placeOnShelf(std, row, sizes, { exclude, extra }),
+    placedNear: {
+      id: '', kind: 'shelf', side: 'left', reason,
+      where: `on scene ${row.sceneNumber}'s shelf, beside its row`,
+    },
+    problems,
+    shelf: row.sceneKey,
+  };
+}
+
+/** UNSORTED: the top-left column, left of the screenplay. */
+function unsorted(
+  std: BlockStdScope,
+  sizes: readonly Size[],
+  exclude: Iterable<string>,
+  extra: readonly Box[],
+  problems: string[],
+): Placement {
+  return {
+    boxes: reserveFlow(std, sizes, { exclude, extra }),
+    placedNear: {
+      id: '', kind: 'area', side: 'left', reason: 'unsorted',
+      where: 'in Unsorted, the column at the top left of the board (left of the script)',
+    },
+    problems,
+  };
+}
+
+/** The scene a set of reference blocks shares, when they all sit on its shelf. */
+function shelfOfRefs(std: BlockStdScope, refs: readonly CanvasItem[]): string | null {
+  const doc = std.store.doc.spaceDoc;
+  let key: string | null = null;
+  for (const r of refs) {
+    const k = readBlockMeta(doc, r.id)?.sceneKey;
+    if (!k || !inShelfColumn({ x: r.x, y: r.y, w: r.w, h: r.h })) return null;
+    if (key && key !== k) return null;
+    key = k;
+  }
+  return key;
+}
+
 /**
- * THE ONE ENTRY POINT for "where does this batch go".
+ * THE ONE ENTRY POINT for "where does this batch go". Every path asks it: the
+ * agent's media insert, generation spinners, user drops and pastes, and
+ * `board_arrange` with an anchor.
  *
- * `references` is the existing generation rule (below the references); it is
- * kept verbatim so a generation from references lands exactly where it did.
+ * In order: an anchor the caller named; the references a generation was made
+ * from (their shelf when they are on one, else just below them); the SCENE it is
+ * about (its shelf); a shot its name repeats (that shot's scene's shelf); a
+ * document section it belongs to (a track beside its lyrics); on a board with no
+ * storyboard, like with like and then the media area; and UNSORTED otherwise.
+ *
+ * `extra` is space that is taken without being on the canvas yet — the spinner
+ * of a generation still running — so two jobs started together do not both
+ * claim the same slot.
  */
 export function planPlacement(
   std: BlockStdScope,
@@ -626,15 +664,29 @@ export function planPlacement(
     near?: NearSpec | null;
     referenceIds?: string[];
     exclude?: Iterable<string>;
+    extra?: readonly Box[];
   },
 ): Placement {
   const exclude = [...(opts.exclude ?? [])];
+  const extra = opts.extra ?? [];
   const problems: string[] = [];
   if (!sizes.length) return { boxes: [], placedNear: null, problems };
 
   if (opts.near?.id) {
     const r = resolveNear(std, opts.near, opts.item);
     if (r.ok) {
+      /**
+       * BESIDE A SHOT MEANS ON ITS SCENE'S SHELF. Right of a shot is the next
+       * shot and below it is the next scene — the storyboard grows into both —
+       * and the shelf is the one spot beside a row that moves with it.
+       */
+      if (r.anchor.owned) {
+        const scene = readShots(std).find(s => s.id === r.anchor.id)?.sceneKey;
+        const row = rowOfScene(std, scene);
+        return row
+          ? onShelf(std, row, sizes, exclude, extra, 'shot', problems)
+          : unsorted(std, sizes, exclude, extra, problems);
+      }
       return { boxes: layBeside(std, sizes, r.anchor, exclude), placedNear: describe(r.anchor), problems };
     }
     problems.push(r.message);
@@ -644,12 +696,15 @@ export function planPlacement(
   if (refIds.length) {
     const refs = readCanvas(std, { ids: refIds });
     if (refs.length) {
+      // Made from a scene's references → it is about that scene: its shelf.
+      const row = rowOfScene(std, shelfOfRefs(std, refs) ?? undefined);
+      if (row) return onShelf(std, row, sizes, exclude, extra, 'references', problems);
       const at = {
         x: Math.min(...refs.map(a => a.x)),
         y: Math.max(...refs.map(a => a.y + a.h)) + 64,
       };
       return {
-        boxes: reserveFlow(std, sizes, { at, exclude }),
+        boxes: reserveFlow(std, sizes, { at, exclude, extra }),
         placedNear: {
           id: refs[0]!.id,
           kind: refs[0]!.kind,
@@ -662,14 +717,27 @@ export function planPlacement(
     }
   }
 
+  const sceneRow = rowOfScene(std, opts.item.sceneKey);
+  if (sceneRow) return onShelf(std, sceneRow, sizes, exclude, extra, 'scene', problems);
+  if (opts.item.sceneKey) {
+    problems.push(`Scene ${opts.item.sceneKey} has no row on the board, so this went to Unsorted.`);
+  }
+
   const anchor = defaultAnchor(std, opts.item, exclude);
+  if (anchor?.owned) {
+    const scene = readShots(std).find(s => s.id === anchor.id)?.sceneKey;
+    const row = rowOfScene(std, scene);
+    return row
+      ? onShelf(std, row, sizes, exclude, extra, 'shot', problems)
+      : unsorted(std, sizes, exclude, extra, problems);
+  }
   if (anchor) {
     return { boxes: layBeside(std, sizes, anchor, exclude), placedNear: describe(anchor), problems };
   }
 
   const area = mediaArea(std, sizes, exclude, opts.item.kind);
   if (area) {
-    const dy = clearanceBelow(bboxOf(area)!, obstaclesFor(std, exclude));
+    const dy = clearanceBelow(bboxOf(area)!, [...obstaclesFor(std, exclude), ...extra]);
     return {
       boxes: dy ? area.map(b => ({ ...b, y: b.y + dy })) : area,
       placedNear: { id: '', kind: 'area', side: 'right', reason: 'media-area', where: 'in the media area to the right of the board’s content' },
@@ -677,11 +745,51 @@ export function planPlacement(
     };
   }
 
-  return {
-    boxes: reserveFlow(std, sizes, { exclude }),
-    placedNear: { id: '', kind: 'area', side: 'left', reason: 'thinking', where: 'in the thinking area left of the script' },
-    problems,
-  };
+  return unsorted(std, sizes, exclude, extra, problems);
+}
+
+/**
+ * WHERE A USER'S DROP OR PASTE GOES — the same homes as everything else.
+ *
+ * Files used to land at the pointer, each 36 units down and right of the last,
+ * so a five-file drop was a fanned stack with four cards under the fifth. Now:
+ *
+ *   • on a storyboard, a drop beside a scene's row (anywhere from its shelf to
+ *     the end of its shots, level with the row) goes onto that scene's SHELF and
+ *     is tagged with the scene — dropping a picture next to scene 3 is saying
+ *     it is about scene 3;
+ *   • anywhere else on a storyboard (over the script, far off, or a paste with
+ *     no pointer) it goes to UNSORTED;
+ *   • on a board with no storyboard the user's spot is the home: a neat row
+ *     starting at the pointer (or the viewport's centre), cleared of whatever
+ *     it would land on by moving down.
+ *
+ * Returns the boxes in `ids` order, the scene key it filed them under (so the
+ * caller can tag them), and whether a shelf took them (rows need a re-flow).
+ */
+export function placeDropped(
+  std: BlockStdScope,
+  items: ReadonlyArray<{ id: string; box: Box }>,
+  point: { x: number; y: number } | null,
+): { boxes: Box[]; sceneKey?: string } {
+  const sizes = items.map(i => ({ w: i.box.w, h: i.box.h }));
+  const exclude = items.map(i => i.id);
+  const plan = boardPlan(std);
+  const storyboard = !!ownedBand(std);
+
+  if (storyboard && !plan.flat) {
+    if (point && point.x >= SHELF_X - 200) {
+      const row = plan.rows.find(r => r.sceneKey
+        && point.y >= r.y - 60 && point.y <= r.y + r.height + 60);
+      if (row) {
+        return { boxes: placeOnShelf(std, row, sizes, { exclude }), sceneKey: row.sceneKey };
+      }
+    }
+    return { boxes: reserveFlow(std, sizes, { exclude }) };
+  }
+  if (storyboard) return { boxes: reserveFlow(std, sizes, { exclude }) };
+  const at = point ?? { x: 0, y: 0 };
+  return { boxes: reserveFlow(std, sizes, { at, exclude, maxRowW: ROW_MAX_W }) };
 }
 
 /** Accept `near` from the wire: an object, or a bare id string. */

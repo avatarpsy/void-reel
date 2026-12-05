@@ -33,7 +33,7 @@ import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 
 import { type NearSpec, planPlacement } from '../board/near';
 import { type Size, cardBox } from '../board/metrics';
-import { SHOT_H } from '../shot/model';
+import { thinkingOrigin } from '../board/space';
 import type { MountedBoard } from '../blocksuite/editor';
 
 /**
@@ -51,7 +51,9 @@ import type { MountedBoard } from '../blocksuite/editor';
  * pointing at the wrong place.
  */
 function pendingBox(kind: 'image' | 'video' | 'audio', aspect?: string): Size {
-  return cardBox(kind, parseAspect(aspect), 'hero');
+  // The same TILE the result lands as (`board-insert-media` places everything
+  // at reference size since the shelves), so the swap is not a resize.
+  return cardBox(kind, parseAspect(aspect));
 }
 
 /**
@@ -94,7 +96,7 @@ export interface PendingMediaApi {
     aspect?: string,
     /** Where the finished media will go — the same rule the real placement
      *  uses (`board/near.ts`), so the card stands where the result will land. */
-    place?: { name?: string; near?: NearSpec | null },
+    place?: { name?: string; near?: NearSpec | null; sceneKey?: string },
   ): void;
   /** Take one away. Called on success AND on failure — see `fail`. */
   hide(id: string): void;
@@ -131,7 +133,7 @@ export function installPendingMedia(board: MountedBoard, container: HTMLElement)
     kind: 'image' | 'video' | 'audio',
     referenceIds: string[],
     aspect?: string,
-    place?: { name?: string; near?: NearSpec | null },
+    place?: { name?: string; near?: NearSpec | null; sceneKey?: string },
   ): void {
     if (items.has(id)) return;
     /**
@@ -141,15 +143,27 @@ export function installPendingMedia(board: MountedBoard, container: HTMLElement)
      * in the spot it occupied.
      */
     const box = pendingBox(kind, aspect);
-    let at: { x: number; y: number } = { x: 0, y: SHOT_H + 240 };
+    /**
+     * The other spinners still running are space that is TAKEN — they are not
+     * blocks, so no read of the canvas sees them, and two jobs started together
+     * used to draw their spinners on the same spot.
+     */
+    const taken = [...items.values()].map(p => ({ x: p.x, y: p.y, w: p.w, h: p.h }));
+    let at: { x: number; y: number } | null = null;
     try {
       const planned = planPlacement(board.std, [box], {
-        item: { kind, name: place?.name },
+        item: { kind, name: place?.name, sceneKey: place?.sceneKey || undefined },
         near: place?.near ?? null,
         referenceIds,
+        extra: taken,
       }).boxes[0];
       if (planned) at = planned;
-    } catch { /* a placeholder in the old spot beats no placeholder */ }
+    } catch { /* fall back to Unsorted below */ }
+    // Never a fixed point: the old fallback (0, SHOT_H + 240) was scene 2's row
+    // and the spine's gutter. Unsorted is the home of "no idea where".
+    if (!at) {
+      try { at = thinkingOrigin(board.std, box.w); } catch { at = { x: 0, y: 0 }; }
+    }
 
     const el = document.createElement('div');
     el.className = `vs-pending vs-pending--${kind}`;

@@ -52,6 +52,7 @@ import { installAssetPanel } from './ui/asset-panel';
 import { installMediaInspector } from './ui/media-inspector';
 import { installCanvasMenu } from './ui/canvas-menu';
 import { installPendingMedia } from './ui/pending-media';
+import { migrateOldHomes } from './board/homes';
 import { installSpacePan } from './ui/space-pan';
 import { installTouchGestures } from './ui/touch-gestures';
 import { installSpaceMouse } from './ui/space-mouse';
@@ -312,6 +313,9 @@ async function boot(): Promise<void> {
    * After `normaliseShotTitles` and before the chrome, so the spine draws once,
    * against the final geometry, rather than drawing the old strip and jumping.
    */
+  // Old boards: the screenplay moves left to make room for the scene shelves,
+  // once, only when it is still where the board first put it (`board/homes.ts`).
+  if (!sharedId) { try { migrateOldHomes(board.std); } catch { /* layout is never fatal */ } }
   if (!sharedId) shots.relayoutShots(board.std, shots.readShots(board.std).map(s => s.id));
 
   // A note that grows (a document being written) pushes what sits under it

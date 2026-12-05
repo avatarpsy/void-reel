@@ -22,6 +22,8 @@ import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 import { generateKeyBetween } from 'fractional-indexing';
 
 import { perRev } from '../board/doc-cache';
+import { shelfHeights, shelfMembers } from '../board/homes';
+import { shiftModel } from '../board/space';
 import { planBoard, type BoardPlan } from './layout';
 import {
   SHOT_GAP, SHOT_H, SHOT_W, normaliseTag,
@@ -405,17 +407,34 @@ export function createShots(std: BlockStdScope, surfaceId: string, titles: strin
  * shot owns its media, moving one moves everything in it — there is nothing left
  * behind at the old coordinates.
  */
-export function relayoutShots(std: BlockStdScope, ids: string[]): void {
+export function relayoutShots(
+  std: BlockStdScope,
+  ids: string[],
+  /** `capture: false` folds the re-flow into the caller's undo step — a shelf
+   *  that grew its row is one gesture with the drop that grew it. */
+  opts: { capture?: boolean } = {},
+): void {
   const rank = new Map(ids.map((id, i) => [id, i] as const));
+  /**
+   * EACH SCENE'S SHELF RIDES WITH ITS ROW (`board/homes.ts`).
+   *
+   * Read BEFORE the plan, for two reasons: a shelf's height decides its row's
+   * height (a shelf never spills into the next scene), and its current top is
+   * where its row used to be — so `row.y − top` is how far the row moved, and
+   * every member moves by that same dy, arrangement intact. Only shelf MEMBERS
+   * (tagged with the scene AND standing in the shelf column) move; a reference
+   * the user dragged out beside a shot is theirs and stays put.
+   */
+  const shelves = shelfMembers(std);
   const plan = planBoard(readParsed(std), ids.flatMap(id => {
     const p = propsOf(std, id);
     if (!p) return [];
     // `rank` and not the stored x: the caller's order is the intent, and the
     // geometry it is about to be given has not been written yet.
     return [{ id, sceneKey: p.sceneKey ?? '', x: rank.get(id) ?? 0 }];
-  }));
+  }), { shelfHeights: shelfHeights(shelves) });
 
-  std.store.captureSync();
+  if (opts.capture !== false) std.store.captureSync();
   std.store.transact(() => {
     for (const [id, b] of plan.place) {
       const block = std.store.getBlock(id);
@@ -423,6 +442,16 @@ export function relayoutShots(std: BlockStdScope, ids: string[]): void {
       const current = (block.model.props as { xywh: string }).xywh;
       const next = `[${b.x},${b.y},${b.w},${b.h}]`;
       if (current !== next) std.store.updateBlock(block.model, { xywh: next });
+    }
+    if (plan.flat || !shelves.size) return;
+    const gfx = std.get(GfxControllerIdentifier);
+    for (const row of plan.rows) {
+      const members = row.sceneKey ? shelves.get(row.sceneKey) : undefined;
+      if (!members?.length) continue;
+      const top = Math.min(...members.map(m => m.box.y));
+      const dy = row.y - top;
+      if (!dy) continue;
+      for (const m of members) shiftModel(gfx as never, m.model, 0, dy);
     }
   });
 }
@@ -439,7 +468,9 @@ export function boardPlan(std: BlockStdScope): BoardPlan {
   return perRev(std, 'shots:plan', () =>
     planBoard(readParsed(std), readShots(std).map(s => ({
       id: s.id, sceneKey: s.sceneKey, x: s.x,
-    }))));
+    // The same shelf heights `relayoutShots` reserves, or the spine would draw a
+    // row a different height from the one the shots were laid out in.
+    })), { shelfHeights: shelfHeights(shelfMembers(std)) }));
 }
 
 export function deleteShot(std: BlockStdScope, id: string): boolean {

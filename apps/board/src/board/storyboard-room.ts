@@ -21,7 +21,7 @@ import type { BlockStdScope } from '@blocksuite/std';
 import {
   type Box, THINKING_EDGE, bboxOf, clearanceBelow, layoutUnits, overlaps, translateUnit,
 } from './space';
-import { GUTTER, type BoardPlan } from '../shot/layout';
+import { GUTTER, SHELF_X, type BoardPlan } from '../shot/layout';
 import { SHOT_GAP, SHOT_W } from '../shot/model';
 
 /** Room above a row for the act and sequence labels the spine prints there. */
@@ -41,10 +41,11 @@ export function storyboardFootprint(plan: BoardPlan, script: Box | null): Box[] 
   for (const row of plan.rows) {
     // An empty row still prints its slugline and "no shots yet" past the gutter.
     const columns = Math.max(1, row.shotIds.length);
+    // From the scene's SHELF (left of the spine) to the end of its shots.
     out.push({
-      x: 0,
+      x: SHELF_X,
       y: row.y - LABEL_BAND,
-      w: GUTTER + columns * (SHOT_W + SHOT_GAP),
+      w: -SHELF_X + GUTTER + columns * (SHOT_W + SHOT_GAP),
       h: row.height + LABEL_BAND,
     });
   }

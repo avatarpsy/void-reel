@@ -32,7 +32,7 @@ describe('placing a clip on the canvas', () => {
 
     expect(result.ok).toBe(true);
     const [, , w, h] = boxOf(board, (result as { blockId: string }).blockId);
-    expect(w).toBe(360);
+    expect(w).toBe(240);
     // 16:9 to within the rounding, NOT the 170×132 chip it used to be.
     expect(Math.abs(w / h - 16 / 9)).toBeLessThan(0.02);
   });
@@ -64,17 +64,17 @@ describe('the box a clip takes once its real shape is known', () => {
     // A card that keeps the 16:9 it was placed at while holding something else
     // crops it to a letterbox slot — the same "why is my video squashed" report
     // from the other side. 4:3 rather than 9:16 so the cap plays no part.
-    const [, , w, h] = box(probedClipBox([0, 0, 360, 203], { w: 1024, h: 768 }))!;
-    expect(w).toBe(360);
-    expect(h).toBe(270);
+    const [, , w, h] = box(probedClipBox([0, 0, 240, 135], { w: 1024, h: 768 }))!;
+    expect(w).toBe(240);
+    expect(h).toBe(180);
   });
 
   it('caps a portrait clip so it does not become a wall', () => {
-    // 9:16 at 360 wide is 640 tall — three times the height of the storyboard
+    // 9:16 at 240 wide is 427 tall — three times the height of the storyboard
     // panels beside it, and taller than the viewport at a useful zoom.
-    const [, , w, h] = box(probedClipBox([0, 0, 360, 203], { w: 1080, h: 1920 }))!;
-    expect(h).toBe(420);
-    expect(w).toBe(236);
+    const [, , w, h] = box(probedClipBox([0, 0, 240, 135], { w: 1080, h: 1920 }))!;
+    expect(h).toBe(320);
+    expect(w).toBe(180);
     expect(Math.abs(w / h - 1080 / 1920)).toBeLessThan(0.01);
   });
 
@@ -90,13 +90,13 @@ describe('the box a clip takes once its real shape is known', () => {
   it('writes nothing when the box is already right', () => {
     // A no-op write is an undo step that does nothing, and a document
     // revision — which invalidates every per-revision cache on the board.
-    expect(probedClipBox([0, 0, 360, 203], { w: 1600, h: 902 })).toBeNull();
+    expect(probedClipBox([0, 0, 240, 135], { w: 1600, h: 902 })).toBeNull();
   });
 
   it('grows about its centre', () => {
-    const [x, y, w, h] = box(probedClipBox([100, 100, 360, 203], { w: 1080, h: 1920 }))!;
-    expect(x + w / 2).toBe(100 + 360 / 2);
-    expect(Math.abs(y + h / 2 - (100 + 203 / 2))).toBeLessThanOrEqual(1);
+    const [x, y, w, h] = box(probedClipBox([100, 100, 240, 135], { w: 1080, h: 1920 }))!;
+    expect(x + w / 2).toBe(100 + 240 / 2);
+    expect(Math.abs(y + h / 2 - (100 + 135 / 2))).toBeLessThanOrEqual(1);
   });
 });
 
@@ -118,10 +118,10 @@ describe('normalising a placed image card', () => {
     const id = placeTestImage(board, '[0,0,960,1707]', boxProps(960, 1707));
 
     const box = normaliseMediaCard(board.std, id, 'image');
-    expect(box).toEqual({ w: 236, h: 420 });
+    expect(box).toEqual({ w: 180, h: 320 });
 
     const [, , w, h] = boxOf(board, id);
-    expect([w, h]).toEqual([236, 420]);
+    expect([w, h]).toEqual([180, 320]);
   });
 
   it('writes width/height as well as the box, so the pair cannot disagree', () => {
@@ -130,13 +130,13 @@ describe('normalising a placed image card', () => {
     normaliseMediaCard(board.std, id, 'image');
 
     const props = board.store.getBlock(id)!.model.props as { width: number; height: number };
-    expect([props.width, props.height]).toEqual([236, 420]);
+    expect([props.width, props.height]).toEqual([180, 320]);
   });
 
   it('brings a SMALL source UP to the box, so a mixed row is one row', () => {
     const board = makeTestBoard();
     const id = placeTestImage(board, '[0,0,320,180]', boxProps(320, 180));
-    expect(normaliseMediaCard(board.std, id, 'image')).toEqual({ w: 360, h: 203 });
+    expect(normaliseMediaCard(board.std, id, 'image')).toEqual({ w: 240, h: 135 });
   });
 
   it('keeps the aspect of a landscape still', () => {
@@ -163,7 +163,7 @@ describe('normalising a placed image card', () => {
     // A no-op write is an undo step that does nothing and a revision that
     // invalidates every per-revision cache on the board.
     const board = makeTestBoard();
-    const id = placeTestImage(board, '[0,0,360,203]', boxProps(360, 203));
+    const id = placeTestImage(board, '[0,0,240,135]', boxProps(240, 135));
     expect(normaliseMediaCard(board.std, id, 'image')).toBeNull();
   });
 });

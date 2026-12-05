@@ -39,14 +39,14 @@ describe('a reference never outgrows the shot card it points at', () => {
     // 1.67× the height of a shot card and 2.5× its area.
     const box = fit(PORTRAIT);
     expect(box.h).toBe(REF_MAX_H);
-    expect(box.w).toBe(236);
+    expect(box.w).toBe(180);
     // And it is still 9:16, because a box that does not match its contents is
     // the "why is my video squashed" report from the other direction.
     expect(Math.abs(box.w / box.h - 1080 / 1920)).toBeLessThan(0.01);
   });
 
   it('keeps a landscape still at the box width', () => {
-    expect(fit(LANDSCAPE)).toEqual({ w: REF_W, h: 203 });
+    expect(fit(LANDSCAPE)).toEqual({ w: REF_W, h: 135 });
   });
 
   it('never stretches or squashes — aspect survives every fit', () => {
@@ -70,8 +70,8 @@ describe('one row of mixed media is one row', () => {
    */
   /**
    * THE SHARED THING IS THE BOX, NOT THE WIDTH. Aspect has to survive, so a
-   * portrait card is height-capped and therefore narrower (236) than a landscape
-   * one (360). What makes a row read as a row is that every card fits the same
+   * portrait card is height-capped and therefore narrower (180) than a landscape
+   * one (240). What makes a row read as a row is that every card fits the same
    * REF_W × REF_MAX_H envelope — not that they are all the same shape.
    */
   it('fits every still and clip in the same envelope', () => {
@@ -96,8 +96,8 @@ describe('one row of mixed media is one row', () => {
     expect(fit({ w: 320, h: 180 }).w).toBe(fit({ w: 2048, h: 1152 }).w);
   });
 
-  it('gives a track the landscape box, with no aspect to honour', () => {
-    expect(audioBox()).toEqual({ w: REF_W, h: 203 });
+  it('gives a track a slim strip one tile wide, with no aspect to honour', () => {
+    expect(audioBox()).toEqual({ w: REF_W, h: 72 });
     expect(cardBox('audio', PORTRAIT)).toEqual(audioBox());
   });
 });
@@ -106,7 +106,7 @@ describe('unknown dimensions', () => {
   it('assumes 16:9 rather than guessing portrait', () => {
     // The clip probe is up to six seconds behind the drop, and for those six
     // seconds the card is this. Guessing portrait and being wrong leaves a slab.
-    expect(fit(null)).toEqual({ w: REF_W, h: 203 });
+    expect(fit(null)).toEqual({ w: REF_W, h: 135 });
     expect(fit({ w: 0, h: 0 })).toEqual(fit(null));
   });
 });

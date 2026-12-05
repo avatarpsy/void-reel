@@ -16,6 +16,7 @@ import { writeBlockMeta } from './board-meta';
 import { arrangeCanvas, planArrangement } from './arrange';
 import { canvasDigest, drawOnCanvas, readCanvas } from './canvas';
 import { THINKING_EDGE, overlaps } from './space';
+import { SHELF_RIGHT, SHELF_X } from '../shot/layout';
 
 const ref = { w: 360, h: 203 };
 
@@ -306,9 +307,12 @@ describe('references scoped to a scene', () => {
 
     for (const id of ids) {
       const box = boxOf(board, id);
-      // At the row's y, and left of the script where the grid can never reach.
+      // On that scene's SHELF: at the row's top, in the shelf column just left
+      // of the spine, and resized to the one tile.
       expect(box.y).toBe(rowY);
-      expect(box.x + box.w).toBeLessThanOrEqual(THINKING_EDGE);
+      expect(box.x).toBeGreaterThanOrEqual(SHELF_X);
+      expect(box.x + box.w).toBeLessThanOrEqual(SHELF_RIGHT);
+      expect(box.w).toBe(240);
     }
   });
 

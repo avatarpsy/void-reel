@@ -651,7 +651,7 @@ describe('an agent batch never lands on the storyboard', () => {
    * the screenplay and the spine, because `freeOrigin` only applies when no
    * coordinates are given and `relaxOverlaps` moves only notes and mind maps.
    */
-  it('shifts a coordinate-bearing batch clear of the shot cards', () => {
+  it('moves a coordinate-bearing batch off the shot cards, into Unsorted', () => {
     const board = makeTestBoard();
     createShots(board.std, board.surfaceId, ['A', 'B']);
 
@@ -670,7 +670,13 @@ describe('an agent batch never lands on the storyboard', () => {
 
     const items = readCanvas(board.std).filter(i => made.includes(i.id));
     expect(items.length).toBe(3);
-    for (const it of items) expect(it.y!).toBeGreaterThan(stripBottom);
+    // Not below the whole board (twenty thousand units down on a long film):
+    // into Unsorted, left of the script, clear of every shot.
+    for (const it of items) expect(it.x! + it.w!).toBeLessThanOrEqual(THINKING_EDGE);
+    for (const it of items) {
+      for (const s of shots) expect(overlaps(it as never, s as never)).toBe(false);
+    }
+    expect(stripBottom).toBeGreaterThan(0);
   });
 
   it('moves the WHOLE batch by one offset, so the design survives', () => {
@@ -689,15 +695,12 @@ describe('an agent batch never lands on the storyboard', () => {
     const after = readCanvas(board.std).filter(i => made.includes(i.id))
       .map(i => ({ id: i.id, x: i.x, y: i.y }));
 
-    // Every x is untouched — horizontal position carries the meaning.
-    for (const a of after) {
-      const b = before.find(p => p.id === a.id)!;
-      expect(a.x).toBe(b.x);
-    }
-    // And every y moved by the SAME amount, so the layout arrives intact.
-    const deltas = after.map(a => a.y! - before.find(p => p.id === a.id)!.y!);
-    expect(new Set(deltas).size).toBe(1);
-    expect(deltas[0]).toBeGreaterThan(0);
+    // Every member moved by the SAME offset, so the layout arrives intact.
+    const dxs = after.map(a => a.x! - before.find(p => p.id === a.id)!.x!);
+    const dys = after.map(a => a.y! - before.find(p => p.id === a.id)!.y!);
+    expect(new Set(dxs).size).toBe(1);
+    expect(new Set(dys).size).toBe(1);
+    expect(dxs[0]).toBeLessThan(0);
   });
 
   it('leaves a batch alone when it was already clear of the strip', () => {
@@ -756,9 +759,12 @@ describe('an agent batch never lands on the storyboard', () => {
     const at = (id: string) => readCanvas(board.std).find(i => i.id === id)!;
     const noteBefore = at(made[0]).y!;
     const frameBefore = at(made[1]).y!;
+    const noteX = at(made[0]).x!;
+    const frameX = at(made[1]).x!;
     expect(clearOfOwned(board.std, made)).toBeGreaterThan(0);
     expect(at(made[0]).y! - noteBefore).toBe(at(made[1]).y! - frameBefore);
-    expect(at(made[1]).y! - frameBefore).toBeGreaterThan(0);
+    expect(at(made[0]).x! - noteX).toBe(at(made[1]).x! - frameX);
+    expect(at(made[1]).x! - frameX).toBeLessThan(0);
   });
 
   it('does nothing on a board with no storyboard on it', () => {

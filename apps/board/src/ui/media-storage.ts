@@ -5,7 +5,9 @@ import { isMediaRef } from '../board/media-ref';
 import { normaliseMediaCard } from '../board/asset-media';
 import { writeBlockMeta } from '../board/board-meta';
 import { toast } from './toast';
-import { readShots } from '../shot/shots';
+import { readShots, relayoutShots } from '../shot/shots';
+import { placeDropped } from '../board/near';
+import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 import { localReferenceKey } from '../board/local-reference';
 import { NEEDS_UPLOAD_CHOICE } from '../board/native-media';
 import '../theme/media-storage.css';
@@ -217,6 +219,7 @@ export function installMediaStorage(board: MountedBoard, root: HTMLElement, chro
   store.addEventListener(NEEDS_UPLOAD_CHOICE, e => ask((e as CustomEvent<string>).detail));
 
   async function insert(files: File[], point?: [number, number]): Promise<void> {
+    const made: string[] = [];
     for (const file of files) {
       if (file.size > 200 * 1024 * 1024) { toast(`${file.name} exceeds the 200 MB import limit.`, 'error'); continue; }
       const kind = file.type.startsWith('image/') ? 'image' : file.type.startsWith('audio/') ? 'audio' : 'video';
@@ -227,10 +230,41 @@ export function installMediaStorage(board: MountedBoard, root: HTMLElement, chro
       for (const id of ids) {
         normaliseMediaCard(board.std, id, kind);
         writeBlockMeta(board.workspace.doc, id, { name: file.name, kind, createdBy: 'user' });
+        made.push(id);
       }
-      if (point) point = [point[0] + 36, point[1] + 36];
     }
+    if (made.length) home(made, point);
     render();
+  }
+  /**
+   * THEN GIVE THE WHOLE DROP ONE HOME (`placeDropped` in `board/near.ts`): a
+   * scene's shelf when dropped beside its row, Unsorted otherwise, a neat row
+   * at the pointer on a board with no storyboard. Positions are decided once
+   * every card exists and has its real tile size — the old +36/+36 fan is gone.
+   */
+  function home(ids: string[], client?: [number, number]): void {
+    try {
+      const std = board.std;
+      const items = ids.flatMap(id => {
+        const raw = (std.store.getBlock(id)?.model.props as { xywh?: string } | undefined)?.xywh;
+        if (!raw) return [];
+        const [x, y, w, h] = JSON.parse(raw) as number[];
+        return [{ id, box: { x, y, w, h } }];
+      });
+      if (!items.length) return;
+      const vp = std.get(GfxControllerIdentifier).viewport;
+      const [mx, my] = client ? vp.toModelCoord(client[0], client[1]) : [vp.centerX, vp.centerY];
+      const placed = placeDropped(std, items, { x: mx, y: my });
+      std.store.transact(() => {
+        items.forEach((item, i) => {
+          const b = placed.boxes[i];
+          if (!b) return;
+          std.store.updateBlock(std.store.getBlock(item.id)!.model, { xywh: `[${b.x},${b.y},${b.w},${b.h}]` });
+          if (placed.sceneKey) writeBlockMeta(board.workspace.doc, item.id, { sceneKey: placed.sceneKey });
+        });
+      });
+      if (placed.sceneKey) relayoutShots(std, readShots(std).map(s => s.id), { capture: false });
+    } catch (err) { reportError(err); }
   }
   input.onchange = () => { void insert([...input.files || []]).catch(reportError); input.value = ''; };
   panel.querySelector<HTMLButtonElement>('[data-add]')!.onclick = () => input.click();
