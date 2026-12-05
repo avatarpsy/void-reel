@@ -79,6 +79,7 @@ const GEN_ROLE_ORDER: MediaRole[] = [
 ];
 import { allBlocks, findBlock, searchBlocks, setBlockCatalogue } from '../shot/blocks';
 import { resolveCanvasMedia } from '../shot/canvas-drop';
+import { defaultRole } from '../shot/drop';
 import { providerReference } from '../board/local-reference';
 import { isCanvasMediaBlock, resolveReferenceUrls } from '../board/reference-urls';
 import { clearTakeProgress, setTakeProgress } from '../shot/take-progress';
@@ -1318,9 +1319,11 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
           findBlock(target?.composition ?? '')?.slots,
         );
         const asked = String(args.role ?? '');
+        // Audio on a model that takes reference audio is a reference (sent);
+        // otherwise an effect laid into the edit (shot/drop.ts defaultRole).
         const role: MediaRole = legal.includes(asked)
           ? asked
-          : from.kind === 'audio' ? 'sfx' : 'reference';
+          : defaultRole(from.kind, target?.kind === 'hyperframes' ? null : effectiveModel(target?.model ?? ''));
 
         board.store.captureSync();
         const newId = addMedia(board.std, shotId, { ...from, role });
@@ -1368,7 +1371,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       const asked = String(args.role ?? '');
       const role: MediaRole = legalRoles.includes(asked)
         ? asked
-        : kind === 'audio' ? 'sfx' : 'reference';
+        : defaultRole(kind, target?.kind === 'hyperframes' ? null : effectiveModel(target?.model ?? ''));
 
       const refKind = REF_KINDS.includes(args.refKind as RefKind)
         ? (args.refKind as RefKind)
@@ -1634,12 +1637,17 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         // a model reads references and never how many it accepts, so nothing
         // here stopped it attaching twelve stills to a model that carries seven
         // — the surplus is dropped at generation, after the user has paid.
-        // Counted per kind across the whole shot, first-frame included, which
-        // is how they are numbered and packed.
+        // Counted per kind. On an `inputModes: 'mixed'` model the first and
+        // last frame are packed with the references and count against
+        // maxRefImages; on 'framesOrRefs' (MAGI-2) the shot sends frames OR
+        // references, so frames never use the reference budget.
         maxRefImages: m.maxRefImages,
         maxRefVideos: m.maxRefVideos,
         maxRefAudios: m.maxRefAudios,
         deliveryModes: m.deliveryModes,
+        inputModes: (m as { inputModes?: string }).inputModes === 'framesOrRefs' ? 'framesOrRefs' : 'mixed',
+        // Can make the clip from the words alone, with no picture.
+        textOnly: (m as { textOnly?: boolean }).textOnly === true,
       })),
     }),
 
@@ -1838,24 +1846,49 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         .filter(m => !['sfx', 'bgm'].includes(m.role) && (m.url || m.src))
         .sort((a, b) => GEN_ROLE_ORDER.indexOf(a.role) - GEN_ROLE_ORDER.indexOf(b.role));
 
-      const images = ordered.filter(m => m.kind === 'image');
-      const videos = ordered.filter(m => m.kind === 'video');
-      const audios = ordered.filter(m => m.kind === 'audio');
+      /**
+       * FRAMES OR REFERENCES (5 Dec 2026). A model whose catalogue entry says
+       * `inputModes: 'framesOrRefs'` (MAGI-2) takes a first/last frame OR
+       * references in one request. The shot's own choice (`inputMode`) wins;
+       * unchosen, it resolves the way the card shows it — frames when the shot
+       * holds a frame, else references — and is sent explicitly, so the server
+       * never has to guess. A model that mixes them keeps the old behaviour
+       * unless the shot chose. The scene's narration or dialogue still rides in
+       * frames mode: it sizes the clip and keeps it silent under the recording.
+       */
+      const isFrame = (role: string) => role === 'firstFrame' || role === 'lastFrame';
+      const isSync = (role: string) => role === 'narration' || role === 'dialogue';
+      const chosen = (shot as { inputMode?: string }).inputMode;
+      const framesOrRefs = (caps as { inputModes?: string } | null)?.inputModes === 'framesOrRefs';
+      const inputMode: 'frames' | 'refs' | undefined = chosen === 'frames' || chosen === 'refs'
+        ? chosen
+        : framesOrRefs && ordered.length
+          ? (ordered.some(m => isFrame(m.role)) ? 'frames' : 'refs')
+          : undefined;
+      const sent = inputMode === 'frames'
+        ? ordered.filter(m => isFrame(m.role) || isSync(m.role))
+        : inputMode === 'refs'
+          ? ordered.filter(m => !isFrame(m.role))
+          : ordered;
+
+      const images = sent.filter(m => m.kind === 'image');
+      const videos = sent.filter(m => m.kind === 'video');
+      const audios = sent.filter(m => m.kind === 'audio');
       const sync = audios.find(m => m.role === 'narration' || m.role === 'dialogue');
       if ((caps?.maxRefAudios && audios.length > caps.maxRefAudios) || (caps?.maxRefVideos && videos.length > caps.maxRefVideos) || (caps?.maxRefImages && images.length > caps.maxRefImages)) return fail('too_many_references', 'Remove excess references to fit the selected model before generating.');
       if (audios.length && !caps?.maxRefAudios) return fail('unsupported_reference', 'This model cannot accept audio references. Choose an audio-reference model before generating.');
       if (videos.length && !caps?.maxRefVideos) return fail('unsupported_reference', 'This model cannot accept video references.');
       if (audios.filter(m => m.role === 'narration' || m.role === 'dialogue').length > 1) return fail('ambiguous_audio', 'Choose one narration or dialogue sync track per shot.');
-      const audioWindow = (m: typeof ordered[number]) => ({ url: m.url || m.src, inSec: m.inSec ?? 0, outSec: m.outSec ?? m.durationSec, durationSec: m.durationSec });
+      const audioWindow = (m: typeof sent[number]) => ({ url: m.url || m.src, inSec: m.inSec ?? 0, outSec: m.outSec ?? m.durationSec, durationSec: m.durationSec });
       if (audios.some(m => !((m.outSec ?? m.durationSec ?? 0) > (m.inSec ?? 0)))) return fail('unmeasured_audio', 'Measure the audio and set a valid trim window before generating.');
-      await Promise.all(ordered.map(async media => { media.url = await providerReference(board.std, media.url || media.src); }));
+      await Promise.all(sent.map(async media => { media.url = await providerReference(board.std, media.url || media.src); }));
 
       // Only for models that read tags — for the rest it is noise that the model
       // will try to render as words on screen.
       const legend = caps?.usesReferenceTags
-        ? ordered
+        ? sent
             .map(m => {
-              const tag = referenceTag(caps, ordered, m.id);
+              const tag = referenceTag(caps, sent, m.id);
               const what = [m.tag, m.refKind].filter(Boolean).join(', ');
               return tag && what ? `${tag} is ${what}` : '';
             })
@@ -1865,7 +1898,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
 
       // The user's own direction for a reference, verbatim. It is the one part
       // of a prompt nobody else can write, so it must not be paraphrased away.
-      const notes = ordered.map(m => m.note?.trim()).filter(Boolean).join(' ');
+      const notes = sent.map(m => m.note?.trim()).filter(Boolean).join(' ');
 
       /**
        * WHETHER THE MODEL SPEAKS — a fact about the MODEL, not a per-shot
@@ -1905,6 +1938,8 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         referenceAudioWindows: audios.filter(m => m !== sync).map(audioWindow),
         ...(sync ? { sceneSyncWindow: { ...audioWindow(sync), role: sync.role } } : {}),
         deliveryMode: images.some(m => m.role === 'firstFrame') ? 'first-frame' : 'reference',
+        // Frames only, or references only (see above). Absent: the old behaviour.
+        ...(inputMode ? { inputMode } : {}),
         ...(images.find(m => m.role === 'lastFrame') ? { lastFrameUrl: images.find(m => m.role === 'lastFrame')!.url || images.find(m => m.role === 'lastFrame')!.src } : {}),
         model: shot.model,
         effectiveModel: caps?.id ?? '',

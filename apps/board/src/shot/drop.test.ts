@@ -519,3 +519,22 @@ describe("handleAssetDrop · reordering in place", () => {
     expect(placeOnCanvas).not.toHaveBeenCalled();
   });
 });
+
+describe('audio dropped on a shot whose model takes reference audio (5 Dec 2026)', () => {
+  const caps = (maxRefAudios?: number) => ({ id: 'm', label: 'M', maxRefAudios } as any);
+  it('is a reference, sent to the model, when the model takes reference audio', async () => {
+    const { defaultRole } = await import('./drop');
+    expect(defaultRole('audio', caps(5))).toBe('reference');
+  });
+  it('stays an effect when the model takes none, or is unknown', async () => {
+    const { defaultRole } = await import('./drop');
+    expect(defaultRole('audio', caps(0))).toBe('sfx');
+    expect(defaultRole('audio', caps(undefined))).toBe('sfx');
+    expect(defaultRole('audio', null)).toBe('sfx');
+  });
+  it('pictures and clips are references whatever the model', async () => {
+    const { defaultRole } = await import('./drop');
+    expect(defaultRole('image', caps(0))).toBe('reference');
+    expect(defaultRole('video', null)).toBe('reference');
+  });
+});

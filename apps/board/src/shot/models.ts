@@ -87,6 +87,14 @@ export interface ModelCaps {
   maxRefImages?: number;
   maxRefVideos?: number;
   maxRefAudios?: number;
+  /**
+   * 'framesOrRefs': the model takes a first/last frame OR references in one
+   * request, never both (MAGI-2). 'mixed' or absent: both can go together.
+   * Optional for the same reason as the ceilings: an older parent omits it.
+   */
+  inputModes?: 'mixed' | 'framesOrRefs';
+  /** The model can make a clip from the words alone, with no picture. */
+  textOnly?: boolean;
 
   deliveryModes: Array<'first-frame' | 'reference'>;
   defaultDelivery: 'first-frame' | 'reference';

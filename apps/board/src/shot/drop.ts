@@ -28,6 +28,7 @@ import {
 } from './shots';
 import { rolesFor, type MediaRole, type ShotMedia } from './model';
 import { findBlock } from './blocks';
+import { effectiveModel, type ModelCaps } from './models';
 
 /** What the panel's tiles put on the wire. */
 export const ASSET_DRAG_TYPE = 'voidspace-asset';
@@ -112,9 +113,13 @@ export type BlockDropOutcome =
 
 /** The default role for something dropped in, by kind. `reference` is the safest
  *  wrong answer for a picture: additive, where a wrong first-frame silently
- *  changes the video. Audio arrives as an effect rather than the score. */
-function defaultRole(kind: ShotMedia['kind']): MediaRole {
-  return kind === 'audio' ? 'sfx' : 'reference';
+ *  changes the video. Audio arrives as an effect rather than the score — unless
+ *  the shot's model takes reference audio (`maxRefAudios` > 0, e.g. MAGI-2):
+ *  then audio dropped on a shot is a reference and is sent to the model, which
+ *  is what dropping it there meant. Effects are never sent. */
+export function defaultRole(kind: ShotMedia['kind'], caps?: ModelCaps | null): MediaRole {
+  if (kind !== 'audio') return 'reference';
+  return (caps?.maxRefAudios ?? 0) > 0 ? 'reference' : 'sfx';
 }
 
 /** The shot component under a point, if any. */
@@ -309,7 +314,14 @@ export async function handleAssetDrop(
     }
   }
 
-  const id = addMedia(std, hit.shotId, { ...entity.media, role: defaultRole(kind) });
+  const id = addMedia(std, hit.shotId, {
+    ...entity.media,
+    // A graphic shot has no video model to hand audio to.
+    role: defaultRole(kind, (() => {
+      const target = readShot(std, hit.shotId);
+      return !target || target.kind === 'hyperframes' ? null : effectiveModel(target.model);
+    })()),
+  });
   if (!id) return { target: 'canvas' };
 
   // Landed on a DIFFERENT shot — the reference has moved, so it leaves the one
