@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest';
 
 import { makeTestBoard } from '../blocksuite/test-board';
 import { writeScript } from '../shot/screenplay-doc';
-import { boardPlan } from '../shot/shots';
+import { boardPlan, createShots, setShotFields } from '../shot/shots';
 import { LABEL_MAX_PX, LABEL_MIN_PX, labelPx, lodFor, paintSpine, strokePx, trimToWidth, wrapTwoLines } from './spine';
 
 /** A stand-in font: every glyph one unit wide, so the arithmetic is visible. */
@@ -207,6 +207,55 @@ describe('the spine on the reported board', () => {
       }
       // Nothing drawn like a brace or a cut arrow any more.
       expect(svg.querySelectorAll('path').length).toBe(0);
+    });
+  }
+});
+
+/**
+ * A NAME PILL NEVER SITS ON A SHOT CARD, down to the board's minimum zoom. The
+ * pill is a fixed size on SCREEN, so the further out you are the more board it
+ * covers; at 15% "The Long Chase Across Town" touched the cards above it.
+ */
+describe('pills and cards', () => {
+  const SCRIPT = [
+    '# ACT ONE',
+    '',
+    '## THE MORNING ROUTINE',
+    '',
+    'INT. KITCHEN — DAY',
+    'Tea.',
+    '',
+    'EXT. CROSSING — DAY',
+    'A train.',
+    '',
+    '## THE LONG CHASE ACROSS TOWN',
+    '',
+    'EXT. ROOFTOPS — NIGHT',
+    'Running.',
+  ].join('\n');
+
+  for (const zoom of [0.1, 0.15, 0.35, 1.2]) {
+    it(`keeps every pill off every card at ${zoom}`, () => {
+      const board = makeTestBoard();
+      writeScript(board.std, board.surfaceId, SCRIPT);
+      const keys = boardPlan(board.std).rows.map(r => r.sceneKey);
+      const ids = createShots(board.std, board.surfaceId, ['a', 'b', 'c', 'd', 'e', 'f']);
+      ids.forEach((id, i) => setShotFields(board.std, id, { sceneKey: keys[i % 3]! }));
+      const plan = boardPlan(board.std);
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      paintSpine(svg, plan, zoom, board.std);
+      const cards = [...plan.place.values()];
+      const pills = [...svg.querySelectorAll('rect.vs-spine__pill')].map(r => ({
+        x: Number(r.getAttribute('x')), y: Number(r.getAttribute('y')),
+        w: Number(r.getAttribute('width')), h: Number(r.getAttribute('height')),
+      }));
+      expect(pills.length).toBe(3);
+      for (const p of pills) {
+        for (const c of cards) {
+          const hit = p.x < c.x + c.w && p.x + p.w > c.x && p.y < c.y + c.h && p.y + p.h > c.y;
+          expect(hit).toBe(false);
+        }
+      }
     });
   }
 });

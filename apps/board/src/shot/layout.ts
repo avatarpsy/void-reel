@@ -46,8 +46,20 @@ import { REF_W, TILE_GAP } from '../board/metrics';
 export const GUTTER = 360;
 /** Between scene rows inside one sequence — the tightest relationship. */
 export const ROW_GAP = SHOT_GAP;
-/** Extra air between sequences, so a sequence reads as a block. */
-export const SEQ_GAP = 150;
+/**
+ * The board's minimum zoom (BlockSuite's `ZOOM_MIN`), and the screen room the
+ * spine needs above a band for its name pill: an 11px label in a 17px pill,
+ * 4px above the band and 4px clear of the row before (`ui/spine.ts`).
+ */
+export const MIN_ZOOM = 0.1;
+export const PILL_ROOM_PX = 25;
+/**
+ * Extra air between sequences, so a sequence reads as a block — AND the room
+ * its name pill sits in. 150 was enough down to ~15% zoom; below that the pill
+ * (a fixed size on screen, so ever bigger on the board) touched the cards of
+ * the row above. Derived from the minimum zoom so it can never touch them.
+ */
+export const SEQ_GAP = Math.ceil(PILL_ROOM_PX / MIN_ZOOM) + 10;
 /** And more again between acts. An act break should be visible at any zoom. */
 export const ACT_GAP = 300;
 /** A scene with no shots yet still gets a row — it is how you SEE the gap. */
