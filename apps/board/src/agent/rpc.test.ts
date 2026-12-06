@@ -1105,6 +1105,24 @@ describe('board_add_take', () => {
     // the shot, and that is the rule this round trip has to preserve.
     expect(shot.chosenTakeId).toBe(started.takeId);
   });
+
+  it('puts a newly finished take up over the one being watched', async () => {
+    const shots = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = shots.shots[0].id;
+    const one = await call('voidspace:board-add-take', {
+      shotId, status: 'ready', url: 'https://x/1.mp4', kind: 'video',
+    });
+    const two = await call('voidspace:board-add-take', { shotId, status: 'running', url: '', kind: 'video' });
+    const chosen = async () => (await call('voidspace:board-read')).shots.find((s: any) => s.id === shotId).chosenTakeId;
+    expect(await chosen()).toBe(one.takeId);
+    await call('voidspace:board-update-take', { shotId, takeId: two.takeId, status: 'ready', url: 'https://x/2.mp4' });
+    expect(await chosen()).toBe(two.takeId);
+    // Re-saving a take that was already ready (a poster arriving later) does not
+    // take the picture back from the one the person picked.
+    await call('voidspace:board-choose-take', { shotId, takeId: one.takeId });
+    await call('voidspace:board-update-take', { shotId, takeId: two.takeId, status: 'ready', poster: 'https://x/2.jpg' });
+    expect(await chosen()).toBe(one.takeId);
+  });
 });
 
 describe('board_take_progress', () => {

@@ -473,6 +473,18 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       font-size: 13px;
     }
     .shot__framestate--failed { background: rgba(110, 24, 24, 0.78); }
+    .shot__framestate--strip {
+      inset: 0 0 auto 0;
+      grid-template-columns: auto 1fr auto;
+      gap: 10px;
+      padding: 8px 10px;
+      font-size: 12px;
+      text-align: left;
+      background: linear-gradient(rgba(9, 12, 18, 0.78), rgba(9, 12, 18, 0));
+      pointer-events: none;
+    }
+    .shot__framestate--strip .shot__bar { width: 100%; }
+    .shot__framestate--strip button { pointer-events: auto; padding: 4px 9px; }
     .shot__framestate button {
       appearance: none;
       border: 1px solid rgba(255, 255, 255, 0.4);
@@ -2612,8 +2624,10 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     const running = newest && newest.status === 'running' ? newest : null;
     const failed = !chosen && newest && newest.status === 'failed' ? newest : null;
 
+    // Over an earlier take the progress is a strip along the top, so that take
+    // can still be seen and played while the next one is made.
     const stateLayer = running
-      ? html`<div class="shot__framestate">
+      ? html`<div class="shot__framestate ${chosen ? 'shot__framestate--strip' : ''}">
           <div>${takeProgress(running.id)?.label || `Making take ${takes.indexOf(running) + 1}…`}</div>
           <div class="shot__bar"><i></i></div>
           ${takeProgress(running.id)?.cancellable

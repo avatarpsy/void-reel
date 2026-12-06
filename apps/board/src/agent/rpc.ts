@@ -2110,6 +2110,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       if (args.status === 'running' || args.status === 'ready' || args.status === 'failed') {
         patch.status = args.status;
       }
+      const wasRunning = readShot(board.std, shotId)?.takes.find(t => t.id === takeId)?.status === 'running';
       if (!updateTake(board.std, shotId, takeId, patch)) {
         return fail('not_found', `Shot ${shotId} has no take ${takeId}.`);
       }
@@ -2117,11 +2118,13 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       // job. Dropped here rather than on a timer so a job that stalls keeps
       // showing its last known phase instead of blanking on its own.
       if (patch.status === 'ready' || patch.status === 'failed') clearTakeProgress(takeId);
-      // A take that has just BECOME ready is the first candidate on a shot that
-      // was waiting for it — same rule as above, applied when the job lands
-      // rather than when it started.
+      // A take that has just FINISHED is what the person is waiting to see, so it
+      // takes the big picture — even over an earlier take they were watching in
+      // the meantime (6 Dec 2026: "not refreshing after generation" was take 1
+      // staying up while take 2 landed as a small tile). The earlier take stays
+      // one click away in the strip.
       const shot = readShot(board.std, shotId);
-      if (shot && !shot.chosenTakeId && patch.status === 'ready') {
+      if (shot && patch.status === 'ready' && (wasRunning || !shot.chosenTakeId)) {
         chooseTake(board.std, shotId, takeId);
       }
       return digest(board);
