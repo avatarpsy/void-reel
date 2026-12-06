@@ -821,8 +821,8 @@ export const GRAPHIC_LENGTHS: readonly number[] = [3, 4, 5, 6, 8, 10, 12, 15, 20
 export function priceLine(caps: ModelCaps | null, resolution = ''): string {
   if (!caps) return '';
   if (caps.local) return 'Free';
-  const rates = caps.pricePerSec ?? {};
-  const rate = rates[resolution] ?? Object.values(rates)[0];
+  const size = priceSize(caps, resolution);
+  const rate = size ? caps.pricePerSec?.[size] : undefined;
   if (typeof rate === 'number' && rate > 0) {
     return `${rate >= 100 ? Math.round(rate) : Math.round(rate * 10) / 10} cr/s`;
   }
@@ -830,12 +830,25 @@ export function priceLine(caps: ModelCaps | null, resolution = ''): string {
   return '';
 }
 
-/** One plain line about a model: "Up to 30 s, 1080p, with its own sound". */
+/**
+ * The resolution `priceLine` is quoting, or '' when the price does not depend on
+ * one. Shown under the price so "10.9 cr/s" (Seedance at 480p) is never read
+ * against "9.2 cr/s" (MAGI-2, 1080p only) as if they bought the same thing. The
+ * asked-for size when the model prices it, else its first priced size.
+ */
+export function priceSize(caps: ModelCaps | null, resolution = ''): string {
+  if (!caps || caps.local) return '';
+  const rates = caps.pricePerSec ?? {};
+  if (typeof rates[resolution] === 'number' && rates[resolution]! > 0) return resolution;
+  return Object.keys(rates).find(r => typeof rates[r] === 'number' && rates[r]! > 0) ?? '';
+}
+
+/** One plain line about a model: "Up to 30 s, 480p–1080p, with its own sound". */
 export function modelLine(caps: ModelCaps): string {
   if (caps.local && !caps.local.ready) return caps.local.missing || `Not set up on ${caps.local.nodeName} yet`;
   const parts = [`Up to ${caps.maxDurationSec} s`];
   const res = caps.resolutions ?? [];
-  if (res.length) parts.push(res[res.length - 1]!);
+  if (res.length) parts.push(res.length > 1 ? `${res[0]}–${res[res.length - 1]}` : res[0]!);
   parts.push(caps.nativeAudio || caps.nativeDialogue ? 'with its own sound' : 'no sound');
   if (caps.locked) parts.push('needs Plus');
   return parts.join(', ');

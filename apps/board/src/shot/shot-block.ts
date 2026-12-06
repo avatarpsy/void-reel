@@ -52,7 +52,7 @@ import { lazyBlockPreview, openBlockLightbox, type LazyPreview } from '@openreel
 import {
   allModels, aspectFor, buttonPrice, cardNotes, checkShot, dropRefusal, effectiveModel, findModel,
   estimateShotCredits, GRAPHIC_LENGTHS, inputModesOf, isEditOnlyAudio, isFrameRole, isTextOnly,
-  lengthChoices, modelLine, onModelCatalogue, plannedSeconds, priceLine, referenceTag, refKindsTaken,
+  lengthChoices, modelLine, onModelCatalogue, plannedSeconds, priceLine, priceSize, referenceTag, refKindsTaken,
   refLimit, resolutionFor, resolveInputMode, sentMedia, snapDuration, takesFirstFrame, takesLastFrame,
   type CardInputMode, type CardNote, type ModelCaps, type NoteFix, type RefKindOfMedia,
 } from './models';
@@ -1191,6 +1191,14 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       font-variant-numeric: tabular-nums;
       color: var(--vs-text-dim, rgba(255, 255, 255, 0.7));
       white-space: nowrap;
+      text-align: right;
+    }
+    .shot__sheetmodel em i {
+      display: block;
+      margin-top: 3px;
+      font: 400 11px/1 var(--affine-font-family, sans-serif);
+      font-style: normal;
+      color: var(--vs-text-mute, rgba(255, 255, 255, 0.5));
     }
     .shot__chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .shot__chip {
@@ -3011,7 +3019,13 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
                   @click=${(e: Event) => { e.stopPropagation(); this.chooseModel(m.id); }}
                 >
                   <span><b>${m.label}</b><small>${modelLine(m)}</small></span>
-                  <em>${priceLine(m, m.id === caps?.id ? size : '')}</em>
+                  ${(() => {
+                    // Each row is priced at the size THIS shot would make with that
+                    // model (the same rule a switch applies), and says which size.
+                    const res = resolutionFor({ resolution: (props as { resolution?: string }).resolution, model: m.id }, m);
+                    const at = priceSize(m, res);
+                    return html`<em>${priceLine(m, res)}${at ? html`<i>${at}</i>` : nothing}</em>`;
+                  })()}
                 </button>`)
               : html`<span class="shot__pickempty">Still loading the model list…</span>`}
           </div>

@@ -13,7 +13,7 @@ import { rolesFor } from './model';
 import {
   checkShot, defaultModel, effectiveModel, estimateShotCredits, findModel, formatCredits,
   capChips, plannedSeconds, referenceTag, setModelCatalogue, slotSupport, type ModelCaps,
-  buttonPrice, cardNotes, closestAspect, dropRefusal, lengthChoices, priceLine, refKindsTaken,
+  buttonPrice, cardNotes, closestAspect, dropRefusal, lengthChoices, priceLine, priceSize, refKindsTaken,
   resolveInputMode, sentMedia,
 } from './models';
 
@@ -664,6 +664,14 @@ describe('the shot card, driven by the model', () => {
     expect(refKindsTaken(MAGI)).toEqual(['image', 'video', 'audio']);
     expect(priceLine(MAGI)).toBe('11.5 cr/s');
     expect(priceLine(KLING)).toBe('45 cr a clip');
+    // The price names the size it buys: MAGI-2 only makes 1080p, so a 480p shot
+    // still sees its 1080p price, labelled as such. A per-clip price has no size.
+    expect(priceSize(MAGI, '480p')).toBe('1080p');
+    expect(priceSize(KLING)).toBe('');
+    const TIERED = { ...MAGI, pricePerSec: { '480p': 10.9, '720p': 23.6, '1080p': 58.7 } };
+    expect(priceSize(TIERED, '720p')).toBe('720p');
+    expect(priceLine(TIERED, '720p')).toBe('23.6 cr/s');
+    expect(priceSize(TIERED, '')).toBe('480p');
     expect(buttonPrice(92.4)).toBe('92 cr');
     expect(buttonPrice(0)).toBe('Free');
   });
