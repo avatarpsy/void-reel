@@ -62,6 +62,13 @@ import {
 const FORM_FIELDS = /^(INPUT|TEXTAREA|SELECT)$/;
 
 /**
+ * A written box shows this many lines until it is being edited or opened with
+ * "Show all", so a long prompt never pushes the picture and media out of the
+ * card (6 Dec 2026). Must match the 6em in the `.field` styles (1.5 line height).
+ */
+const FIELD_FOLD_LINES = 4;
+
+/**
  * WHAT INSIDE THE CARD ACTUALLY WANTS THE POINTER — see `bodyPointerDown`.
  *
  * Everything NOT on this list is empty space, and a press on empty space belongs
@@ -633,6 +640,29 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       color: var(--vs-text-mute, rgba(255, 255, 255, 0.4));
     }
     .field[data-field='action'] .field__text { min-height: 4.5em; }
+    /* FOLDED: four lines until edited or opened (FIELD_FOLD_LINES). "What
+       happens" is always exactly four, so every card's picture and media sit at
+       the same height. */
+    .field:not(.is-full):not(:has(.field__text:focus)) .field__text { max-height: 6em; overflow: hidden; }
+    .field[data-field='action']:not(.is-full):not(:has(.field__text:focus)) .field__text { height: 6em; }
+    .field.is-long:not(.is-full):not(:has(.field__text:focus)) .field__text {
+      -webkit-mask-image: linear-gradient(#000 calc(100% - 1.5em), transparent);
+      mask-image: linear-gradient(#000 calc(100% - 1.5em), transparent);
+    }
+    .field__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 14px; }
+    .field__more {
+      display: none;
+      appearance: none;
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--vs-accent-a, #4a9bd9);
+      font: 500 12px/1 var(--affine-font-family, sans-serif);
+      cursor: pointer;
+    }
+    .field__more:hover { text-decoration: underline; }
+    .field.is-long .field__more { display: inline; }
+    .field:has(.field__text:focus) .field__more { display: none; }
     .field[data-field='camera'] { opacity: 0.75; }
     .field[data-field='camera']:focus-within { opacity: 1; }
 
@@ -1304,6 +1334,8 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
   @state() private accessor _more = false;
   /** Written boxes opened from their "+" chip but not yet written in. */
   @state() private accessor _opened: ReadonlySet<string> = new Set();
+  /** Written boxes the person opened to full length with "Show all". */
+  @state() private accessor _fullFields: ReadonlySet<string> = new Set();
   /** The block list, open. */
   @state() private accessor _pickingBlock = false;
   /** True while the scene menu is open on this card. */
@@ -1990,6 +2022,12 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       if (!key) continue;
       const want = String(props[key] ?? '');
       if (el.textContent !== want) el.textContent = want;
+      // Longer than its folded height? Only then is there a "Show all" and a fade.
+      const field = el.closest<HTMLElement>('.field');
+      if (field) {
+        const fold = (parseFloat(getComputedStyle(el).lineHeight) || 19.5) * FIELD_FOLD_LINES;
+        field.classList.toggle('is-long', el.scrollHeight > fold + 2);
+      }
     }
   }
 
@@ -2423,12 +2461,24 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
           ${FIELD_SPECS
             .filter(spec => isFieldShown(spec.key, this.model.props, isGraphic, this._opened))
             .map(spec => html`<div
-              class="field"
+              class="field ${this._fullFields.has(spec.key) ? 'is-full' : ''}"
               data-field=${spec.key}
               @pointerdown=${this.focusFieldBox}
               @dblclick=${(e: Event) => e.stopPropagation()}
             >
-            <span class="field__label">${spec.label}</span>
+            <div class="field__head">
+              <span class="field__label">${spec.label}</span>
+              <button
+                class="field__more"
+                @pointerdown=${(e: Event) => e.stopPropagation()}
+                @click=${(e: Event) => {
+                  e.stopPropagation();
+                  const next = new Set(this._fullFields);
+                  if (!next.delete(spec.key)) next.add(spec.key);
+                  this._fullFields = next;
+                }}
+              >${this._fullFields.has(spec.key) ? 'Show less' : 'Show all'}</button>
+            </div>
             <div class="field__box">
               <div
                 class="field__text"
