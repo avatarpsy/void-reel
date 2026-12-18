@@ -735,6 +735,12 @@ export interface BoardRpcOptions {
    */
   settleCloud?: (timeoutMs: number) => Promise<boolean>;
   /**
+   * Why this board answers no agent call right now, or null. Set when the
+   * board moved to its shared project (ui/shared-moved.ts): edits here could
+   * never save and reads would be of an old copy.
+   */
+  refusal?: () => string | null;
+  /**
    * The screenplay focus overlay, fetched lazily.
    *
    * A getter rather than the object, because the RPC is installed before the
@@ -825,6 +831,11 @@ export const UNSAVED_WARNING =
  * a false carries a warning the agent can act on. Refusals (`ok: false`) are
  * passed through untouched — nothing changed, so there is nothing to save.
  */
+/** The answer to every call on a board that moved to its shared project. */
+export function boardMovedRefusal(message: string): { ok: false; reason: 'board_moved'; error: string; message: string; saved: false } {
+  return { ok: false, reason: 'board_moved', error: message, message, saved: false };
+}
+
 export async function withSaveState(
   result: object,
   settle: ((timeoutMs: number) => Promise<boolean>) | undefined,
@@ -4038,6 +4049,11 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
     const reply: Reply = payload => {
       (e.source as Window | null)?.postMessage({ ...payload, requestId }, '*');
     };
+
+    // This copy can no longer save (the board moved to its shared project):
+    // every call is an error, never an `ok` for an edit that cannot land.
+    const refusal = opts.refusal?.();
+    if (refusal) { reply({ type: `${type}-result`, ...boardMovedRefusal(refusal) }); return; }
 
     /**
      * ── RECEIPTS: "GOT IT" AT ONCE, "STILL WORKING" UNTIL THE ANSWER ──────────

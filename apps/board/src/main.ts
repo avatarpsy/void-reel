@@ -70,6 +70,7 @@ import { setSharedOwnerBoard } from './sheet/activity';
 import { installPostSync } from './sheet/post-sync';
 import { installGrowGuard } from './board/grow-guard';
 import { setShareContext } from './ui/copy-link';
+import { installMovedBanner, openSharedBoard, MOVED_REFUSAL } from './ui/shared-moved';
 import { checkSharedBlocks } from './ui/board-capacity';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 
@@ -163,8 +164,20 @@ async function boot(): Promise<void> {
     doc: ydoc,
     apiBase: defaultApiBase(),
     shotCount: () => shots.readShots(board.std).length,
-    onLocked: () => toast('This board has been compiled — it is now read-only.', 'info'),
+    // Shared from somewhere else: this copy can no longer save (ui/shared-moved.ts).
+    onMoved: (projectUrl) => onBoardMoved(projectUrl),
   });
+  let movedHost: HTMLElement | null = null;
+  function onBoardMoved(projectUrl: string): void {
+    const leftBehind = !!cloud.status?.().pending;
+    if (!leftBehind) openSharedBoard(projectUrl);
+    if (movedHost) installMovedBanner(movedHost, projectUrl, leftBehind, downloadLocalCopy);
+  }
+  function downloadLocalCopy(): void {
+    const url = URL.createObjectURL(new Blob([Y.encodeStateAsUpdate(ydoc) as BlobPart], { type: 'application/octet-stream' }));
+    const link = document.createElement('a'); link.href = url; link.download = 'board-local-copy.ydoc'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   /**
    * A BOARD THIS DEVICE HAS NEVER SEEN MUST WAIT FOR THE CLOUD.
@@ -357,6 +370,9 @@ async function boot(): Promise<void> {
     flushCloud: () => cloud.flush(),
     // Every agent edit waits (bounded) for its save and reports `saved`.
     settleCloud: (ms: number) => cloud.settle ? cloud.settle(ms) : cloud.flush().then(() => true, () => false),
+    // A board that moved to its shared project answers every agent call with
+    // an error: an edit here could never save, a read here may be stale.
+    refusal: () => (cloud.movedTo?.() ? MOVED_REFUSAL : null),
     screenplay: () => screenplay,
     document: () => documentView,
     documentFocus: () => documentFocus,
@@ -417,6 +433,9 @@ async function boot(): Promise<void> {
   // before the rest of the chrome so it prepends beneath it.
   installSpine(board, chromeHost);
   installToasts(chromeHost);
+  // Moved before the board finished mounting: cover it now.
+  movedHost = chromeHost;
+  { const moved = cloud.movedTo?.(); if (moved) installMovedBanner(chromeHost, moved, !!cloud.status?.().pending, downloadLocalCopy); }
   // "Not saved yet — retrying…" whenever the board is not saving. A shared
   // board reports through the host page's own notice instead.
   if (!sharedId) installSaveStatus(chromeHost, cloud);

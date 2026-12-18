@@ -429,3 +429,87 @@ describe('tabs in the same browser', () => {
     }
   });
 });
+
+/**
+ * THE BOARD WAS SHARED WHILE THIS TAB WAS OPEN (18 Dec 2026). The server now
+ * says so on a read (`X-Board-Shared-Project`) and on a save (`sharedProject`,
+ * or a 409 with `data.projectUrl`). The tab sends what it holds once, then
+ * stops saving and polling and reports where the board went.
+ */
+describe('a board that was shared elsewhere', () => {
+  const PROJECT = '/project/oAveUzZAQPynGas1ID3VTw/plan';
+  function installMoved(doc: Y.Doc, onMoved: (url: string) => void): CloudSync {
+    sync = installCloudSync({ boardId: 'b1', doc, apiBase: 'https://voidspace.ai', shotCount: () => 3, onMoved });
+    return sync;
+  }
+
+  it('moves at once on a read when it holds nothing new', async () => {
+    const doc = new Y.Doc();
+    const moved = vi.fn();
+    const cloud = installMoved(doc, moved);
+    const remote = docWith('shared-note');
+    respond = () => new Response(Y.encodeStateAsUpdate(remote) as unknown as BodyInit, { status: 200, headers: { 'X-Board-Shared-Project': PROJECT } });
+    await cloud.pull();
+    expect(moved).toHaveBeenCalledWith(PROJECT);
+    expect(cloud.movedTo!()).toBe(PROJECT);
+    expect(posts()).toHaveLength(0);
+    expect(cloud.status!()).toMatchObject({ state: 'error', problem: 'moved', projectUrl: PROJECT });
+    // Nothing here saves or polls any more.
+    doc.getMap('blocks').set('after', 'edit');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(posts()).toHaveLength(0);
+    expect(gets()).toHaveLength(1);
+  });
+
+  it('sends its unsaved edit once (the server commits it to the project), then moves', async () => {
+    const doc = new Y.Doc();
+    const moved = vi.fn();
+    const cloud = installMoved(doc, moved);
+    await cloud.pull();
+    doc.getMap('blocks').set('late', 'typed after sharing');
+    respond = c => c.init.method === 'POST'
+      ? new Response(JSON.stringify({ ok: true, sharedProject: PROJECT }), { status: 200 })
+      : new Response(null, { status: 204 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(posts()).toHaveLength(1);
+    expect(decode([bodyOf(posts()[0]!)]).get('late')).toBe('typed after sharing');
+    expect(moved).toHaveBeenCalledWith(PROJECT);
+    expect(cloud.status!().pending).toBe(false);
+  });
+
+  it('a refused save (409 with the project) keeps the edit on this device and moves', async () => {
+    const doc = new Y.Doc();
+    const moved = vi.fn();
+    const cloud = installMoved(doc, moved);
+    await cloud.pull();
+    respond = c => c.init.method === 'POST'
+      ? new Response(JSON.stringify({ statusCode: 409, data: { projectUrl: PROJECT } }), { status: 409 })
+      : new Response(null, { status: 204 });
+    doc.getMap('blocks').set('late', 'x');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(moved).toHaveBeenCalledWith(PROJECT);
+    // Left behind, so the page asks instead of switching on its own.
+    expect(cloud.status!().pending).toBe(true);
+    expect(await cloud.settle!(1_000)).toBe(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('a 409 with no project (sharing still being prepared) is an ordinary failed save, retried', async () => {
+    const doc = new Y.Doc();
+    const moved = vi.fn();
+    const cloud = installMoved(doc, moved);
+    await cloud.pull();
+    let refuse = true;
+    respond = c => c.init.method === 'POST'
+      ? new Response(refuse ? JSON.stringify({ statusCode: 409 }) : '{}', { status: refuse ? 409 : 200 })
+      : new Response(null, { status: 204 });
+    doc.getMap('blocks').set('x', 1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(moved).not.toHaveBeenCalled();
+    refuse = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(posts()).toHaveLength(2);
+    expect(cloud.status!().state).toBe('saved');
+  });
+});

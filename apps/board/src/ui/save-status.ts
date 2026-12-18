@@ -33,8 +33,9 @@ export function saveStatusMessage(s: SaveStatus): string | null {
         return s.pending ? 'Not saved to your account. Sign in to keep these changes — they are on this device for now.' : null;
       case 'full':
         return 'This board is full, so new changes are kept on this device only.';
-      case 'locked':
-        return 'This board can no longer be saved here. Your changes are kept on this device.';
+      case 'moved':
+        // The board's own banner (ui/shared-moved.ts) says this, with the link.
+        return null;
       default:
         return `Not saved yet — retrying… Your changes are kept on this device.${last}`;
     }

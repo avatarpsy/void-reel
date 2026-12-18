@@ -12,6 +12,7 @@
  * one reply out carrying the same `requestId`.
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
 
 /**
  * NO PARENT WINDOW IN A TEST, so the real `getParentToken` waits for an answer
@@ -2102,6 +2103,52 @@ describe('document search, over the wire', () => {
  * AN AGENT EDIT IS ONLY DONE WHEN IT IS SAVED. Every mutating answer waits for
  * the cloud save and says `saved`; a false carries a warning. Reads are untouched.
  */
+/**
+ * A BOARD THAT MOVED TO ITS SHARED PROJECT (18 Dec 2026): its tab can no longer
+ * save, and agents reported ok with only a "not saved yet" warning. Every call
+ * is now an error with reason `board_moved`, and nothing changes on the board.
+ */
+describe('a board that moved to its shared project', () => {
+  function reinstall(refusal: () => string | null, settle = vi.fn(async () => false)) {
+    dispose?.();
+    dispose = installBoardRpc({
+      workspace: board.workspace,
+      store: board.store,
+      std: board.std,
+      doc: board.doc,
+      host: board.std.host as unknown as HTMLElement,
+      surfaceId: board.surfaceId,
+      pageId: board.pageId,
+      destroy: () => {},
+    }, { settleCloud: settle, refusal, document: () => documentView, documentFocus: () => documentFocus });
+    return settle;
+  }
+
+  it('refuses an edit with an error, changes nothing and never waits for a save', async () => {
+    const settle = reinstall(() => 'This board is shared now.');
+    const before = Y.encodeStateVector(board.doc);
+    const reply = await call('voidspace:board-draw', { elements: [{ kind: 'note', text: 'lost?', x: 0, y: 0 }] });
+    expect(reply).toMatchObject({ ok: false, reason: 'board_moved', saved: false });
+    expect(reply.error).toContain('shared');
+    expect(Y.encodeStateVector(board.doc)).toEqual(before);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('refuses reads too: this copy may be older than the shared one', async () => {
+    reinstall(() => 'This board is shared now.');
+    for (const type of ['voidspace:board-read', 'voidspace:board-document-read', 'voidspace:board-document-edit']) {
+      expect(await call(type, {})).toMatchObject({ ok: false, reason: 'board_moved' });
+    }
+  });
+
+  it('answers normally while the board has not moved', async () => {
+    reinstall(() => null, vi.fn(async () => true));
+    const reply = await call('voidspace:board-draw', { elements: [{ kind: 'note', text: 'kept', x: 0, y: 0 }] });
+    expect(reply.ok).toBe(true);
+    expect(reply.saved).toBe(true);
+  });
+});
+
 describe('save state on agent edits', () => {
   function reinstall(settle: (ms: number) => Promise<boolean>) {
     dispose?.();
