@@ -118,6 +118,9 @@ export function outlineOf(model: unknown): NoteBlockOutline[] {
  */
 export function renderedNoteHeight(id: string, w: number): number | null {
   if (typeof document === 'undefined' || !id || w <= 0) return null;
+  // Open on a phone, the page is drawn at the phone's width, not the model's
+  // (document-focus `reflow`): its drawn height says nothing about the board.
+  if (document.body?.dataset.docReflow === id) return null;
   const el = document.querySelector(`affine-edgeless-note[data-block-id="${id}"]`);
   const r = el?.getBoundingClientRect();
   if (!r || r.width <= 1 || r.height <= 1) return null;

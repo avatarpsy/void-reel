@@ -62,7 +62,7 @@ import { installPen } from './ui/pen';
 import { installSpine } from './ui/spine';
 import { installToasts, toast } from './ui/toast';
 import { installSaveStatus } from './ui/save-status';
-import { installViewportAnchor, installPaneShift } from './ui/viewport';
+import { installViewportAnchor, installPaneShift, fitBoard } from './ui/viewport';
 import { installSheetFocus, type SheetFocus } from './sheet/focus';
 import { setSheetPacer, SheetError } from './sheet/ops';
 import { installSheetDrop } from './sheet/drop';
@@ -274,8 +274,15 @@ async function boot(): Promise<void> {
       // A viewer can still open a sheet full size — read only.
       installToasts(root);
       const viewerSheets = installSheetFocus(board, root, { makeCards: () => {} });
-      installLinkHandling(board, { sheets: viewerSheets });
-      openDeepLink(board, { sheets: viewerSheets });
+      // And READ a document full size: a client reviewing on a phone saw 3px
+      // text and nothing a tap could open (18 Dec 2026). The same reader the
+      // owner has, view only: Back, Copy link, Download.
+      installDocumentFocus(board, root);
+      installViewerTapToRead(board);
+      installLinkHandling(board, { sheets: viewerSheets, documents: true });
+      // The work, framed, before anything else: not a corner of empty canvas.
+      requestAnimationFrame(() => requestAnimationFrame(() => fitBoard({ smooth: false, tight: true })));
+      openDeepLink(board, { sheets: viewerSheets, documents: true });
       return;
     }
   }
@@ -588,6 +595,8 @@ async function boot(): Promise<void> {
        *  is on the canvas. A probe that cannot measure it cannot catch the day
        *  someone reintroduces bytes-in-document. */
       docBytes(): number;
+      /** The whole board as one base64 Yjs update, the shape a shared project's document travels in (test fixtures). */
+      exportUpdate(): string;
       cloud: typeof cloud;
       /** A document from markdown, placed the way the agent and the right-click menu place one. */
       placeMarkdown(markdown: string): Promise<{ noteId: string }>;
@@ -596,10 +605,35 @@ async function boot(): Promise<void> {
     shots,
     meta: boardMeta,
     docBytes: () => Y.encodeStateAsUpdate(ydoc).byteLength,
+    exportUpdate: () => {
+      const u = Y.encodeStateAsUpdate(ydoc); let s = '';
+      for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192));
+      return btoa(s);
+    },
     cloud,
     placeMarkdown: (markdown: string) => import('./document/note-io')
       .then(m => m.placeMarkdownDocument(board, markdown, { width: 800 })),
   });
+}
+
+/**
+ * A view-only board: ONE tap on a document opens it to read. There is nothing
+ * to select or move, so the tap a phone user tries first is the one that works.
+ * A finger that travelled was a pan (touch-gestures), not a tap.
+ */
+function installViewerTapToRead(board: MountedBoard): void {
+  let down: { x: number; y: number } | null = null;
+  document.addEventListener('pointerdown', (e) => { down = e.isPrimary ? { x: e.clientX, y: e.clientY } : null; }, true);
+  document.addEventListener('click', (e) => {
+    if (document.documentElement.dataset.focusMode || !board.store.readonly) return;
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) return;
+    const t = e.target as Element | null;
+    if (t?.closest('a[href], button, input, video, audio')) return;
+    const id = t?.closest<HTMLElement>('affine-edgeless-note[data-block-id]')?.dataset.blockId;
+    if (!id || !board.store.getBlock(id)) return;
+    e.preventDefault(); e.stopPropagation();
+    void import('./document/toolbar').then(m => m.requestOpenDocument(id, { at: { x: e.clientX, y: e.clientY } }));
+  }, true);
 }
 
 type OpenModes = { sheets: SheetFocus | null; screenplay?: { open(): void } | null; documents?: boolean };

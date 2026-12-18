@@ -34,7 +34,7 @@ import { Text } from '@blocksuite/store';
 import { ToolbarRegistryIdentifier } from '@blocksuite/affine/shared/services';
 
 import { toast } from './toast';
-import { frameCanvasOn } from './focus-lock';
+import { NARROW_PANE, frameCanvasOn } from './focus-lock';
 import { focusOnPage, handleFocusZoomKey, keepCaretInView } from './viewport';
 import { noteToMarkdown, documentTitle } from '../document/note-io';
 import { OPEN_DOCUMENT_EVENT } from '../document/toolbar';
@@ -286,9 +286,29 @@ export function installDocumentFocus(
     if (!noteId || (e.key !== 'Backspace' && e.key !== 'Delete')) return;
     // Our own bar's name field is not on the canvas.
     if (el.contains(e.target as Node)) return;
+    markEditing(noteId);
+  };
+
+  /**
+   * Tell the canvas the open note is being EDITED, keeping the caret where it is.
+   *
+   * The canvas's own Backspace (edgeless-keyboard `_delete`) runs before the
+   * text sees the key, and does one of two things when the canvas does not
+   * think the note is being edited: deletes the whole note if it is selected
+   * as an object, or calls `selection.clear()`, which takes the caret out of
+   * the text so the key deletes nothing at all (18 Dec 2026, "I double tap and
+   * press backspace to remove a word, it deletes the document"). With
+   * `editing: true` it returns at once and the text gets the key.
+   */
+  const markEditing = (id: string) => {
+    if (board.store.readonly) return;
     try {
       const sel: any = board.std.get(GfxControllerIdentifier).selection;
-      if (!sel.editing) sel.set({ elements: [noteId], editing: true });
+      if (sel.editing && sel.has?.(id)) return;
+      const s = document.getSelection();
+      const range = s?.rangeCount ? s.getRangeAt(0).cloneRange() : null;
+      sel.set({ elements: [id], editing: true });
+      if (range && s && !s.rangeCount) s.addRange(range);
     } catch { /* no selection manager: nothing on the canvas can delete either */ }
   };
 
@@ -390,8 +410,8 @@ export function installDocumentFocus(
           <input class="vs-focus__name" data-name value="${esc(title())}"
                  size="${Math.max(10, Math.min(40, title().length + 1))}"
                  spellcheck="false" aria-label="Document name"
-                 placeholder="Untitled document" />
-          <span data-hint>Type anywhere. Press / for headings, lists and tables.</span>
+                 placeholder="Untitled document" ${board.store.readonly ? 'readonly tabindex="-1"' : ''} />
+          <span data-hint>${board.store.readonly ? 'View only' : 'Type anywhere. Press / for headings, lists and tables.'}</span>
         </div>
         <!--
           ONE button, not three. Three labelled .md / Word / PDF named FORMATS
@@ -430,6 +450,97 @@ export function installDocumentFocus(
   /** Back to the board view the page was opened from (`focusOnPage`). */
   let backToBoard: (() => void) | null = null;
 
+  /**
+   * ── ON A PHONE THE PAGE IS READ AT THE PHONE'S WIDTH (18 Dec 2026) ─────
+   * A document is an 800-unit page on the canvas. Fitted to a 390px screen
+   * that is 7px text: unreadable, and every tap a guess. Below `NARROW_PANE`
+   * the open page is DRAWN at the screen's width (a stylesheet rule on this
+   * one note, never its stored size, so nothing about the board changes and
+   * a view-only link writes nothing) and shown at 100%, so it reads and types
+   * like a notes app. `note-height` ignores its drawn height meanwhile.
+   */
+  const reflowStyle = document.createElement('style');
+  reflowStyle.dataset.vsDocReflow = '';
+  const reflowWidth = (): number | null => {
+    const host = document.querySelector('editor-host');
+    const w = host?.getBoundingClientRect().width || window.innerWidth;
+    return w < NARROW_PANE ? Math.max(240, Math.round(w - 32)) : null;
+  };
+  const setReflow = (id: string, w: number | null): void => {
+    if (w === null) { clearReflow(); return; }
+    document.body.dataset.docReflow = id;
+    const note = `affine-edgeless-note[data-block-id="${CSS.escape(id)}"]`;
+    // The page's 64px side margins are an 800px page's: on a phone they
+    // left a 180px column. Only the page's own (nested lists keep their indent).
+    reflowStyle.textContent =
+      `${note}{width:${w}px !important}`
+      + `${note} .affine-note-block-container>.affine-block-children-container{padding-left:0 !important;padding-right:0 !important}`;
+    if (!reflowStyle.isConnected) document.head.appendChild(reflowStyle);
+  };
+  const clearReflow = (): void => {
+    delete document.body.dataset.docReflow;
+    reflowStyle.remove();
+  };
+  /** A phone turned sideways: the page follows the new width. */
+  const onReflowResize = (): void => {
+    if (noteId && document.body.dataset.docReflow === noteId) setReflow(noteId, reflowWidth());
+  };
+
+  /**
+   * The text position under a point of a note, as a Range, read BEFORE the page
+   * reflows: after it the same point is a different word, but the same text
+   * node and offset are still the same letter.
+   */
+  const rangeAtPoint = (id: string, x: number, y: number): Range | null => {
+    const noteEl = document.querySelector(`affine-edgeless-note[data-block-id="${id}"]`);
+    if (!noteEl) return null;
+    // The letter nearest the point, measured: `caretRangeFromPoint` misses on a
+    // view-only board (a layer sits over the text) and its fallback is a line's
+    // END, which after a reflow is lines away from the word that was tapped.
+    let best: Range | null = null;
+    let bestD = Infinity;
+    for (const line of noteEl.querySelectorAll<HTMLElement>('[data-v-root]')) {
+      const lr = line.getBoundingClientRect();
+      if (!lr.height || y < lr.top - 40 || y > lr.bottom + 40) continue;
+      const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode() as CharacterData | null; n; n = walk.nextNode() as CharacterData | null) {
+        const r = document.createRange();
+        for (let i = 0; i < n.length; i++) {
+          r.setStart(n, i); r.setEnd(n, i + 1);
+          const b = r.getBoundingClientRect();
+          if (!b.height) continue;
+          const dy = y < b.top ? b.top - y : y > b.bottom ? y - b.bottom : 0;
+          const dx = x < b.left ? b.left - x : x > b.right ? x - b.right : 0;
+          const d = dy * 1000 + dx;
+          if (d < bestD) { bestD = d; best = document.createRange(); best.setStart(n, i); best.collapse(true); }
+          if (d === 0) return best;
+        }
+      }
+    }
+    return best;
+  };
+
+  /** Put `range` back as the caret and bring its line to `clientY` on screen. */
+  const caretAtRange = (id: string, range: Range, clientY: number): void => {
+    let tries = 0;
+    const place = (): void => {
+      if (noteId !== id || !range.startContainer.isConnected) return;
+      if (!board.store.readonly) {
+        const s = document.getSelection();
+        s?.removeAllRanges(); s?.addRange(range);
+      }
+      const rects = range.getClientRects();
+      const rect = rects.length ? rects[0]! : (range.startContainer.parentElement?.getBoundingClientRect() ?? null);
+      const vp: any = board.std.get(GfxControllerIdentifier).viewport;
+      if (rect && vp?.zoom && typeof vp.setCenter === 'function') {
+        const dy = rect.top + rect.height / 2 - clientY;
+        if (Math.abs(dy) > 1) vp.setCenter(vp.centerX, vp.centerY + dy / vp.zoom);
+      }
+      if (++tries < 3) setTimeout(place, tries === 1 ? 120 : 300);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(place));
+  };
+
   function open(id: string, opts: { focusName?: boolean; at?: { x: number; y: number } } = {}): void {
     const bounds = boundsOf(board, id);
     if (!bounds) {
@@ -443,9 +554,13 @@ export function installDocumentFocus(
       const [mx, my] = vp.toModelCoordFromClientCoord([opts.at.x, opts.at.y]);
       at = { model: [mx, my], viewY: opts.at.y - (vp.top ?? 0) };
     }
+    // On a phone: the letter under the finger, before the page reflows.
+    const reflowW = reflowWidth();
+    const spot = reflowW !== null && opts.at && !noteId ? rangeAtPoint(id, opts.at.x, opts.at.y) : null;
     noteId = id;
     paint();
     el.hidden = false;
+    setReflow(id, reflowW);
     // The attribute that hides the board's own chrome is set by
     // `frameCanvasOn` below, in the one place all three modes set it.
     // It used to be written here on the CHROME HOST and on
@@ -474,17 +589,27 @@ export function installDocumentFocus(
      * chrome for a PAGE you are reading — it sits on top of the words, and it
      * invites dragging the thing you are about to type into.
      */
+    // Not cleared but set to EDITING (see `markEditing`): its handles and
+    // toolbar are hidden in focus mode, and only `editing` keeps the canvas's
+    // Backspace away from the text.
     try {
       board.std.get(GfxControllerIdentifier).selection.clear();
     } catch { /* selection is a nicety here; never block opening over it */ }
+    markEditing(id);
 
     // Going from one document straight to another keeps the FIRST way back:
     // the board, not the page that was open a moment ago.
-    const back = focusOnPage(bounds, at
-      ? { smooth: false, anchor: { modelY: at.model[1], viewY: at.viewY } }
-      : {}) ?? null;
+    const back = reflowW !== null
+      // Reflowed, the board point under the finger is no longer the same
+      // word: the page opens at its top and `caretAtRange` scrolls to it.
+      ? focusOnPage({ ...bounds, w: reflowW }, { smooth: false }) ?? null
+      : focusOnPage(bounds, at
+        ? { smooth: false, anchor: { modelY: at.model[1], viewY: at.viewY } }
+        : {}) ?? null;
     if (!backToBoard) backToBoard = back;
-    if (at) caretAtBoardPoint(id, at.model);
+    if (spot && opts.at) caretAtRange(id, spot, opts.at.y);
+    else if (at && reflowW === null) caretAtBoardPoint(id, at.model);
+    window.addEventListener('resize', onReflowResize);
     document.addEventListener('selectionchange', onCaretMove);
     document.addEventListener('keydown', onZoomKey, true);
     document.addEventListener('keydown', onDeleteKey, true);
@@ -594,6 +719,8 @@ export function installDocumentFocus(
     backToBoard?.();
     backToBoard = null;
     document.body.removeAttribute('data-doc-focus');
+    clearReflow();
+    window.removeEventListener('resize', onReflowResize);
     titleSub?.unsubscribe?.();
     titleSub = null;
     document.removeEventListener('selectionchange', onCaretMove);
