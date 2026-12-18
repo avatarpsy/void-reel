@@ -395,7 +395,16 @@ export function focusOnBounds(
  */
 export function focusOnPage(
   bounds: { x: number; y: number; w: number; h: number },
-  opts: { smooth?: boolean } = {},
+  opts: {
+    smooth?: boolean;
+    /**
+     * Keep this point of the page (board y) at this height on screen (pixels
+     * from the viewport's top): a double-click on a word opens the page with
+     * that word where it was, not with the page's top. Never higher up the
+     * page than its top under the bar.
+     */
+    anchor?: { modelY: number; viewY: number };
+  } = {},
 ): () => void {
   const viewport = edgelessRoot()?.gfx?.viewport;
   if (!viewport) return () => {};
@@ -423,7 +432,10 @@ export function focusOnPage(
   const zoom = Math.max(0.3, Math.min(1, (width - 2 * SIDE) / bounds.w));
   // Page top just under the focus bar; centred across.
   const centerX = bounds.x + bounds.w / 2;
-  const centerY = bounds.y + (height / 2 - TOP) / zoom;
+  const topY = bounds.y + (height / 2 - TOP) / zoom;
+  const centerY = opts.anchor
+    ? Math.max(topY, opts.anchor.modelY + (height / 2 - opts.anchor.viewY) / zoom)
+    : topY;
   viewport.setViewport(zoom, [centerX, centerY], opts.smooth ?? true);
   return back;
 }

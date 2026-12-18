@@ -165,6 +165,12 @@ export function frameCanvasOn(
      * gesture that leaves a full-screen photo on a phone).
      */
     onZoomOutPastFloor?: () => void;
+    /**
+     * Opened at a spot on the page (a double-clicked word), not at its top:
+     * the reader already has the wheel, so the page is not pulled up to its
+     * first line while it settles.
+     */
+    atSpot?: boolean;
   } = {},
 ): () => void {
   const bounds = opts.bounds;
@@ -185,7 +191,7 @@ export function frameCanvasOn(
    * top of the window however the page grows. The first wheel or pointer
    * hands control over, and from then on this only clamps.
    */
-  let reading = false;
+  let reading = !!opts.atSpot;
   /** Is the page as small as it may be? Set by every correction. */
   let atFloor = false;
 

@@ -55,7 +55,7 @@ describe('opening', () => {
 
     expect(focus.isOpen()).toBe(true);
     expect(focus.current()).toBe(noteId);
-    expect(focusOnPage).toHaveBeenCalledWith({ x: 10, y: 20, w: 800, h: 1120 });
+    expect(focusOnPage).toHaveBeenCalledWith({ x: 10, y: 20, w: 800, h: 1120 }, {});
     /**
      * On the ROOT, which is the one host all three focus modes now share.
      * It used to be written here on the chrome host and on `documentElement`
@@ -428,6 +428,42 @@ describe('a document that goes away while it is open', () => {
     expect(focus.current()).toBeNull();
     // And the board is a board again.
     expect(isCanvasFramed()).toBe(false);
+    focus.destroy();
+  }, 60_000);
+});
+
+describe('Backspace while writing', () => {
+  /**
+   * Founder, 4 Nov 2026: "when I'm editing and press Backspace, the document
+   * gets deleted." The note was selected as a canvas OBJECT (editing: false),
+   * and on a canvas Backspace deletes the selected object.
+   */
+  it('marks the note as being edited, so the canvas never deletes it', async () => {
+    const { board, noteId } = await boardWithDocument();
+    const focus = installDocumentFocus(board as any, container);
+    focus.open(noteId);
+    const sel: any = (board as any).std.get((await import('@blocksuite/std/gfx')).GfxControllerIdentifier).selection;
+    sel.set({ elements: [noteId], editing: false });
+    expect(sel.editing).toBe(false);
+
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+
+    expect(sel.editing).toBe(true);
+    expect(board.store.getBlock(noteId)).toBeTruthy();
+    focus.destroy();
+  }, 60_000);
+
+  it('leaves the keys alone once the document is closed', async () => {
+    const { board, noteId } = await boardWithDocument();
+    const focus = installDocumentFocus(board as any, container);
+    focus.open(noteId);
+    focus.close();
+    const sel: any = (board as any).std.get((await import('@blocksuite/std/gfx')).GfxControllerIdentifier).selection;
+    sel.set({ elements: [noteId], editing: false });
+
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+
+    expect(sel.editing).toBe(false);
     focus.destroy();
   }, 60_000);
 });
