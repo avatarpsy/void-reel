@@ -450,7 +450,7 @@ describe('a board that was shared elsewhere', () => {
     const remote = docWith('shared-note');
     respond = () => new Response(Y.encodeStateAsUpdate(remote) as unknown as BodyInit, { status: 200, headers: { 'X-Board-Shared-Project': PROJECT } });
     await cloud.pull();
-    expect(moved).toHaveBeenCalledWith(PROJECT);
+    expect(moved).toHaveBeenCalledWith(PROJECT, false);
     expect(cloud.movedTo!()).toBe(PROJECT);
     expect(posts()).toHaveLength(0);
     expect(cloud.status!()).toMatchObject({ state: 'error', problem: 'moved', projectUrl: PROJECT });
@@ -473,7 +473,8 @@ describe('a board that was shared elsewhere', () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(posts()).toHaveLength(1);
     expect(decode([bodyOf(posts()[0]!)]).get('late')).toBe('typed after sharing');
-    expect(moved).toHaveBeenCalledWith(PROJECT);
+    // Nothing left behind: the page may switch on its own.
+    expect(moved).toHaveBeenCalledWith(PROJECT, false);
     expect(cloud.status!().pending).toBe(false);
   });
 
@@ -487,8 +488,8 @@ describe('a board that was shared elsewhere', () => {
       : new Response(null, { status: 204 });
     doc.getMap('blocks').set('late', 'x');
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(moved).toHaveBeenCalledWith(PROJECT);
     // Left behind, so the page asks instead of switching on its own.
+    expect(moved).toHaveBeenCalledWith(PROJECT, true);
     expect(cloud.status!().pending).toBe(true);
     expect(await cloud.settle!(1_000)).toBe(false);
     await vi.advanceTimersByTimeAsync(60_000);

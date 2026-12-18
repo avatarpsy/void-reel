@@ -85,8 +85,10 @@ export interface CloudSyncOptions {
    * live copy is now the shared project at `projectUrl`, and this tab can no
    * longer save. Told once, after any edits this tab held were sent (the
    * server commits them into the project), so the page can move there.
+   * `leftBehind`: edits this tab holds that did NOT reach the project (they
+   * stay in this browser), so the page asks rather than switching on its own.
    */
-  onMoved?: (projectUrl: string) => void;
+  onMoved?: (projectUrl: string, leftBehind: boolean) => void;
 }
 
 /**
@@ -329,7 +331,9 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
     for (const t of [idleTimer, maxTimer, saveRetryTimer, pullRetryTimer, pollTimer]) if (t) clearTimeout(t);
     idleTimer = maxTimer = saveRetryTimer = pullRetryTimer = pollTimer = null;
     emit();
-    try { opts.onMoved?.(projectUrl); } catch { /* the UI's problem, not the sync's */ }
+    // `dirty`, not `status().pending`: this runs inside the save that carried
+    // the edits to the project, while `saving` is still set.
+    try { opts.onMoved?.(projectUrl, dirty); } catch { /* the UI's problem, not the sync's */ }
   }
 
   function scheduleSaveRetry(): void {

@@ -165,11 +165,12 @@ async function boot(): Promise<void> {
     apiBase: defaultApiBase(),
     shotCount: () => shots.readShots(board.std).length,
     // Shared from somewhere else: this copy can no longer save (ui/shared-moved.ts).
-    onMoved: (projectUrl) => onBoardMoved(projectUrl),
+    onMoved: (projectUrl, leftBehind) => onBoardMoved(projectUrl, leftBehind),
   });
   let movedHost: HTMLElement | null = null;
-  function onBoardMoved(projectUrl: string): void {
-    const leftBehind = !!cloud.status?.().pending;
+  let movedLeftBehind = false;
+  function onBoardMoved(projectUrl: string, leftBehind: boolean): void {
+    movedLeftBehind = leftBehind;
     if (!leftBehind) openSharedBoard(projectUrl);
     if (movedHost) installMovedBanner(movedHost, projectUrl, leftBehind, downloadLocalCopy);
   }
@@ -435,7 +436,7 @@ async function boot(): Promise<void> {
   installToasts(chromeHost);
   // Moved before the board finished mounting: cover it now.
   movedHost = chromeHost;
-  { const moved = cloud.movedTo?.(); if (moved) installMovedBanner(chromeHost, moved, !!cloud.status?.().pending, downloadLocalCopy); }
+  { const moved = cloud.movedTo?.(); if (moved) installMovedBanner(chromeHost, moved, movedLeftBehind, downloadLocalCopy); }
   // "Not saved yet — retrying…" whenever the board is not saving. A shared
   // board reports through the host page's own notice instead.
   if (!sharedId) installSaveStatus(chromeHost, cloud);
