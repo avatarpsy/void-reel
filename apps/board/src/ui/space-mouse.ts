@@ -27,6 +27,13 @@
  * the first time is `connectSpaceMouse()`, from the toolbar's SpaceMouse button
  * (founder's choice, 3 Nov 2026: an icon after Focus, lit while connected, with
  * the credit 3Dconnexion's licence requires in its tooltip).
+ *
+ * ── THE TAB'S FOCUS, NOT THE FRAME'S ─────────────────────────────────────────
+ * The library tells the driver "this app is active" from the board window's own
+ * focus. On voidspace.ai the board is a frame inside the app page, so a click on
+ * the page around it (the side panel, the chat box) blurred the frame and the
+ * driver went quiet while the button still said connected (founder, 3 Nov 2026:
+ * "it stopped working"). So the board is active whenever its browser tab is.
  */
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 
@@ -191,7 +198,7 @@ export function installSpaceMouse(board: MountedBoard): () => void {
           const inst: NonNullable<typeof mouse> = new _3Dconnexion({
             ...model,
             onConnect: () => inst.create3dmouse(window, APP_NAME),
-            on3dmouseCreated: () => { mouse = inst; announce(true); resolve(true); },
+            on3dmouseCreated: () => { mouse = inst; announce(true); sync(); resolve(true); },
             onDisconnect: () => {
               if (mouse === inst) { mouse = null; announce(false); }
               resolve(false);
@@ -210,6 +217,24 @@ export function installSpaceMouse(board: MountedBoard): () => void {
   }
   connectNow = connect;
 
+  /** The page the board sits in: the app's page when framed in it, else its own. */
+  const host = (): Window => {
+    try { void window.top!.document; return window.top!; } catch { return window; }
+  };
+  /** Whether the tab is focused, on the board or anywhere around it. */
+  const tabFocused = (): boolean => {
+    try { return host().document.hasFocus(); } catch { return document.hasFocus(); }
+  };
+  // After the library's own blur (registered first), say "still active" while the
+  // focus has only moved within the tab; and follow the host page's focus too.
+  const sync = () => setTimeout(() => {
+    if (!mouse) return;
+    if (tabFocused()) mouse.focus(); else mouse.blur();
+  }, 0);
+  const page = host();
+  window.addEventListener('blur', sync);
+  if (page !== window) { page.addEventListener('focus', sync); page.addEventListener('blur', sync); }
+
   /** Connect without asking anyone — only where nothing will be asked. */
   async function quietly(): Promise<void> {
     const gate = await loopbackGate();
@@ -226,6 +251,8 @@ export function installSpaceMouse(board: MountedBoard): () => void {
   return () => {
     window.removeEventListener('pointermove', onPointer);
     window.removeEventListener('focus', onFocus);
+    window.removeEventListener('blur', sync);
+    if (page !== window) { page.removeEventListener('focus', sync); page.removeEventListener('blur', sync); }
     try { mouse?.delete3dmouse(); } catch { /* already gone */ }
     mouse = null;
     connectNow = null;
