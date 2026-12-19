@@ -673,6 +673,8 @@ export function checkShot(
   // does not show may be assumed: same check the Generate request refuses on.
   const unnamed = unnamedFrame(shot, caps);
   if (unnamed) out.push({ message: unnamed });
+  const dropped = droppedByFirstFrame(shot, caps);
+  if (dropped) out.push({ message: dropped });
   const picture = needsPicture(shot, caps);
   if (picture) out.push({ message: picture });
 
@@ -715,6 +717,23 @@ export function unnamedFrame(shot: ShotText, caps: ModelCaps | null): string {
     }
   }
   return '';
+}
+
+/**
+ * SEEDANCE IN FIRST-FRAME MODE DROPS EVERY REFERENCE. A shot with a first frame
+ * (and no narration/dialogue track, which would switch it to reference mode)
+ * is sent as frames only, so its other references never reach the model.
+ */
+export function droppedByFirstFrame(shot: ShotText, caps: ModelCaps | null): string {
+  if (!caps || !/^bytedance\/seedance-2/.test(caps.id)) return '';
+  const sent = generationMedia(shot, caps).sent;
+  if (!sent.some(m => m.kind === 'image' && m.role === 'firstFrame')) return '';
+  if (sent.some(m => m.role === 'narration' || m.role === 'dialogue')) return '';
+  const dropped = sent.filter(m => m.role !== 'firstFrame' && m.role !== 'lastFrame');
+  if (!dropped.length) return '';
+  const tags = dropped.map(m => referenceTag(caps, sent, m.id)).filter(Boolean);
+  return `${caps.label} starts from the first frame alone and would ignore this shot's other references`
+    + `${tags.length ? ` (${tags.join(', ')})` : ''}. Remove the references, or remove the first frame to use them.`;
 }
 
 /**

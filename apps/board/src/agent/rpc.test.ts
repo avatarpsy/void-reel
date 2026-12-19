@@ -2244,9 +2244,10 @@ describe('board_shot_gen_input · the card prompt is the prompt', () => {
   });
 
   it('numbers the references the way the digest tags them, in the order they are sent', async () => {
+    setModelCatalogue([{ ...SEEDANCE, id: 'muse/video-2-0', label: 'Meta Muse Video 2' }], 'muse/video-2-0');
     const created = await call('voidspace:board-add-shots', { titles: ['A'] });
     const shotId = created.shots[0].id;
-    await call('voidspace:board-update-shot', { shotId, action: 'She walks in.' });
+    await call('voidspace:board-update-shot', { shotId, action: '@Image1 is the first frame. She walks in.' });
     // Stored reference first, first frame second: the model still gets the
     // first frame first, so it must be the one the card calls @Image1.
     await call('voidspace:board-attach-media', {
@@ -2262,7 +2263,7 @@ describe('board_shot_gen_input · the card prompt is the prompt', () => {
     const out = await call('voidspace:board-shot-gen-input', { shotId });
     expect(out.referenceUrls[0]).toContain('first.png');
     expect(out.referenceUrls[1]).toContain('ref.png');
-    expect(out.prompt).toBe('She walks in.');
+    expect(out.prompt).toBe('@Image1 is the first frame. She walks in.');
   });
 });
 
@@ -2309,5 +2310,22 @@ describe('board_shot_gen_input · a frame the model only gets as a reference mus
     await call('voidspace:board-update-shot', { shotId: created.shots[0].id, action: 'She walks in.' });
     const read = await call('voidspace:board-read', {});
     expect(read.shots[0].warnings.join(' ')).toContain('needs a picture to start from');
+  });
+});
+
+describe('board_shot_gen_input · Seedance with a first frame ignores the other references', () => {
+  it('refuses before any charge, naming the tags, and the card says the same', async () => {
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = created.shots[0].id;
+    await call('voidspace:board-update-shot', { shotId, action: 'She walks in.' });
+    for (const [name, role] of [['first.png', 'firstFrame'], ['a.png', 'reference'], ['b.png', 'reference']]) {
+      await call('voidspace:board-attach-media', { shotId, url: `https://ex.test/${name}`, kind: 'image', name, role });
+    }
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.reason).toBe('references_ignored');
+    expect(out.message).toBe('ByteDance Seedance 2 starts from the first frame alone and would ignore this shot\'s other '
+      + 'references (@Image2, @Image3). Remove the references, or remove the first frame to use them.');
+    const read = await call('voidspace:board-read', {});
+    expect(read.shots[0].warnings).toContain(out.message);
   });
 });

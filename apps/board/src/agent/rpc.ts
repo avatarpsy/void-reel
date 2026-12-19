@@ -86,7 +86,7 @@ function bounds(m: { xywh?: string }): { x: number; y: number; w: number; h: num
 }
 import {
   allModels, aspectFor, checkShot, creditConversion, effectiveModel, estimateShotCredits, findModel,
-  generationMedia, generationTag, inputModesOf, unnamedFrame, plannedSeconds, resolutionFor, setCreditConversion, setModelCatalogue,
+  generationMedia, generationTag, inputModesOf, unnamedFrame, droppedByFirstFrame, plannedSeconds, resolutionFor, setCreditConversion, setModelCatalogue,
   type ModelCaps,
 } from '../shot/models';
 import {
@@ -1858,6 +1858,8 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       // prompt: refused before anything is charged (the card shows the same).
       const unnamed = unnamedFrame(shot, caps);
       if (unnamed) return fail('frame_not_in_prompt', unnamed);
+      const dropped = droppedByFirstFrame(shot, caps);
+      if (dropped) return fail('references_ignored', dropped);
 
       const images = sent.filter(m => m.kind === 'image');
       const videos = sent.filter(m => m.kind === 'video');
