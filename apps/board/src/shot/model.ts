@@ -413,6 +413,9 @@ export interface ShotTake {
   kind: 'video' | 'image';
   /** Real length, measured. What the shot's slot on the timeline becomes. */
   durationSec: number;
+  /** The length the generation asked the model for. A model may return a
+   *  different one (Muse treats it as a target); the card says so. */
+  askedSec?: number;
 
   /**
    * `running` is a REAL, PERSISTED state, not a UI flag.

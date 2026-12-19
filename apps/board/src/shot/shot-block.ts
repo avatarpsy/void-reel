@@ -51,7 +51,7 @@ import { readParsed } from './screenplay-doc';
 import { lazyBlockPreview, openBlockLightbox, type LazyPreview } from '@openreel/asset-browser';
 import {
   allModels, aspectFor, buttonPrice, cardNotes, checkShot, dropRefusal, effectiveModel, findModel,
-  estimateShotCredits, generationMedia, GRAPHIC_LENGTHS, inputModesOf, isEditOnlyAudio, isFrameRole, isTextOnly,
+  estimateShotCredits, generationMedia, takeLengthNote, GRAPHIC_LENGTHS, inputModesOf, isEditOnlyAudio, isFrameRole, isTextOnly,
   lengthChoices, modelLine, onModelCatalogue, plannedSeconds, priceLine, priceSize, referenceTag, refKindsTaken,
   refLimit, resolutionFor, resolveInputMode, sentMedia, snapDuration, takesFirstFrame, takesLastFrame,
   type CardInputMode, type CardNote, type ModelCaps, type NoteFix, type RefKindOfMedia,
@@ -3563,7 +3563,8 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
           </button>`;
         })}
       </div>
-      <span class="takes__count">${at ? `Take ${at} of ${takes.length}` : `${takes.length} take${takes.length === 1 ? '' : 's'}`}</span>
+      <span class="takes__count">${at ? `Take ${at} of ${takes.length}` : `${takes.length} take${takes.length === 1 ? '' : 's'}`}${
+        chosen && takeLengthNote(chosen) ? ` · ${takeLengthNote(chosen)}` : ''}</span>
     </div>`;
   }
 

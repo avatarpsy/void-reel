@@ -95,6 +95,9 @@ export interface ModelCaps {
   inputModes?: 'mixed' | 'framesOrRefs';
   /** The model can make a clip from the words alone, with no picture. */
   textOnly?: boolean;
+  /** The length sent is a target, not a promise: the clip may come back
+   *  shorter or longer (Muse, per Kie's docs). From the model config. */
+  lengthIsTarget?: boolean;
 
   deliveryModes: Array<'first-frame' | 'reference'>;
   defaultDelivery: 'first-frame' | 'reference';
@@ -1141,6 +1144,10 @@ export function cardNotes(
     });
   }
 
+  if (caps.lengthIsTarget) {
+    out.push({ text: `${name} treats the length as a target; the clip may come back shorter or longer. You pay for what it makes.` });
+  }
+
   const last = sent.find(m => m.role === 'lastFrame');
   if (last && !caps.supportsLastFrame) {
     out.push({
@@ -1209,4 +1216,18 @@ export function dropRefusal(
   }
   if (item.role === 'lastFrame' && !caps.supportsLastFrame) return `${caps.label} can't use a last frame.`;
   return '';
+}
+
+/**
+ * WHAT A TAKE ASKED FOR AGAINST WHAT IT MADE, when they differ by half a second
+ * or more: "Asked for 25 s, Meta Muse Video 2 made 23 s." '' otherwise.
+ */
+export function takeLengthNote(take: { askedSec?: number; durationSec: number; model?: string; status?: string }): string {
+  const asked = Number(take.askedSec);
+  const made = Number(take.durationSec);
+  if (take.status && take.status !== 'ready') return '';
+  if (!(asked > 0) || !(made > 0) || Math.abs(asked - made) < 0.5) return '';
+  const sec = (n: number) => `${Math.round(n * 10) / 10} s`;
+  const who = (take.model && effectiveModel(take.model)?.label) || 'The model';
+  return `Asked for ${sec(asked)}, ${who} made ${sec(made)}.`;
 }
