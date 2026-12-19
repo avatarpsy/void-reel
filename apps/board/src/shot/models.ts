@@ -507,6 +507,9 @@ export function checkShot(
     voiceover: string;
     composition?: string;
     compositionVars?: Record<string, string>;
+    action?: string;
+    camera?: string;
+    inputMode?: string;
     media: Array<{ id: string; role: string; kind: string }>;
   },
 ): ShotWarning[] {
@@ -666,7 +669,66 @@ export function checkShot(
     });
   }
 
+  // The prompt is sent exactly as written (19 Dec 2026), so nothing the card
+  // does not show may be assumed: same check the Generate request refuses on.
+  const unnamed = unnamedFrame(shot, caps);
+  if (unnamed) out.push({ message: unnamed });
+  const picture = needsPicture(shot, caps);
+  if (picture) out.push({ message: picture });
+
   return out;
+}
+
+type ShotText = {
+  action?: string;
+  camera?: string;
+  inputMode?: string;
+  media: ReadonlyArray<{ id: string; role: string; kind: string }>;
+};
+
+/**
+ * A FIRST OR LAST FRAME THE MODEL ONLY GETS AS A REFERENCE IMAGE, and the
+ * prompt never says what it is. Muse takes every frame as a reference image;
+ * Seedance does when the shot sends its narration/dialogue track (that forces
+ * reference mode) or a last frame without a first. Elsewhere a frame goes in
+ * the model's own first/last-frame field and needs no mention. Returns the
+ * message, or '' when there is nothing to fix.
+ */
+export function unnamedFrame(shot: ShotText, caps: ModelCaps | null): string {
+  if (!caps) return '';
+  const sent = generationMedia(shot, caps).sent;
+  const first = sent.find(m => m.kind === 'image' && m.role === 'firstFrame');
+  const last = sent.find(m => m.kind === 'image' && m.role === 'lastFrame');
+  if (!first && !last) return '';
+  const seedance = /^bytedance\/seedance-2/.test(caps.id);
+  const asReference = caps.id === 'muse/video-2-0'
+    || (seedance && (sent.some(m => m.role === 'narration' || m.role === 'dialogue') || (!!last && !first)));
+  if (!asReference) return '';
+  const text = [shot.action ?? '', shot.camera ?? ''].join(' ');
+  for (const [frame, word] of [[first, 'first'], [last, 'last']] as const) {
+    if (!frame) continue;
+    const tag = referenceTag(caps, sent, frame.id);
+    if (tag && !new RegExp(`${tag}(?!\\d)`).test(text)) {
+      return `This shot has a ${word} frame (${tag}), but its prompt never says so, so ${caps.label} `
+        + `would treat it as an ordinary reference. Add "${tag} is the ${word} frame" to the prompt, `
+        + 'or remove the frame.';
+    }
+  }
+  return '';
+}
+
+/**
+ * NO PICTURE ON A MODEL THAT NEEDS ONE. Elsewhere a first frame is made (and
+ * charged) from the prompt without asking; a board shot refuses instead
+ * (`verbatimPrompt` in useStudioMediaGenerator). A CONTINUOUS / BRIDGED shot
+ * gets its frame from the previous clip, so it is left alone.
+ */
+export function needsPicture(shot: ShotText, caps: ModelCaps | null): string {
+  if (!caps || isTextOnly(caps)) return '';
+  if (/^\s*(continuous|bridged)\b/i.test(shot.camera ?? '')) return '';
+  if (generationMedia(shot, caps).sent.some(m => m.kind === 'image')) return '';
+  return `${caps.label} needs a picture to start from. Add a first frame or a reference image to this `
+    + 'shot, or pick a model that works from words alone.';
 }
 
 /**

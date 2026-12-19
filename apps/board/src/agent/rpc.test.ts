@@ -2265,3 +2265,49 @@ describe('board_shot_gen_input · the card prompt is the prompt', () => {
     expect(out.prompt).toBe('She walks in.');
   });
 });
+
+describe('board_shot_gen_input · a frame the model only gets as a reference must be named', () => {
+  const MUSE: ModelCaps = { ...SEEDANCE, id: 'muse/video-2-0', label: 'Meta Muse Video 2', textOnly: true, maxRefAudios: 5 };
+  const withFrame = async (action: string) => {
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = created.shots[0].id;
+    await call('voidspace:board-update-shot', { shotId, action });
+    await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/first.png', kind: 'image', name: 'first.png', role: 'firstFrame',
+    });
+    return shotId;
+  };
+
+  it('refuses a Muse first frame the prompt never names, and the card says the same', async () => {
+    setModelCatalogue([MUSE], MUSE.id);
+    const shotId = await withFrame('She walks in.');
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.ok).toBe(false);
+    expect(out.reason).toBe('frame_not_in_prompt');
+    expect(out.message).toBe('This shot has a first frame (@Image1), but its prompt never says so, so Meta Muse Video 2 '
+      + 'would treat it as an ordinary reference. Add "@Image1 is the first frame" to the prompt, or remove the frame.');
+    const read = await call('voidspace:board-read', {});
+    expect(read.shots[0].warnings).toContain(out.message);
+  });
+
+  it('sends it when the prompt names the frame', async () => {
+    setModelCatalogue([MUSE], MUSE.id);
+    const shotId = await withFrame('@Image1 is the first frame. She walks in.');
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.prompt).toBe('@Image1 is the first frame. She walks in.');
+  });
+
+  it('needs no mention where the frame goes in its own first-frame field (Seedance, frames only)', async () => {
+    const shotId = await withFrame('She walks in.');
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.reason).toBeUndefined();
+    expect(out.prompt).toBe('She walks in.');
+  });
+
+  it('warns on the card when a model that needs a picture has none', async () => {
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    await call('voidspace:board-update-shot', { shotId: created.shots[0].id, action: 'She walks in.' });
+    const read = await call('voidspace:board-read', {});
+    expect(read.shots[0].warnings.join(' ')).toContain('needs a picture to start from');
+  });
+});

@@ -2396,6 +2396,8 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       aspect: this.model.props.aspect ?? '',
       inputMode: this.model.props.inputMode ?? '',
       voiceover: this.model.props.voiceover ?? '',
+      action: this.model.props.action ?? '',
+      camera: this.model.props.camera ?? '',
       composition: this.model.props.composition ?? '',
       compositionVars: this.model.props.compositionVars ?? {},
       media,

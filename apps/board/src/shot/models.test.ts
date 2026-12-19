@@ -123,6 +123,9 @@ describe('checkShot', () => {
       model: SEEDANCE.id,
       durationSec: 8,
       voiceover: 'Most diets fail.',
+      // Seedance takes a last frame without a first as a reference image, so
+      // the prompt has to say what it is (19 Dec 2026).
+      action: '@Image1 is the last frame.',
       media: [{ id: 'a', role: 'lastFrame', kind: 'image' }],
     }));
     expect(warnings).toEqual([]);
@@ -150,7 +153,7 @@ describe('checkShot', () => {
      * correct work as a problem, and implied that elsewhere a narrator would be
      * performed on camera.
      */
-    const warnings = checkShot(shot({ model: KLING.id, voiceover: 'A line.' }));
+    const warnings = checkShot(shot({ model: KLING.id, voiceover: 'A line.', media: [{ id: 'f', role: 'firstFrame', kind: 'image' }] }));
     expect(warnings).toEqual([]);
   });
 
@@ -159,8 +162,15 @@ describe('checkShot', () => {
     expect(warnings.some(w => w.message.includes('caps a clip at 10s'))).toBe(true);
   });
 
+  it('says when the last frame rides as an unnamed reference, and when a model has no picture', () => {
+    const lastOnly = checkShot(shot({ model: SEEDANCE.id, media: [{ id: 'a', role: 'lastFrame', kind: 'image' }] }));
+    expect(lastOnly.map(w => w.message).join(' ')).toContain('Add "@Image1 is the last frame" to the prompt');
+    const none = checkShot(shot({ model: KLING.id }));
+    expect(none.map(w => w.message).join(' ')).toContain('needs a picture to start from');
+  });
+
   it('does not warn about a length inside the cap', () => {
-    expect(checkShot(shot({ model: KLING.id, durationSec: 10 }))).toEqual([]);
+    expect(checkShot(shot({ model: KLING.id, durationSec: 10, media: [{ id: 'f', role: 'firstFrame', kind: 'image' }] }))).toEqual([]);
   });
 
   /** The warnings are advice, not a gate — see the note on `ShotWarning`. */
