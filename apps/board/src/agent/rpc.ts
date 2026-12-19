@@ -86,7 +86,7 @@ function bounds(m: { xywh?: string }): { x: number; y: number; w: number; h: num
 }
 import {
   allModels, aspectFor, checkShot, creditConversion, effectiveModel, estimateShotCredits, findModel,
-  generationMedia, generationTag, inputModesOf, unnamedFrame, droppedByFirstFrame, plannedSeconds, resolutionFor, setCreditConversion, setModelCatalogue,
+  generationMedia, generationTag, inputModesOf, inputProblems, plannedSeconds, resolutionFor, setCreditConversion, setModelCatalogue,
   type ModelCaps,
 } from '../shot/models';
 import {
@@ -1854,18 +1854,18 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       const notReady = picked.sent.find(m => !(m.url || m.src));
       if (notReady) return fail('reference_not_ready', `${notReady.tag || notReady.name || 'A reference'} has no file yet. Wait for it to finish uploading, or remove it.`);
       const sent = picked.sent.map(m => ({ ...m }));
-      // A frame the model only gets as a reference image, never named in the
-      // prompt: refused before anything is charged (the card shows the same).
-      const unnamed = unnamedFrame(shot, caps);
-      if (unnamed) return fail('frame_not_in_prompt', unnamed);
-      const dropped = droppedByFirstFrame(shot, caps);
-      if (dropped) return fail('references_ignored', dropped);
+      // Everything on the card is sent as shown, or refused here before any
+      // charge with the same words the card shows (`inputProblems`).
+      const problem = inputProblems(shot, caps)[0];
+      if (problem) return fail(problem.reason, problem.message);
 
       const images = sent.filter(m => m.kind === 'image');
       const videos = sent.filter(m => m.kind === 'video');
       const audios = sent.filter(m => m.kind === 'audio');
       const sync = audios.find(m => m.role === 'narration' || m.role === 'dialogue');
-      if ((caps?.maxRefAudios && audios.length > caps.maxRefAudios) || (caps?.maxRefVideos && videos.length > caps.maxRefVideos) || (caps?.maxRefImages && images.length > caps.maxRefImages)) return fail('too_many_references', 'Remove excess references to fit the selected model before generating.');
+      // The same ceilings the card warns about (0 is a real answer: none taken).
+      const over = (max: number | undefined, n: number) => typeof max === 'number' && n > max;
+      if (over(caps?.maxRefAudios, audios.length) || over(caps?.maxRefVideos, videos.length) || over(caps?.maxRefImages, images.length)) return fail('too_many_references', 'Remove excess references to fit the selected model before generating.');
       if (audios.length && !caps?.maxRefAudios) return fail('unsupported_reference', 'This model cannot accept audio references. Choose an audio-reference model before generating.');
       if (videos.length && !caps?.maxRefVideos) return fail('unsupported_reference', 'This model cannot accept video references.');
       if (audios.filter(m => m.role === 'narration' || m.role === 'dialogue').length > 1) return fail('ambiguous_audio', 'Choose one narration or dialogue sync track per shot.');

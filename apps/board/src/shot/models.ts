@@ -580,13 +580,6 @@ export function checkShot(
   }
 
   for (const m of shot.media) {
-    if (m.role === 'lastFrame' && !caps.supportsLastFrame) {
-      out.push({
-        mediaId: m.id,
-        message: `${caps.label} has no end-frame input, so this last frame will be ignored. `
-          + 'Use a model that supports one, or make it a plain reference.',
-      });
-    }
     // With a known clip count, the ceiling warning below says it better.
     if (m.role === 'motionRef' && caps.maxRefVideos === undefined && !caps.usesReferenceTags) {
       out.push({
@@ -646,7 +639,8 @@ export function checkShot(
     // `undefined` ⇒ an older parent that never sent the ceilings. Say nothing
     // rather than invent one; 0 is a real answer and does get warned about.
     if (typeof max !== 'number') continue;
-    const of = shot.media.filter(m => m.kind === kind);
+    // What is SENT (sound effects and music are the edit's, never the model's).
+    const of = generationMedia(shot, caps).sent.filter(m => m.kind === kind);
     if (of.length <= max) continue;
     const dropped = of.slice(max);
     out.push({
@@ -671,10 +665,7 @@ export function checkShot(
 
   // The prompt is sent exactly as written (19 Dec 2026), so nothing the card
   // does not show may be assumed: same check the Generate request refuses on.
-  const unnamed = unnamedFrame(shot, caps);
-  if (unnamed) out.push({ message: unnamed });
-  const dropped = droppedByFirstFrame(shot, caps);
-  if (dropped) out.push({ message: dropped });
+  for (const p of inputProblems(shot, caps)) out.push({ message: p.message });
   const picture = needsPicture(shot, caps);
   if (picture) out.push({ message: picture });
 
@@ -689,51 +680,111 @@ type ShotText = {
 };
 
 /**
- * A FIRST OR LAST FRAME THE MODEL ONLY GETS AS A REFERENCE IMAGE, and the
- * prompt never says what it is. Muse takes every frame as a reference image;
- * Seedance does when the shot sends its narration/dialogue track (that forces
- * reference mode) or a last frame without a first. Elsewhere a frame goes in
- * the model's own first/last-frame field and needs no mention. Returns the
- * message, or '' when there is nothing to fix.
+ * HOW EACH MODEL TAKES A BOARD SHOT'S INPUTS — what the server's `buildInput`
+ * actually sends (checked model by model, on the server's side, by
+ * Voidspace-Website main/composables/studio/board-shot-delivery.test.ts):
+ *
+ *   refsAll        Muse: frames, images, videos, audio all ride as references;
+ *                  a frame must be named in the prompt ("@Image1 is the first frame").
+ *   seedance       first (+ last) frame alone: their own fields. With anything
+ *                  else (images, video, audio, narration) or a last frame without
+ *                  a first, everything rides as references, frames named.
+ *   firstOrRefs    Grok: a first frame alone, or references. With references the
+ *                  first frame is one more untagged reference, so it is refused.
+ *   firstOnly      Kling, local models: the first frame and nothing else.
+ *   framesOrRefs   MAGI-2, HappyWan: one side; the card shows the other as kept.
+ *   unsupported    MiniMax H3: the server has no request shape for it.
  */
-export function unnamedFrame(shot: ShotText, caps: ModelCaps | null): string {
-  if (!caps) return '';
+type Delivery = 'refsAll' | 'seedance' | 'firstOrRefs' | 'firstOnly' | 'framesOrRefs' | 'unsupported' | 'unknown';
+
+export function deliveryOf(caps: ModelCaps): Delivery {
+  const id = caps.id;
+  if (id === 'muse/video-2-0') return 'refsAll';
+  if (/^bytedance\/seedance-2/.test(id)) return 'seedance';
+  if (/^grok-imagine/.test(id)) return 'firstOrRefs';
+  if (/^kling\//.test(id) || id.startsWith('local:') || caps.local) return 'firstOnly';
+  if (/^minimax-h3\//.test(id)) return 'unsupported';
+  if (inputModesOf(caps) === 'framesOrRefs') return 'framesOrRefs';
+  return 'unknown';
+}
+
+export type InputProblem = { reason: string; message: string };
+
+/**
+ * EVERYTHING ON THE CARD IS SENT AS SHOWN, OR THIS SAYS WHY NOT. One list for
+ * the card's warnings and the Generate refusal (before any charge), so the two
+ * cannot disagree. Founder, 19 Dec 2026: "show error, dont assume anything".
+ */
+export function inputProblems(shot: ShotText, caps: ModelCaps | null): InputProblem[] {
+  if (!caps) return [];
+  const how = deliveryOf(caps);
+  const label = caps.label;
+  if (how === 'unsupported') {
+    return [{ reason: 'model_not_wired', message: `${label} cannot make a clip from a board shot yet. Pick another model.` }];
+  }
   const sent = generationMedia(shot, caps).sent;
   const first = sent.find(m => m.kind === 'image' && m.role === 'firstFrame');
   const last = sent.find(m => m.kind === 'image' && m.role === 'lastFrame');
-  if (!first && !last) return '';
-  const seedance = /^bytedance\/seedance-2/.test(caps.id);
-  const asReference = caps.id === 'muse/video-2-0'
-    || (seedance && (sent.some(m => m.role === 'narration' || m.role === 'dialogue') || (!!last && !first)));
-  if (!asReference) return '';
-  const text = [shot.action ?? '', shot.camera ?? ''].join(' ');
-  for (const [frame, word] of [[first, 'first'], [last, 'last']] as const) {
-    if (!frame) continue;
-    const tag = referenceTag(caps, sent, frame.id);
-    if (tag && !new RegExp(`${tag}(?!\\d)`).test(text)) {
-      return `This shot has a ${word} frame (${tag}), but its prompt never says so, so ${caps.label} `
-        + `would treat it as an ordinary reference. Add "${tag} is the ${word} frame" to the prompt, `
-        + 'or remove the frame.';
+  const others = sent.filter(m => m !== first && m !== last);
+  const tag = (m: { id: string }) => referenceTag(caps, sent, m.id);
+  const paren = (m: { id: string }) => (tag(m) ? ` (${tag(m)})` : '');
+  const what = (m: { id: string; kind: string; role: string }) =>
+    `the ${m.role === 'narration' ? 'narration' : m.role === 'dialogue' ? 'dialogue track'
+      : m.role === 'lastFrame' ? 'last frame' : `reference ${m.kind === 'image' ? 'image' : m.kind}`}${paren(m)}`;
+  const out: InputProblem[] = [];
+
+  if (how === 'firstOnly') {
+    const ignored = sent.filter(m => m !== first);
+    if (ignored.length) {
+      out.push({
+        reason: 'input_ignored',
+        message: `${label} uses only a first frame, so it would ignore ${ignored.map(what).join(', ')}. `
+          + `Remove ${ignored.length === 1 ? 'it' : 'them'}, or pick a model that takes `
+          + `${ignored.every(m => m === last) ? 'a last frame' : 'references'}.`,
+      });
+    }
+    return out;
+  }
+
+  if (last && !caps.supportsLastFrame) {
+    out.push({
+      reason: 'input_ignored',
+      message: `${label} uses only a first frame, so it would ignore the last frame${paren(last)}. `
+        + 'Remove it, or pick a model that takes a last frame.',
+    });
+  }
+  if (how === 'framesOrRefs' && last && !first) {
+    out.push({
+      reason: 'input_ignored',
+      message: `${label} needs a first frame to use a last frame${paren(last)}. Add a first frame, or remove the last frame.`,
+    });
+  }
+  if (first && how === 'firstOrRefs' && others.length) {
+    out.push({
+      reason: 'frame_or_references',
+      message: `${label} takes a first frame or references, not both: with references, the first frame is just `
+        + 'one more reference and the clip does not open on it. Remove the references, or remove the first frame.',
+    });
+  }
+
+  // A frame that rides as a reference image is only a frame if the prompt says so.
+  const asReference = how === 'refsAll' || (how === 'seedance' && (others.length > 0 || (!!last && !first)));
+  if (asReference) {
+    const text = [shot.action ?? '', shot.camera ?? ''].join(' ');
+    for (const [frame, word] of [[first, 'first'], [last, 'last']] as const) {
+      if (!frame) continue;
+      const t = tag(frame);
+      if (t && !new RegExp(`${t}(?!\\d)`).test(text)) {
+        out.push({
+          reason: 'frame_not_in_prompt',
+          message: `This shot has a ${word} frame (${t}), but its prompt never says so, so ${label} `
+            + `would treat it as an ordinary reference. Add "${t} is the ${word} frame" to the prompt, `
+            + 'or remove the frame.',
+        });
+      }
     }
   }
-  return '';
-}
-
-/**
- * SEEDANCE IN FIRST-FRAME MODE DROPS EVERY REFERENCE. A shot with a first frame
- * (and no narration/dialogue track, which would switch it to reference mode)
- * is sent as frames only, so its other references never reach the model.
- */
-export function droppedByFirstFrame(shot: ShotText, caps: ModelCaps | null): string {
-  if (!caps || !/^bytedance\/seedance-2/.test(caps.id)) return '';
-  const sent = generationMedia(shot, caps).sent;
-  if (!sent.some(m => m.kind === 'image' && m.role === 'firstFrame')) return '';
-  if (sent.some(m => m.role === 'narration' || m.role === 'dialogue')) return '';
-  const dropped = sent.filter(m => m.role !== 'firstFrame' && m.role !== 'lastFrame');
-  if (!dropped.length) return '';
-  const tags = dropped.map(m => referenceTag(caps, sent, m.id)).filter(Boolean);
-  return `${caps.label} starts from the first frame alone and would ignore this shot's other references`
-    + `${tags.length ? ` (${tags.join(', ')})` : ''}. Remove the references, or remove the first frame to use them.`;
+  return out;
 }
 
 /**

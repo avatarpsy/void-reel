@@ -137,8 +137,7 @@ describe('checkShot', () => {
       media: [{ id: 'a', role: 'lastFrame', kind: 'image' }],
     }));
     expect(warnings).toHaveLength(1);
-    expect(warnings[0].mediaId).toBe('a');
-    expect(warnings[0].message).toContain('end-frame');
+    expect(warnings[0].message).toContain('uses only a first frame, so it would ignore the last frame');
   });
 
   it('says nothing about a narration, because a narration is always separate', () => {
@@ -274,8 +273,11 @@ describe('a shot carrying more references than the model takes', () => {
    * note on `ShotWarning` exists to avoid. 0 is a real answer; missing is not.
    */
   it('says nothing when the parent never sent a ceiling', () => {
-    setModelCatalogue([KLING], KLING.id);
-    expect(checkShot(shot({ model: KLING.id, media: img(40) }))).toEqual([]);
+    // A model that takes references (Kling takes only a first frame, which is
+    // its own warning).
+    const noCeiling = { ...SEEDANCE, maxRefImages: undefined };
+    setModelCatalogue([noCeiling], noCeiling.id);
+    expect(checkShot(shot({ model: noCeiling.id, media: img(40) }))).toEqual([]);
   });
 });
 

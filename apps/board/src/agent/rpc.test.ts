@@ -2313,19 +2313,92 @@ describe('board_shot_gen_input · a frame the model only gets as a reference mus
   });
 });
 
-describe('board_shot_gen_input · Seedance with a first frame ignores the other references', () => {
-  it('refuses before any charge, naming the tags, and the card says the same', async () => {
+describe('board_shot_gen_input · Seedance with a first frame and references', () => {
+  it('sends the frame as @Image1 among the references, so the prompt must name it', async () => {
     const created = await call('voidspace:board-add-shots', { titles: ['A'] });
     const shotId = created.shots[0].id;
     await call('voidspace:board-update-shot', { shotId, action: 'She walks in.' });
-    for (const [name, role] of [['first.png', 'firstFrame'], ['a.png', 'reference'], ['b.png', 'reference']]) {
+    for (const [name, role] of [['first.png', 'firstFrame'], ['a.png', 'reference']]) {
       await call('voidspace:board-attach-media', { shotId, url: `https://ex.test/${name}`, kind: 'image', name, role });
     }
     const out = await call('voidspace:board-shot-gen-input', { shotId });
-    expect(out.reason).toBe('references_ignored');
-    expect(out.message).toBe('ByteDance Seedance 2 starts from the first frame alone and would ignore this shot\'s other '
-      + 'references (@Image2, @Image3). Remove the references, or remove the first frame to use them.');
-    const read = await call('voidspace:board-read', {});
-    expect(read.shots[0].warnings).toContain(out.message);
+    expect(out.reason).toBe('frame_not_in_prompt');
+    expect(out.message).toContain('Add "@Image1 is the first frame" to the prompt');
   });
+});
+
+/**
+ * EVERY MODEL × EVERY CARD ITEM (founder, 19 Dec 2026: "some models take first
+ * frame, some take first and last, some take references, so we must handle them
+ * all correctly"). Each item is sent the way the card shows it, or the card
+ * warns AND Generate refuses, before any charge. The server half of this table
+ * (that 'ok' rows really reach the model, and refused rows really would not) is
+ * Voidspace-Website main/composables/studio/board-shot-delivery.test.ts.
+ */
+describe('board_shot_gen_input · every model, every card item', () => {
+  const base = { ...SEEDANCE, textOnly: false, inputModes: 'mixed' as const };
+  const caps = (id: string, label: string, over: Partial<ModelCaps>): ModelCaps => ({ ...base, id, label, ...over });
+  const GROK = { supportsLastFrame: false, usesReferenceTags: false, referenceTagSyntax: 'image' as const, maxRefImages: 7, maxRefVideos: 0, maxRefAudios: 0, nativeDialogue: false };
+  const SEED = { supportsLastFrame: true, usesReferenceTags: true, maxRefImages: 9, maxRefVideos: 3, maxRefAudios: 3 };
+  const TAKES_ALL = { supportsLastFrame: true, maxRefImages: 10, maxRefVideos: 5, maxRefAudios: 5, textOnly: true };
+  const MODELS: ModelCaps[] = [
+    caps('grok-imagine/image-to-video', 'xAI Grok Imagine', GROK),
+    caps('grok-imagine-video-1-5-preview', 'xAI Grok Imagine 1.5 (preview)', GROK),
+    caps('bytedance/seedance-2', 'ByteDance Seedance 2', SEED),
+    caps('bytedance/seedance-2-5', 'ByteDance Seedance 2.5', { ...SEED, maxRefImages: 30 }),
+    caps('bytedance/seedance-2-fast', 'ByteDance Seedance 2 Fast', SEED),
+    caps('bytedance/seedance-2-mini', 'ByteDance Seedance 2 Mini', SEED),
+    caps('minimax-h3/text-to-video', 'MiniMax H3 (Hailuo 03)', { supportsLastFrame: false, usesReferenceTags: false, maxRefImages: 9, maxRefVideos: 0, maxRefAudios: 0 }),
+    caps('kling/v2-5-turbo-image-to-video-pro', 'Kling 2.5 Turbo Pro', { supportsLastFrame: false, usesReferenceTags: false, maxRefImages: 1, maxRefVideos: 0, maxRefAudios: 0, nativeDialogue: false, nativeAudio: false }),
+    caps('sand-ai/magi-2', 'MAGI-2', { ...TAKES_ALL, usesReferenceTags: false, inputModes: 'framesOrRefs' }),
+    caps('alibaba/happywan', 'HappyWan', { ...TAKES_ALL, usesReferenceTags: false, inputModes: 'framesOrRefs' }),
+    caps('muse/video-2-0', 'Meta Muse Video 2', { ...TAKES_ALL, usesReferenceTags: true }),
+    caps('local:node/wan', 'Wan (local)', { supportsLastFrame: true, usesReferenceTags: false, maxRefImages: 1, maxRefVideos: 0, maxRefAudios: 0, local: { nodeName: 'node', ready: true } as ModelCaps['local'] }),
+  ];
+  type Item = [kind: string, role: string];
+  const F: Item = ['image', 'firstFrame']; const L: Item = ['image', 'lastFrame']; const R: Item = ['image', 'reference'];
+  const V: Item = ['video', 'reference']; const A: Item = ['audio', 'reference']; const S: Item = ['audio', 'narration'];
+  const CASES: Record<string, Item[]> = { F: [F], FL: [F, L], L: [L], R: [R], FR: [F, R], RV: [R, V], RA: [R, A], RS: [R, S], FS: [F, S] };
+  const all = (r: string) => Object.fromEntries(Object.keys(CASES).map(k => [k, r]));
+  const grok = { F: 'ok', FL: 'input_ignored', L: 'input_ignored', R: 'ok', FR: 'frame_or_references', RV: 'too_many_references', RA: 'too_many_references', RS: 'too_many_references', FS: 'frame_or_references' };
+  const seed = all('ok');
+  const framesOrRefs = { ...all('ok'), L: 'input_ignored' };
+  const EXPECTED: Record<string, Record<string, string>> = {
+    'grok-imagine/image-to-video': grok,
+    'grok-imagine-video-1-5-preview': grok,
+    'bytedance/seedance-2': seed, 'bytedance/seedance-2-5': seed, 'bytedance/seedance-2-fast': seed, 'bytedance/seedance-2-mini': seed,
+    'minimax-h3/text-to-video': all('model_not_wired'),
+    'kling/v2-5-turbo-image-to-video-pro': { ...all('input_ignored'), F: 'ok' },
+    'sand-ai/magi-2': framesOrRefs, 'alibaba/happywan': framesOrRefs,
+    'muse/video-2-0': all('ok'),
+    'local:node/wan': { ...all('input_ignored'), F: 'ok' },
+  };
+
+  for (const model of MODELS) {
+    it(`${model.label}: each item is sent as the card shows, or warned about and refused`, async () => {
+      setModelCatalogue(MODELS, model.id);
+      for (const [name, items] of Object.entries(CASES)) {
+        const add = await call('voidspace:board-add-shots', { titles: [name] });
+        const shotId = add.shots[0].id;
+        await call('voidspace:board-set-shot-model', { shotId, model: model.id });
+        // Frames are named in the prompt, so naming is never the reason here.
+        const action = name === 'L' ? '@Image1 is the last frame.' : '@Image1 is the first frame. @Image2 is the last frame.';
+        await call('voidspace:board-update-shot', { shotId, action });
+        for (const [i, [kind, role]] of items.entries()) {
+          await call('voidspace:board-attach-media', {
+            shotId, url: `https://ex.test/${name}-${i}.${kind === 'image' ? 'png' : kind === 'video' ? 'mp4' : 'mp3'}`,
+            kind, name: `${name}-${i}`, role, ...(kind !== 'image' ? { durationSec: 5 } : {}),
+          });
+        }
+        const out = await call('voidspace:board-shot-gen-input', { shotId });
+        const read = await call('voidspace:board-read', {});
+        const warnings: string[] = read.shots.find((s: any) => s.id === shotId).warnings;
+        const got = out.ok ? 'ok' : out.reason;
+        expect(`${name}: ${got}`).toBe(`${name}: ${EXPECTED[model.id][name]}`);
+        // The card and the request agree: warned iff refused.
+        expect(`${name}: ${warnings.length > 0}`).toBe(`${name}: ${!out.ok}`);
+        await call('voidspace:board-delete-shot', { shotId }).catch(() => {});
+      }
+    });
+  }
 });
