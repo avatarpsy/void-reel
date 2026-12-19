@@ -2213,3 +2213,55 @@ describe('save state on agent edits', () => {
       .toMatchObject({ saved: false, warning: UNSAVED_WARNING });
   });
 });
+
+describe('board_shot_gen_input · the card prompt is the prompt', () => {
+  /**
+   * Founder's rule, 19 Dec 2026: "shot card prompt must go to models, thats
+   * it." The payload used to append a reference legend ("@Image1 is psy,
+   * character") and every media note, neither of which is on the card.
+   */
+  it('sends action then camera, with no legend and no notes appended', async () => {
+    setModelCatalogue([{ ...SEEDANCE, maxRefAudios: 3 }], SEEDANCE.id);
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = created.shots[0].id;
+    await call('voidspace:board-update-shot', {
+      shotId, action: '@Image1 turns to the window.', camera: 'Slow push in.',
+    });
+    await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/psy.png', kind: 'image', name: 'psy.png',
+      role: 'reference', tag: 'psy', refKind: 'character', note: 'keep the beard',
+    });
+    await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/voice.mp3', kind: 'audio', name: 'voice.mp3',
+      role: 'reference', tag: 'psy-voice', note: 'calm', durationSec: 5,
+    });
+
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.error ?? out.message, JSON.stringify(out)).toBeUndefined();
+    expect(out.prompt).toBe('@Image1 turns to the window. Slow push in.');
+    expect(out.prompt).not.toContain('psy,');
+    expect(out.prompt).not.toContain('keep the beard');
+  });
+
+  it('numbers the references the way the digest tags them, in the order they are sent', async () => {
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = created.shots[0].id;
+    await call('voidspace:board-update-shot', { shotId, action: 'She walks in.' });
+    // Stored reference first, first frame second: the model still gets the
+    // first frame first, so it must be the one the card calls @Image1.
+    await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/ref.png', kind: 'image', name: 'ref.png', role: 'reference',
+    });
+    const res = await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/first.png', kind: 'image', name: 'first.png', role: 'firstFrame',
+    });
+    const media = res.shots[0].media as Array<{ name: string; promptTag: string }>;
+    expect(media.find(m => m.name === 'first.png')!.promptTag).toBe('@Image1');
+    expect(media.find(m => m.name === 'ref.png')!.promptTag).toBe('@Image2');
+
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.referenceUrls[0]).toContain('first.png');
+    expect(out.referenceUrls[1]).toContain('ref.png');
+    expect(out.prompt).toBe('She walks in.');
+  });
+});

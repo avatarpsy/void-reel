@@ -62,21 +62,6 @@ import {
  *  value nothing downstream knows how to read. */
 const TAKE_SOURCES = new Set(['generated', 'recorded', 'uploaded', 'imported']);
 
-/**
- * The order a model receives references in.
- *
- * Kept identical to compile's and the card's, because the positional tags
- * (`@Image1`, `@Image2`) are numbered from it. Three copies of this list is two
- * too many, but they are in three packages that do not import each other; the
- * test that matters is that a shot's legend and its array agree, which is
- * asserted where the legend is built.
- */
-const GEN_ROLE_ORDER: MediaRole[] = [
-  'narration', 'dialogue',
-  'firstFrame', 'lastFrame', 'motionRef',
-  'background', 'figure', 'inset', 'logo', 'texture',
-  'reference', 'sfx', 'bgm',
-];
 import { allBlocks, findBlock, searchBlocks, setBlockCatalogue } from '../shot/blocks';
 import { resolveCanvasMedia } from '../shot/canvas-drop';
 import { defaultRole } from '../shot/drop';
@@ -101,7 +86,7 @@ function bounds(m: { xywh?: string }): { x: number; y: number; w: number; h: num
 }
 import {
   allModels, aspectFor, checkShot, creditConversion, effectiveModel, estimateShotCredits, findModel,
-  inputModesOf, plannedSeconds, referenceTag, resolutionFor, setCreditConversion, setModelCatalogue,
+  generationMedia, generationTag, inputModesOf, plannedSeconds, resolutionFor, setCreditConversion, setModelCatalogue,
   type ModelCaps,
 } from '../shot/models';
 import {
@@ -596,7 +581,7 @@ function fullDigest(board: MountedBoard, shotIds?: readonly string[]) {
             // it cannot write a motion prompt that mentions it.
             tag: m.tag,
             refKind: m.refKind,
-            promptTag: referenceTag(caps, s.media, m.id),
+            promptTag: generationTag(s, caps, m.id),
             // The user's direction, verbatim — the agent must not paraphrase or
             // overwrite it, so it has to be able to read it.
             note: m.note,
@@ -1853,41 +1838,22 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       }
 
       /**
-       * REFERENCES IN THE ORDER THE MODEL RECEIVES THEM.
+       * REFERENCES IN THE ORDER THE MODEL RECEIVES THEM, and frames or
+       * references for a 'framesOrRefs' model (MAGI-2): `generationMedia`, the
+       * same function the card's tiles, the media inspector and the digest take
+       * their @-tags from. The prompt is sent as written (no legend), so a tag
+       * on the card must be the slot the model actually gets.
        *
-       * Identical to compile's ordering, because the positional tags are
-       * numbered from it — a legend that disagrees with the array is worse than
-       * no legend, since the prompt then names the wrong picture confidently.
+       * The scene's narration or dialogue still rides in frames mode: it sizes
+       * the clip and keeps it silent under the recording.
        */
-      const ordered = [...shot.media]
-        .map(m => ({ ...m }))
-        .filter(m => !['sfx', 'bgm'].includes(m.role) && (m.url || m.src))
-        .sort((a, b) => GEN_ROLE_ORDER.indexOf(a.role) - GEN_ROLE_ORDER.indexOf(b.role));
-
-      /**
-       * FRAMES OR REFERENCES (5 Dec 2026). A model whose catalogue entry says
-       * `inputModes: 'framesOrRefs'` (MAGI-2) takes a first/last frame OR
-       * references in one request. The shot's own choice (`inputMode`) wins;
-       * unchosen, it resolves the way the card shows it — frames when the shot
-       * holds a frame, else references — and is sent explicitly, so the server
-       * never has to guess. A model that mixes them keeps the old behaviour
-       * unless the shot chose. The scene's narration or dialogue still rides in
-       * frames mode: it sizes the clip and keeps it silent under the recording.
-       */
-      const isFrame = (role: string) => role === 'firstFrame' || role === 'lastFrame';
-      const isSync = (role: string) => role === 'narration' || role === 'dialogue';
-      const chosen = (shot as { inputMode?: string }).inputMode;
-      const framesOrRefs = (caps as { inputModes?: string } | null)?.inputModes === 'framesOrRefs';
-      const inputMode: 'frames' | 'refs' | undefined = chosen === 'frames' || chosen === 'refs'
-        ? chosen
-        : framesOrRefs && ordered.length
-          ? (ordered.some(m => isFrame(m.role)) ? 'frames' : 'refs')
-          : undefined;
-      const sent = inputMode === 'frames'
-        ? ordered.filter(m => isFrame(m.role) || isSync(m.role))
-        : inputMode === 'refs'
-          ? ordered.filter(m => !isFrame(m.role))
-          : ordered;
+      const picked = generationMedia(shot, caps);
+      const inputMode = picked.inputMode;
+      // A reference with no file yet (still uploading) is refused rather than
+      // dropped: dropping it would renumber every tag after it.
+      const notReady = picked.sent.find(m => !(m.url || m.src));
+      if (notReady) return fail('reference_not_ready', `${notReady.tag || notReady.name || 'A reference'} has no file yet. Wait for it to finish uploading, or remove it.`);
+      const sent = picked.sent.map(m => ({ ...m }));
 
       const images = sent.filter(m => m.kind === 'image');
       const videos = sent.filter(m => m.kind === 'video');
@@ -1901,23 +1867,18 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
       if (audios.some(m => !((m.outSec ?? m.durationSec ?? 0) > (m.inSec ?? 0)))) return fail('unmeasured_audio', 'Measure the audio and set a valid trim window before generating.');
       await Promise.all(sent.map(async media => { media.url = await providerReference(board.std, media.url || media.src); }));
 
-      // Only for models that read tags — for the rest it is noise that the model
-      // will try to render as words on screen.
-      const legend = caps?.usesReferenceTags
-        ? sent
-            .map(m => {
-              const tag = referenceTag(caps, sent, m.id);
-              const what = [m.tag, m.refKind].filter(Boolean).join(', ');
-              return tag && what ? `${tag} is ${what}` : '';
-            })
-            .filter(Boolean)
-            .join('. ')
-        : '';
-
-      // The user's own direction for a reference, verbatim. It is the one part
-      // of a prompt nobody else can write, so it must not be paraphrased away.
-      const notes = sent.map(m => m.note?.trim()).filter(Boolean).join(' ');
-
+      /**
+       * THE CARD'S PROMPT IS THE PROMPT (founder's rule, 19 Dec 2026): "shot
+       * card prompt must go to models, thats it."
+       *
+       * This used to append a reference legend ("@Image1 is psy, character.
+       * @Audio1 is psy-voice, character") and every attached media's note. None
+       * of that is on the card, so the user could not see or fix it, and it
+       * could contradict what they wrote. The model now gets exactly the shot's
+       * written text (action, then camera). A reference is pointed at by
+       * writing its tag in the prompt, the tag the card shows on the media.
+       * The server sends it verbatim too (`verbatimPrompt` on the request).
+       */
       /**
        * WHETHER THE MODEL SPEAKS — a fact about the MODEL, not a per-shot
        * setting the user has to find and remember.
@@ -1948,7 +1909,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         ok: true as const,
         shotId,
         title: shot.title,
-        prompt: [written, legend, notes].filter(Boolean).join(' '),
+        prompt: written,
         // FULL QUALITY. The card draws the display variant; a generation must
         // be given the master or the output is built from a thumbnail.
         referenceUrls: images.map(m => m.url || m.src),

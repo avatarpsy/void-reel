@@ -803,6 +803,60 @@ export function sentMedia<T extends { kind: string; role: string }>(
   });
 }
 
+/**
+ * THE ORDER A MODEL RECEIVES A SHOT'S REFERENCES IN, and so the order the
+ * `@Image1` / `@Audio1` tags are numbered from.
+ */
+export const GENERATION_ROLE_ORDER: readonly string[] = [
+  'narration', 'dialogue',
+  'firstFrame', 'lastFrame', 'motionRef',
+  'background', 'figure', 'inset', 'logo', 'texture',
+  'reference', 'sfx', 'bgm',
+];
+
+/**
+ * EXACTLY THE MEDIA A GENERATION SENDS, IN THE ORDER IT SENDS THEM.
+ *
+ * One rule for the Generate request (`voidspace:board-shot-gen-input`) and for
+ * every tag the card, the media inspector and the agent's digest show. Since
+ * 19 Dec 2026 the prompt goes to the model exactly as written on the card (no
+ * legend is added), so the tag a tile shows must be the slot the model really
+ * gets, or "@Image2 walks in" points at the wrong picture.
+ *
+ * `inputMode` is what the request carries: the shot's own choice wins; unchosen
+ * on a frames-or-references model it resolves the way the card shows it.
+ */
+export function generationMedia<T extends { id: string; kind: string; role: string }>(
+  shot: { inputMode?: string; media: ReadonlyArray<T> },
+  caps: ModelCaps | null,
+): { inputMode: CardInputMode | undefined; sent: T[] } {
+  const ordered = shot.media
+    .filter(m => m.role !== 'sfx' && m.role !== 'bgm')
+    .sort((a, b) => GENERATION_ROLE_ORDER.indexOf(a.role) - GENERATION_ROLE_ORDER.indexOf(b.role));
+  const isSync = (role: string) => role === 'narration' || role === 'dialogue';
+  const chosen = shot.inputMode;
+  const inputMode: CardInputMode | undefined = chosen === 'frames' || chosen === 'refs'
+    ? chosen
+    : inputModesOf(caps) === 'framesOrRefs' && ordered.length
+      ? (ordered.some(m => isFrameRole(m.role)) ? 'frames' : 'refs')
+      : undefined;
+  const sent = inputMode === 'frames'
+    ? ordered.filter(m => isFrameRole(m.role) || isSync(m.role))
+    : inputMode === 'refs'
+      ? ordered.filter(m => !isFrameRole(m.role))
+      : ordered;
+  return { inputMode, sent };
+}
+
+/** The tag the model will know this media by, '' when it is not sent or the model reads no tags. */
+export function generationTag(
+  shot: { inputMode?: string; media: ReadonlyArray<{ id: string; kind: string; role: string }> },
+  caps: ModelCaps | null,
+  mediaId: string,
+): string {
+  return referenceTag(caps, generationMedia(shot, caps).sent, mediaId);
+}
+
 /** Seconds offered as chips. The model's own list, or a short spread of its range. */
 export function lengthChoices(caps: ModelCaps | null): number[] {
   if (!caps) return [4, 5, 6, 8, 10];
