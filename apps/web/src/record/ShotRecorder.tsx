@@ -921,11 +921,11 @@ export const ShotRecorder: React.FC = () => {
               <div className="vsr-head__text">
                 <h2 className="vsr-h">{fromLastTime ? "Recordings on this device" : "Takes"}</h2>
                 <p className="vsr-sub">
-                  {fromLastTime
-                    ? "From last time. Save one to Voidspace to use it on this shot."
-                    : takes.length
-                      ? "Kept on this device only. Save one to Voidspace to use it on this shot."
-                      : "Removed from this device now that it is saved."}
+                  {!takes.length
+                    ? "Removed from this device now that it is saved."
+                    : fromLastTime
+                      ? "From last time. Save one to Voidspace to use it on this shot."
+                      : "Kept on this device only. Save one to Voidspace to use it on this shot."}
                 </p>
               </div>
               <button
