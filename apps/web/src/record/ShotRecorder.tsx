@@ -146,6 +146,8 @@ export const ShotRecorder: React.FC = () => {
   /** The takes list opened by itself because earlier takes were found. */
   const [fromLastTime, setFromLastTime] = useState(false);
   /** "Record on your phone": nothing yet, on its way, or the board's answer. */
+  /** "Saved" after a take lands on the shot: the review closes, so say where it went. */
+  const [savedNote, setSavedNote] = useState("");
   const [phone, setPhone] = useState<{ state: "idle" | "sending" | "done"; ok?: boolean; message?: string }>({
     state: "idle",
   });
@@ -407,6 +409,7 @@ export const ShotRecorder: React.FC = () => {
       return;
     }
     setMessage("");
+    setSavedNote("");
     setDevicesOpen(false);
     setEditingLines(false);
     setView("camera");
@@ -513,6 +516,7 @@ export const ShotRecorder: React.FC = () => {
     // On the shot: the copy on this device is no longer needed.
     patchUpload(t.id, { phase: "done", progress: 1 });
     setSavedTakes((s) => [t, ...s.filter((x) => x.id !== t.id)]);
+    setSavedNote(`${label} is saved and on this shot.`);
     if (selectedId === t.id) backToCamera();
     await deleteTake(t.id).catch(() => {});
     await refreshTakes();
@@ -692,6 +696,15 @@ export const ShotRecorder: React.FC = () => {
           <Icon d={I.close} />
         </button>
       </header>
+
+      {savedNote && (
+        <div role="status" className="shot__note shot__note--ok">
+          <span>{savedNote}</span>
+          <button type="button" className="vsr-link" onClick={() => setSavedNote("")}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {phone.state === "done" && phone.message && (
         <div role="status" className={`shot__note ${phone.ok ? "shot__note--ok" : "shot__note--warn"}`}>
