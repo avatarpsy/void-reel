@@ -27,6 +27,11 @@ export default [
         ImageBitmap: "readonly",
         OffscreenCanvas: "readonly",
         OffscreenCanvasRenderingContext2D: "readonly",
+        // DOM type names the recorder core uses (src/record/core).
+        CanvasImageSource: "readonly",
+        Transferable: "readonly",
+        BlobPart: "readonly",
+        MediaDeviceKind: "readonly",
         React: "readonly",
         JSX: "readonly",
       },

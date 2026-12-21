@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aspectToRecorder, isFromParent, readInit, readParams, readPhoneResult, readTakeResult } from "./protocol";
+import { isFromParent, readInit, readParams, readPhoneResult, readTakeResult, shotAspect } from "./protocol";
 
 describe("shot recorder protocol", () => {
   it("reads the shot from the url", () => {
@@ -57,12 +57,13 @@ describe("shot recorder protocol", () => {
     expect(readInit({ type: "voidspace:recorder-init", shotId: "s1", script: long }, "s1")!.script.length).toBe(4000);
   });
 
-  it("maps shot aspects to recorder shapes", () => {
-    expect(aspectToRecorder("9:16")).toMatchObject({ aspect: "9:16", ratio: 9 / 16 });
-    expect(aspectToRecorder("16:9").aspect).toBe("16:9");
-    expect(aspectToRecorder("1080x1920").aspect).toBe("9:16");
-    expect(aspectToRecorder("2.39:1")).toMatchObject({ aspect: "project", targetAspect: 2.39 });
-    expect(aspectToRecorder("")).toEqual({ aspect: "project", ratio: null });
-    expect(aspectToRecorder("nonsense")).toEqual({ aspect: "project", ratio: null });
+  it("reads the shot's frame shape", () => {
+    expect(shotAspect("9:16")).toBe(9 / 16);
+    expect(shotAspect("16:9")).toBe(16 / 9);
+    expect(shotAspect("1080x1920")).toBe(9 / 16);
+    expect(shotAspect("4:5")).toBe(4 / 5);
+    expect(shotAspect("2.39:1")).toBeCloseTo(2.39);
+    expect(shotAspect("")).toBeNull();
+    expect(shotAspect("nonsense")).toBeNull();
   });
 });
