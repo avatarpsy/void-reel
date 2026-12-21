@@ -142,5 +142,5 @@
   .vsr-thumb { width: 100%; }
   .vsr-actions .vsr-btn { flex: 1; }
   .vsr-actions .vsr-btn--danger { margin-left: 0; }
-  .vsr-chip { left: 12px; bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+  .vsr-chip { left: 50%; transform: translateX(-50%); bottom: auto; top: calc(64px + env(safe-area-inset-top, 0px)); }
 }
