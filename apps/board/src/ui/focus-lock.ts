@@ -49,6 +49,13 @@
 /** A note's own box on the board, in model units. */
 export interface FramedBounds { x: number; y: number; w: number; h: number }
 
+/**
+ * Below this pane width (a phone) a document is READ at the phone's width:
+ * the page reflows to the screen at 100% instead of an 800px page shrunk to
+ * 7px text. See document-focus `reflow`.
+ */
+export const NARROW_PANE = 700;
+
 const PAD = { top: 72, side: 48, bottom: 48 };
 
 /**
@@ -165,6 +172,12 @@ export function frameCanvasOn(
      * gesture that leaves a full-screen photo on a phone).
      */
     onZoomOutPastFloor?: () => void;
+    /**
+     * Opened at a spot on the page (a double-clicked word), not at its top:
+     * the reader already has the wheel, so the page is not pulled up to its
+     * first line while it settles.
+     */
+    atSpot?: boolean;
   } = {},
 ): () => void {
   const bounds = opts.bounds;
@@ -185,7 +198,7 @@ export function frameCanvasOn(
    * top of the window however the page grows. The first wheel or pointer
    * hands control over, and from then on this only clamps.
    */
-  let reading = false;
+  let reading = !!opts.atSpot;
   /** Is the page as small as it may be? Set by every correction. */
   let atFloor = false;
 
@@ -243,7 +256,8 @@ export function frameCanvasOn(
         }
       }
 
-      const dx = overflow(rect.left, rect.right, win.left, win.right, PAD.side, PAD.side);
+      const side = win.width < NARROW_PANE ? 16 : PAD.side;
+      const dx = overflow(rect.left, rect.right, win.left, win.right, side, side);
       /**
        * On the way in, the FIRST line — not wherever the flight happened to
        * stop. `focusOnBounds` frames the note's `xywh`, which is shorter than

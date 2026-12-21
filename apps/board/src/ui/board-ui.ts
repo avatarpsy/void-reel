@@ -780,9 +780,9 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
    * focus mode is already open, where a double-click selects a word as usual.
    * An empty sticky note keeps its double-click-to-type.
    */
-  const onWidgetDblClick = (e: MouseEvent) => {
+  const onWidgetDblClick = (e: MouseEvent, target: EventTarget | null = e.target) => {
     if (e.button !== 0 || document.documentElement.dataset.focusMode) return;
-    const t = e.target as HTMLElement | null;
+    const t = target as HTMLElement | null;
     if (t?.closest('input, textarea, button, [data-act]')) return;
     const script = t?.closest<HTMLElement>('voidspace-screenplay');
     if (script) {
@@ -796,9 +796,30 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     e.preventDefault(); e.stopPropagation();
     // Drop the word the first click may have selected inside the note.
     document.getSelection()?.removeAllRanges();
-    requestOpenDocument(id);
+    // Opened where it was clicked: reading, you double-click the word you
+    // want to change, and the page must not jump to its top (founder, 4 Nov 2026).
+    requestOpenDocument(id, { at: { x: e.clientX, y: e.clientY } });
   };
   document.addEventListener('dblclick', onWidgetDblClick, true);
+
+  /**
+   * A DOUBLE TAP, measured here. iOS Safari does not reliably turn two taps
+   * into a `dblclick`, so on an iPhone a double-tap on a document could do
+   * nothing at all. Two touch-ups within 350 ms and 30 px of each other open
+   * it the same way; the `focusMode` check stops the dblclick that may follow
+   * from opening it twice.
+   */
+  let lastTap: { t: number; x: number; y: number } | null = null;
+  const onTouchUp = (e: PointerEvent) => {
+    if (e.pointerType !== 'touch' || !e.isPrimary) return;
+    const now = performance.now();
+    const prev = lastTap;
+    lastTap = { t: now, x: e.clientX, y: e.clientY };
+    if (!prev || now - prev.t > 350 || Math.hypot(e.clientX - prev.x, e.clientY - prev.y) > 30) return;
+    lastTap = null;
+    onWidgetDblClick(new MouseEvent('dblclick', { clientX: e.clientX, clientY: e.clientY, button: 0 }), e.target);
+  };
+  document.addEventListener('pointerup', onTouchUp, true);
 
   syncSend();
   // The catalogue arrives after paint, and no model means no price — so the
@@ -812,6 +833,7 @@ export function installBoardUi(board: MountedBoard, container: HTMLElement): () 
     zoomSub?.unsubscribe?.();
     stopLabels();
     document.removeEventListener('dblclick', onWidgetDblClick, true);
+    document.removeEventListener('pointerup', onTouchUp, true);
     stopModels();
     stopFullscreenWatch();
     document.removeEventListener(SPACE_MOUSE_EVENT, onMouseState);

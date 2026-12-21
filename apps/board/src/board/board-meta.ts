@@ -128,7 +128,11 @@ export function readBlockMeta(doc: Y.Doc, blockId: string): BlockMeta | undefine
  */
 export function writeBlockMeta(doc: Y.Doc, blockId: string, patch: BlockMeta): void {
   const m = map(doc);
-  m.set(blockId, { ...(m.get(blockId) ?? {}), ...patch });
+  // Never store an `undefined` field: Yjs keeps it, and the shared-board check
+  // on the server refused the whole board ("canvas structure is incomplete").
+  const next: Record<string, unknown> = { ...(m.get(blockId) ?? {}), ...patch };
+  for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key];
+  m.set(blockId, next as BlockMeta);
 }
 
 export function deleteBlockMeta(doc: Y.Doc, blockId: string): void {

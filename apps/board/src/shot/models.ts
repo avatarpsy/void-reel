@@ -507,6 +507,9 @@ export function checkShot(
     voiceover: string;
     composition?: string;
     compositionVars?: Record<string, string>;
+    action?: string;
+    camera?: string;
+    inputMode?: string;
     media: Array<{ id: string; role: string; kind: string }>;
   },
 ): ShotWarning[] {
@@ -577,13 +580,6 @@ export function checkShot(
   }
 
   for (const m of shot.media) {
-    if (m.role === 'lastFrame' && !caps.supportsLastFrame) {
-      out.push({
-        mediaId: m.id,
-        message: `${caps.label} has no end-frame input, so this last frame will be ignored. `
-          + 'Use a model that supports one, or make it a plain reference.',
-      });
-    }
     // With a known clip count, the ceiling warning below says it better.
     if (m.role === 'motionRef' && caps.maxRefVideos === undefined && !caps.usesReferenceTags) {
       out.push({
@@ -643,7 +639,8 @@ export function checkShot(
     // `undefined` ⇒ an older parent that never sent the ceilings. Say nothing
     // rather than invent one; 0 is a real answer and does get warned about.
     if (typeof max !== 'number') continue;
-    const of = shot.media.filter(m => m.kind === kind);
+    // What is SENT (sound effects and music are the edit's, never the model's).
+    const of = generationMedia(shot, caps).sent.filter(m => m.kind === kind);
     if (of.length <= max) continue;
     const dropped = of.slice(max);
     out.push({
@@ -666,7 +663,142 @@ export function checkShot(
     });
   }
 
+  // The prompt is sent exactly as written (19 Dec 2026), so nothing the card
+  // does not show may be assumed: same check the Generate request refuses on.
+  for (const p of inputProblems(shot, caps)) out.push({ message: p.message });
+  const picture = needsPicture(shot, caps);
+  if (picture) out.push({ message: picture });
+
   return out;
+}
+
+type ShotText = {
+  action?: string;
+  camera?: string;
+  inputMode?: string;
+  media: ReadonlyArray<{ id: string; role: string; kind: string }>;
+};
+
+/**
+ * HOW EACH MODEL TAKES A BOARD SHOT'S INPUTS — what the server's `buildInput`
+ * actually sends (checked model by model, on the server's side, by
+ * Voidspace-Website main/composables/studio/board-shot-delivery.test.ts):
+ *
+ *   refsAll        Muse: frames, images, videos, audio all ride as references;
+ *                  a frame must be named in the prompt ("@Image1 is the first frame").
+ *   seedance       first (+ last) frame alone: their own fields. With anything
+ *                  else (images, video, audio, narration) or a last frame without
+ *                  a first, everything rides as references, frames named.
+ *   firstOrRefs    Grok: a first frame alone, or references. With references the
+ *                  first frame is one more untagged reference, so it is refused.
+ *   firstOnly      Kling, local models: the first frame and nothing else.
+ *   framesOrRefs   MAGI-2, HappyWan: one side; the card shows the other as kept.
+ *   unsupported    MiniMax H3: the server has no request shape for it.
+ */
+type Delivery = 'refsAll' | 'seedance' | 'firstOrRefs' | 'firstOnly' | 'framesOrRefs' | 'unsupported' | 'unknown';
+
+export function deliveryOf(caps: ModelCaps): Delivery {
+  const id = caps.id;
+  if (id === 'muse/video-2-0') return 'refsAll';
+  if (/^bytedance\/seedance-2/.test(id)) return 'seedance';
+  if (/^grok-imagine/.test(id)) return 'firstOrRefs';
+  if (/^kling\//.test(id) || id.startsWith('local:') || caps.local) return 'firstOnly';
+  if (/^minimax-h3\//.test(id)) return 'unsupported';
+  if (inputModesOf(caps) === 'framesOrRefs') return 'framesOrRefs';
+  return 'unknown';
+}
+
+export type InputProblem = { reason: string; message: string };
+
+/**
+ * EVERYTHING ON THE CARD IS SENT AS SHOWN, OR THIS SAYS WHY NOT. One list for
+ * the card's warnings and the Generate refusal (before any charge), so the two
+ * cannot disagree. Founder, 19 Dec 2026: "show error, dont assume anything".
+ */
+export function inputProblems(shot: ShotText, caps: ModelCaps | null): InputProblem[] {
+  if (!caps) return [];
+  const how = deliveryOf(caps);
+  const label = caps.label;
+  if (how === 'unsupported') {
+    return [{ reason: 'model_not_wired', message: `${label} cannot make a clip from a board shot yet. Pick another model.` }];
+  }
+  const sent = generationMedia(shot, caps).sent;
+  const first = sent.find(m => m.kind === 'image' && m.role === 'firstFrame');
+  const last = sent.find(m => m.kind === 'image' && m.role === 'lastFrame');
+  const others = sent.filter(m => m !== first && m !== last);
+  const tag = (m: { id: string }) => referenceTag(caps, sent, m.id);
+  const paren = (m: { id: string }) => (tag(m) ? ` (${tag(m)})` : '');
+  const what = (m: { id: string; kind: string; role: string }) =>
+    `the ${m.role === 'narration' ? 'narration' : m.role === 'dialogue' ? 'dialogue track'
+      : m.role === 'lastFrame' ? 'last frame' : `reference ${m.kind === 'image' ? 'image' : m.kind}`}${paren(m)}`;
+  const out: InputProblem[] = [];
+
+  if (how === 'firstOnly') {
+    const ignored = sent.filter(m => m !== first);
+    if (ignored.length) {
+      out.push({
+        reason: 'input_ignored',
+        message: `${label} uses only a first frame, so it would ignore ${ignored.map(what).join(', ')}. `
+          + `Remove ${ignored.length === 1 ? 'it' : 'them'}, or pick a model that takes `
+          + `${ignored.every(m => m === last) ? 'a last frame' : 'references'}.`,
+      });
+    }
+    return out;
+  }
+
+  if (last && !caps.supportsLastFrame) {
+    out.push({
+      reason: 'input_ignored',
+      message: `${label} uses only a first frame, so it would ignore the last frame${paren(last)}. `
+        + 'Remove it, or pick a model that takes a last frame.',
+    });
+  }
+  if (how === 'framesOrRefs' && last && !first) {
+    out.push({
+      reason: 'input_ignored',
+      message: `${label} needs a first frame to use a last frame${paren(last)}. Add a first frame, or remove the last frame.`,
+    });
+  }
+  if (first && how === 'firstOrRefs' && others.length) {
+    out.push({
+      reason: 'frame_or_references',
+      message: `${label} takes a first frame or references, not both: with references, the first frame is just `
+        + 'one more reference and the clip does not open on it. Remove the references, or remove the first frame.',
+    });
+  }
+
+  // A frame that rides as a reference image is only a frame if the prompt says so.
+  const asReference = how === 'refsAll' || (how === 'seedance' && (others.length > 0 || (!!last && !first)));
+  if (asReference) {
+    const text = [shot.action ?? '', shot.camera ?? ''].join(' ');
+    for (const [frame, word] of [[first, 'first'], [last, 'last']] as const) {
+      if (!frame) continue;
+      const t = tag(frame);
+      if (t && !new RegExp(`${t}(?!\\d)`).test(text)) {
+        out.push({
+          reason: 'frame_not_in_prompt',
+          message: `This shot has a ${word} frame (${t}), but its prompt never says so, so ${label} `
+            + `would treat it as an ordinary reference. Add "${t} is the ${word} frame" to the prompt, `
+            + 'or remove the frame.',
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * NO PICTURE ON A MODEL THAT NEEDS ONE. Elsewhere a first frame is made (and
+ * charged) from the prompt without asking; a board shot refuses instead
+ * (`verbatimPrompt` in useStudioMediaGenerator). A CONTINUOUS / BRIDGED shot
+ * gets its frame from the previous clip, so it is left alone.
+ */
+export function needsPicture(shot: ShotText, caps: ModelCaps | null): string {
+  if (!caps || isTextOnly(caps)) return '';
+  if (/^\s*(continuous|bridged)\b/i.test(shot.camera ?? '')) return '';
+  if (generationMedia(shot, caps).sent.some(m => m.kind === 'image')) return '';
+  return `${caps.label} needs a picture to start from. Add a first frame or a reference image to this `
+    + 'shot, or pick a model that works from words alone.';
 }
 
 /**
@@ -801,6 +933,60 @@ export function sentMedia<T extends { kind: string; role: string }>(
     if (mode === 'refs') return !isFrameRole(m.role);
     return true;
   });
+}
+
+/**
+ * THE ORDER A MODEL RECEIVES A SHOT'S REFERENCES IN, and so the order the
+ * `@Image1` / `@Audio1` tags are numbered from.
+ */
+export const GENERATION_ROLE_ORDER: readonly string[] = [
+  'narration', 'dialogue',
+  'firstFrame', 'lastFrame', 'motionRef',
+  'background', 'figure', 'inset', 'logo', 'texture',
+  'reference', 'sfx', 'bgm',
+];
+
+/**
+ * EXACTLY THE MEDIA A GENERATION SENDS, IN THE ORDER IT SENDS THEM.
+ *
+ * One rule for the Generate request (`voidspace:board-shot-gen-input`) and for
+ * every tag the card, the media inspector and the agent's digest show. Since
+ * 19 Dec 2026 the prompt goes to the model exactly as written on the card (no
+ * legend is added), so the tag a tile shows must be the slot the model really
+ * gets, or "@Image2 walks in" points at the wrong picture.
+ *
+ * `inputMode` is what the request carries: the shot's own choice wins; unchosen
+ * on a frames-or-references model it resolves the way the card shows it.
+ */
+export function generationMedia<T extends { id: string; kind: string; role: string }>(
+  shot: { inputMode?: string; media: ReadonlyArray<T> },
+  caps: ModelCaps | null,
+): { inputMode: CardInputMode | undefined; sent: T[] } {
+  const ordered = shot.media
+    .filter(m => m.role !== 'sfx' && m.role !== 'bgm')
+    .sort((a, b) => GENERATION_ROLE_ORDER.indexOf(a.role) - GENERATION_ROLE_ORDER.indexOf(b.role));
+  const isSync = (role: string) => role === 'narration' || role === 'dialogue';
+  const chosen = shot.inputMode;
+  const inputMode: CardInputMode | undefined = chosen === 'frames' || chosen === 'refs'
+    ? chosen
+    : inputModesOf(caps) === 'framesOrRefs' && ordered.length
+      ? (ordered.some(m => isFrameRole(m.role)) ? 'frames' : 'refs')
+      : undefined;
+  const sent = inputMode === 'frames'
+    ? ordered.filter(m => isFrameRole(m.role) || isSync(m.role))
+    : inputMode === 'refs'
+      ? ordered.filter(m => !isFrameRole(m.role))
+      : ordered;
+  return { inputMode, sent };
+}
+
+/** The tag the model will know this media by, '' when it is not sent or the model reads no tags. */
+export function generationTag(
+  shot: { inputMode?: string; media: ReadonlyArray<{ id: string; kind: string; role: string }> },
+  caps: ModelCaps | null,
+  mediaId: string,
+): string {
+  return referenceTag(caps, generationMedia(shot, caps).sent, mediaId);
 }
 
 /** Seconds offered as chips. The model's own list, or a short spread of its range. */

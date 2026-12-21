@@ -80,9 +80,15 @@ export interface CloudSyncOptions {
   shotCount: () => number;
   /** Voidspace origin — these apps are iframed, so a relative URL is wrong. */
   apiBase: string;
-  /** Told when a save is refused because the board is locked, so the UI can say
-   *  so once rather than retrying into a wall. */
-  onLocked?: () => void;
+  /**
+   * The board was SHARED (from this tab, another tab or another device): its
+   * live copy is now the shared project at `projectUrl`, and this tab can no
+   * longer save. Told once, after any edits this tab held were sent (the
+   * server commits them into the project), so the page can move there.
+   * `leftBehind`: edits this tab holds that did NOT reach the project (they
+   * stay in this browser), so the page asks rather than switching on its own.
+   */
+  onMoved?: (projectUrl: string, leftBehind: boolean) => void;
 }
 
 /**
@@ -139,7 +145,7 @@ async function authFetch(url: string, init: RequestInit): Promise<Response | nul
 export type PullResult = 'merged' | 'empty' | 'unchanged' | 'signedOut' | 'failed';
 
 export type SaveState = 'saved' | 'saving' | 'unsaved' | 'error';
-export type SaveProblem = 'offline' | 'signedOut' | 'full' | 'locked';
+export type SaveProblem = 'offline' | 'signedOut' | 'full' | 'moved';
 
 export interface SaveStatus {
   state: SaveState;
@@ -151,6 +157,8 @@ export interface SaveStatus {
   lastSavedAt: number | null;
   /** How long past its due time the next save is (0 when none is late). */
   overdueMs: number;
+  /** With problem `moved`: where the board is edited now. */
+  projectUrl?: string;
 }
 
 export interface CloudSync {
@@ -166,6 +174,8 @@ export interface CloudSync {
   settle?(timeoutMs?: number): Promise<boolean>;
   status?(): SaveStatus;
   onStatus?(fn: (status: SaveStatus) => void): () => void;
+  /** The shared project this board moved to, or null. Edits here cannot save once set. */
+  movedTo?(): string | null;
   stop(): void;
 }
 
@@ -186,7 +196,9 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
   let saving: Promise<void> | null = null;
   let pulling: Promise<PullResult> | null = null;
   let dirty = false;
+  /** The board moved to its shared project: nothing here saves any more. */
   let locked = false;
+  let movedTo: string | null = null;
   let stopped = false;
   let full = false;
   /** True once we have read the cloud state — the licence to write it. */
@@ -266,7 +278,7 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
       : null;
     const overdueMs = due === null ? 0 : Math.max(0, Date.now() - due);
     let problem: SaveProblem | undefined;
-    if (locked) problem = 'locked';
+    if (locked) problem = 'moved';
     else if (full) problem = 'full';
     else if (!pulled && lastPull === 'signedOut') problem = 'signedOut';
     else if (!pulled && lastPull === 'failed') problem = 'offline';
@@ -275,7 +287,7 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
       : saving ? 'saving'
       : dirty || !pulled ? 'unsaved'
       : 'saved';
-    return { state, ...(problem ? { problem } : {}), pending: dirty || !!saving, lastSavedAt, overdueMs };
+    return { state, ...(problem ? { problem } : {}), ...(movedTo ? { projectUrl: movedTo } : {}), pending: dirty || !!saving, lastSavedAt, overdueMs };
   }
 
   function emit(): void {
@@ -292,6 +304,36 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
     dirty = true;
     lastEditAt = now;
     if (countAsEdit) edits++;
+  }
+
+  /**
+   * ── THE BOARD WAS SHARED: ONE PATH OUT ─────────────────────────────────────
+   * Edits this tab holds that the shared copy lacks are sent once (the server
+   * commits them into the project and answers with its URL, which lands in
+   * `moveTo`); with nothing to send, the tab moves at once. Either way every
+   * timer stops: nothing here saves or polls again.
+   */
+  function leaveFor(projectUrl: string): void {
+    if (locked || stopped) return;
+    if (dirty || localAheadOfServer()) {
+      if (!dirty) markDirty(false);
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      void save().then(() => { if (!locked) moveTo(projectUrl); });
+      return;
+    }
+    moveTo(projectUrl);
+  }
+
+  function moveTo(projectUrl: string): void {
+    if (locked || stopped) return;
+    locked = true;
+    movedTo = projectUrl;
+    for (const t of [idleTimer, maxTimer, saveRetryTimer, pullRetryTimer, pollTimer]) if (t) clearTimeout(t);
+    idleTimer = maxTimer = saveRetryTimer = pullRetryTimer = pollTimer = null;
+    emit();
+    // `dirty`, not `status().pending`: this runs inside the save that carried
+    // the edits to the project, while `saving` is still set.
+    try { opts.onMoved?.(projectUrl, dirty); } catch { /* the UI's problem, not the sync's */ }
   }
 
   function scheduleSaveRetry(): void {
@@ -329,11 +371,19 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
         body: bytes as unknown as BodyInit,
       });
       if (res?.status === 409) {
-        // Compiled elsewhere. Stop trying — the local copy is now a read-only
-        // record and hammering the endpoint would only produce noise.
-        locked = true;
-        opts.onLocked?.();
-        return;
+        // The board is shared and this save could not be merged into the
+        // project (see forwardLegacyBoardSave). The edits stay in this browser
+        // (dirty, IndexedDB); the board moves to the project. A 409 WITHOUT a
+        // project is sharing still being prepared: an ordinary failed save,
+        // retried below.
+        const projectUrl = sharedProjectOf(await res.json().catch(() => null));
+        if (projectUrl) {
+          const since = sentSince ?? Date.now();
+          dirtySince = dirtySince === null ? since : Math.min(dirtySince, since);
+          dirty = true;
+          moveTo(projectUrl);
+          return;
+        }
       }
       if (res?.status === 413) { checkBoardBytes(BOARD_BYTES_CAP + 1); full = true; }
       if (!res || !res.ok) {
@@ -352,7 +402,11 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
       lastSavedAt = Date.now();
       landed += 1;
       noteServerHas(sentSV);
-      adoptSave(sentSV, await res.json().catch(() => null));
+      const answer = await res.json().catch(() => null);
+      adoptSave(sentSV, answer);
+      // Shared: this save went into the project; the board continues there.
+      const projectUrl = sharedProjectOf(answer);
+      if (projectUrl) moveTo(projectUrl);
     })().finally(() => { saving = null; emit(); });
     await saving;
   }
@@ -387,6 +441,7 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
         return 'unchanged';
       }
       const generation = genOf(res.headers?.get?.('X-Board-Generation'));
+      const sharedTo = sharedProjectOf({ sharedProject: res.headers?.get?.('X-Board-Shared-Project') });
       let buf = new Uint8Array(0);
       if (res.status !== 204) {
         if (!res.ok) return 'failed';
@@ -405,7 +460,8 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
       // A merge AFTER boot (recovery, or another tab's edits) can bring a second
       // page/surface; boot repairs before mounting, later merges repair here.
       if (late && buf.length) { try { repairBoardRoots(doc); } catch { /* data is kept either way */ } }
-      saveIfAhead();
+      if (sharedTo) leaveFor(sharedTo);
+      else saveIfAhead();
       return buf.length ? 'merged' : 'empty';
     })();
     pulling = attempt
@@ -444,7 +500,7 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
   }
 
   function pullSoon(): void {
-    if (stopped || !pulled) return;
+    if (stopped || locked || !pulled) return;
     const now = Date.now();
     if (now - lastFocusPull < FOCUS_PULL_GAP_MS) return;
     lastFocusPull = now;
@@ -547,7 +603,7 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
 
   function schedulePoll(): void {
     if (pollTimer) clearTimeout(pollTimer);
-    if (stopped) { pollTimer = null; return; }
+    if (stopped || locked) { pollTimer = null; return; }
     const delay = pollDelay();
     pollDueAt = Date.now() + delay;
     pollTimer = setTimeout(async () => {
@@ -596,6 +652,7 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
       if (!stopped && !locked) markDirty(false);
       await save();
       while (saving) await saving;
+      if (movedTo) throw new Error('This board is already shared. Open the shared board to continue.');
       if (dirty || !pulled || stopped || locked) throw new Error('The board could not finish saving. Reopen it and try again before sharing.');
     },
     async settle(timeoutMs = 6_000): Promise<boolean> {
@@ -625,6 +682,7 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
       return pulled && !dirty && !saving && !locked && !stopped;
     },
     status,
+    movedTo: () => movedTo,
     onStatus(fn) {
       listeners.add(fn);
       return () => { listeners.delete(fn); };
@@ -647,4 +705,11 @@ export function installCloudSync(opts: CloudSyncOptions): CloudSync {
       listeners.clear();
     },
   };
+}
+
+/** `/project/<id>/<slug>` from a doc answer (`sharedProject`) or a 409 (`data.projectUrl`). */
+export function sharedProjectOf(answer: unknown): string | null {
+  const a = answer as { sharedProject?: unknown; data?: { projectUrl?: unknown } } | null;
+  const url = a?.sharedProject ?? a?.data?.projectUrl;
+  return typeof url === 'string' && /^\/project\/[A-Za-z0-9_-]{1,200}(\/[A-Za-z0-9_-]*)?$/.test(url) ? url : null;
 }

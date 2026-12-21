@@ -123,6 +123,9 @@ describe('checkShot', () => {
       model: SEEDANCE.id,
       durationSec: 8,
       voiceover: 'Most diets fail.',
+      // Seedance takes a last frame without a first as a reference image, so
+      // the prompt has to say what it is (19 Dec 2026).
+      action: '@Image1 is the last frame.',
       media: [{ id: 'a', role: 'lastFrame', kind: 'image' }],
     }));
     expect(warnings).toEqual([]);
@@ -134,8 +137,7 @@ describe('checkShot', () => {
       media: [{ id: 'a', role: 'lastFrame', kind: 'image' }],
     }));
     expect(warnings).toHaveLength(1);
-    expect(warnings[0].mediaId).toBe('a');
-    expect(warnings[0].message).toContain('end-frame');
+    expect(warnings[0].message).toContain('uses only a first frame, so it would ignore the last frame');
   });
 
   it('says nothing about a narration, because a narration is always separate', () => {
@@ -150,7 +152,7 @@ describe('checkShot', () => {
      * correct work as a problem, and implied that elsewhere a narrator would be
      * performed on camera.
      */
-    const warnings = checkShot(shot({ model: KLING.id, voiceover: 'A line.' }));
+    const warnings = checkShot(shot({ model: KLING.id, voiceover: 'A line.', media: [{ id: 'f', role: 'firstFrame', kind: 'image' }] }));
     expect(warnings).toEqual([]);
   });
 
@@ -159,8 +161,15 @@ describe('checkShot', () => {
     expect(warnings.some(w => w.message.includes('caps a clip at 10s'))).toBe(true);
   });
 
+  it('says when the last frame rides as an unnamed reference, and when a model has no picture', () => {
+    const lastOnly = checkShot(shot({ model: SEEDANCE.id, media: [{ id: 'a', role: 'lastFrame', kind: 'image' }] }));
+    expect(lastOnly.map(w => w.message).join(' ')).toContain('Add "@Image1 is the last frame" to the prompt');
+    const none = checkShot(shot({ model: KLING.id }));
+    expect(none.map(w => w.message).join(' ')).toContain('needs a picture to start from');
+  });
+
   it('does not warn about a length inside the cap', () => {
-    expect(checkShot(shot({ model: KLING.id, durationSec: 10 }))).toEqual([]);
+    expect(checkShot(shot({ model: KLING.id, durationSec: 10, media: [{ id: 'f', role: 'firstFrame', kind: 'image' }] }))).toEqual([]);
   });
 
   /** The warnings are advice, not a gate — see the note on `ShotWarning`. */
@@ -264,8 +273,11 @@ describe('a shot carrying more references than the model takes', () => {
    * note on `ShotWarning` exists to avoid. 0 is a real answer; missing is not.
    */
   it('says nothing when the parent never sent a ceiling', () => {
-    setModelCatalogue([KLING], KLING.id);
-    expect(checkShot(shot({ model: KLING.id, media: img(40) }))).toEqual([]);
+    // A model that takes references (Kling takes only a first frame, which is
+    // its own warning).
+    const noCeiling = { ...SEEDANCE, maxRefImages: undefined };
+    setModelCatalogue([noCeiling], noCeiling.id);
+    expect(checkShot(shot({ model: noCeiling.id, media: img(40) }))).toEqual([]);
   });
 });
 

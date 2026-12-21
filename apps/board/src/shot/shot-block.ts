@@ -51,7 +51,7 @@ import { readParsed } from './screenplay-doc';
 import { lazyBlockPreview, openBlockLightbox, type LazyPreview } from '@openreel/asset-browser';
 import {
   allModels, aspectFor, buttonPrice, cardNotes, checkShot, dropRefusal, effectiveModel, findModel,
-  estimateShotCredits, GRAPHIC_LENGTHS, inputModesOf, isEditOnlyAudio, isFrameRole, isTextOnly,
+  estimateShotCredits, generationMedia, GRAPHIC_LENGTHS, inputModesOf, isEditOnlyAudio, isFrameRole, isTextOnly,
   lengthChoices, modelLine, onModelCatalogue, plannedSeconds, priceLine, priceSize, referenceTag, refKindsTaken,
   refLimit, resolutionFor, resolveInputMode, sentMedia, snapDuration, takesFirstFrame, takesLastFrame,
   type CardInputMode, type CardNote, type ModelCaps, type NoteFix, type RefKindOfMedia,
@@ -2377,13 +2377,16 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
     const isGraphic = this.shotKind === 'hyperframes';
     const caps = isGraphic ? null : effectiveModel(this.model.props.model ?? '');
     /**
-     * The order a MODEL would receive these in, which is the order the prompt
-     * tags are numbered from. Computed once and passed down, so every tile on
-     * the card agrees with what compile and generation emit.
+     * What a MODEL would receive, in its order, which is the order the prompt
+     * tags are numbered from. `generationMedia` is the same function the
+     * Generate request uses, so a tile's @-tag is the slot the model really
+     * gets (the prompt is sent exactly as written, with no legend to correct a
+     * wrong tag). Media the model is not sent gets no tag. A graphic has no
+     * model and no tags; its tiles keep the role order.
      */
-    const ordered = [...media].sort(
-      (a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role),
-    );
+    const ordered = isGraphic
+      ? [...media].sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role))
+      : generationMedia({ inputMode: this.model.props.inputMode ?? '', media }, caps).sent;
     const shotForChecks = {
       kind: this.shotKind,
       model: this.model.props.model ?? '',
@@ -2393,6 +2396,8 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       aspect: this.model.props.aspect ?? '',
       inputMode: this.model.props.inputMode ?? '',
       voiceover: this.model.props.voiceover ?? '',
+      action: this.model.props.action ?? '',
+      camera: this.model.props.camera ?? '',
       composition: this.model.props.composition ?? '',
       compositionVars: this.model.props.compositionVars ?? {},
       media,
