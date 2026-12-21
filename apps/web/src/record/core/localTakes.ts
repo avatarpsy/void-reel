@@ -250,9 +250,12 @@ export class TakeWriter {
       // state may be one write behind the file, never ahead of it.
       if (bytes) {
         const at = this.written
+        // Read the length first: the OPFS write transfers the buffer to the
+        // worker, which leaves `bytes` empty (length 0) afterwards.
+        const n = bytes.length
         if (this.opfs) await this.opfs.write(bytes, at)
         else await putChunk(this.meta.id, at, bytes)
-        this.written += bytes.length
+        this.written += n
       }
       this.meta.split = state
       this.meta.durationSec = durationSec
