@@ -85,6 +85,9 @@ const SITE = (opt('site', 'https://voidspace.ai')).replace(/\/+$/, '');
 const STUDIO_DIR = opt('studio-dir', null);
 const OUT_DIR = path.resolve(opt('out', '.'));
 const TOKEN = process.env[opt('token-env', 'VOIDSPACE_TOKEN')] || '';
+/** Which of the person's avatars the project is in; without it the site looks in their current one. */
+const AVATAR = String(process.env.VOIDSPACE_AVATAR || '').trim();
+const AUTH = { authorization: `Bearer ${TOKEN}`, ...(AVATAR ? { 'x-vs-avatar': AVATAR } : {}) };
 const HEADED = flag('headed');
 const RES = (() => { const m = /^(\d+)x(\d+)$/.exec(opt('res', '') || ''); return m ? { width: +m[1], height: +m[2] } : null; })();
 const STALL_MS = Number(opt('stall-minutes', '5')) * 60_000;
@@ -511,14 +514,14 @@ const server = http.createServer(async (req, res) => {
       let t;
       try { t = new URL(target); } catch { res.writeHead(400); return res.end(); }
       if (t.protocol !== 'https:' || !mediaHostAllowed(t.hostname)) { res.writeHead(403); return res.end(); }
-      const auth = t.hostname === siteHost && TOKEN ? { authorization: `Bearer ${TOKEN}` } : {};
+      const auth = t.hostname === siteHost && TOKEN ? AUTH : {};
       return await serveMedia(t.toString(), req, res, auth);
     }
     if (u.pathname.startsWith('/api/')) {
       // Reads only. A background export must never write to the account
       // (saves, credits, telemetry) — the person's open editor owns that.
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(204); return res.end(); }
-      return await proxyTo(`${SITE}${u.pathname}${u.search}`, req, res, TOKEN ? { authorization: `Bearer ${TOKEN}` } : {});
+      return await proxyTo(`${SITE}${u.pathname}${u.search}`, req, res, TOKEN ? AUTH : {});
     }
     res.writeHead(404); res.end();
   } catch (e) {
@@ -537,7 +540,7 @@ async function loadProjectJson(spec) {
     return { json: text, name: j?.name || path.basename(spec.file, '.json') };
   }
   if (!TOKEN) throw new Error(`no credentials: set ${opt('token-env', 'VOIDSPACE_TOKEN')} to an ID token or a vsk_ API key`);
-  const auth = { authorization: `Bearer ${TOKEN}` };
+  const auth = AUTH;
   const id = encodeURIComponent(spec.id);
   const r = await fetch(`${SITE}/api/studio/projects/${id}/timeline-state?raw=1`, { headers: auth });
   if (!r.ok) throw new Error(`could not read project ${spec.id} (HTTP ${r.status})`);

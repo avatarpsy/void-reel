@@ -37,6 +37,7 @@ import type {
 // one.
 import { buildSequenceCompounds, reconcileFreshSequences } from "@openreel/core";
 import { sceneCaptionOwnerId } from "@openreel/core";
+import { workRoot } from "./work-root";
 
 // ────────────────────────────────────────────
 // Types matching Firestore document shapes
@@ -1282,6 +1283,31 @@ function treeSub<T>(
   return ((scene?.[kind] ?? []) as unknown[]).map((d) => ({ ...(d as object) }) as T);
 }
 
+const mediaTrees = new Map<string, Promise<ProvidedSceneTree>>();
+
+/**
+ * Every shot's media (takes, frames, voice lines, effects), in one request to the site: the same tree
+ * the background export is handed. The browser may not read `narrations` and `sfxs` itself, and the
+ * other two were a database read per shot. Shots loading together share the request.
+ */
+function mediaTree(sceneListId: string): Promise<ProvidedSceneTree> {
+  const provided = treeFor(sceneListId);
+  if (provided) return Promise.resolve(provided);
+  let asked = mediaTrees.get(sceneListId);
+  if (!asked) {
+    asked = (async () => {
+      const token = await auth.currentUser?.getIdToken(false);
+      const res = await fetch(`/api/studio/projects/${encodeURIComponent(sceneListId)}/scene-tree`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error(`Could not read this project's media (HTTP ${res.status}).`);
+      return (await res.json()) as ProvidedSceneTree;
+    })().finally(() => mediaTrees.delete(sceneListId));
+    mediaTrees.set(sceneListId, asked);
+  }
+  return asked;
+}
+
 // ────────────────────────────────────────────
 // Firestore fetchers
 // ────────────────────────────────────────────
@@ -1289,7 +1315,7 @@ function treeSub<T>(
 export async function fetchSceneLists(
   userId: string,
 ): Promise<VoidspaceSceneList[]> {
-  const ref = collection(db, "users", userId, "scene_lists");
+  const ref = collection(db, await workRoot(userId), "scene_lists");
   const snapshot = await getDocs(ref);
   return snapshot.docs
     .map((d) => ({ id: d.id, ...d.data() } as VoidspaceSceneList))
@@ -1308,8 +1334,7 @@ async function fetchScenes(
   if (tree) return tree.scenes.map((s) => ({ _docId: s.id, ...(s.data as unknown as SceneData) }));
   const ref = collection(
     db,
-    "users",
-    userId,
+    await workRoot(userId),
     "scene_lists",
     sceneListId,
     "scenes",
@@ -1319,77 +1344,19 @@ async function fetchScenes(
   return snapshot.docs.map((d) => ({ _docId: d.id, ...(d.data() as SceneData) }));
 }
 
-async function fetchSceneVideos(
-  userId: string,
-  sceneListId: string,
-  sceneNum: string,
-): Promise<SceneVideoData[]> {
-  const tree = treeFor(sceneListId);
-  if (tree) return treeSub<SceneVideoData>(tree, sceneNum, "videos");
-  const ref = collection(
-    db,
-    "users",
-    userId,
-    "scene_lists",
-    sceneListId,
-    "scenes",
-    sceneNum,
-    "videos",
-  );
-  const snapshot = await getDocs(ref);
-  return snapshot.docs.map(
-    (d) => ({ id: d.id, ...d.data() } as SceneVideoData),
-  );
+async function fetchSceneVideos(sceneListId: string, sceneNum: string): Promise<SceneVideoData[]> {
+  return treeSub<SceneVideoData>(await mediaTree(sceneListId), sceneNum, "videos");
 }
 
-async function fetchSceneImages(
-  userId: string,
-  sceneListId: string,
-  sceneNum: string,
-): Promise<SceneImageData[]> {
-  const tree = treeFor(sceneListId);
-  if (tree) return treeSub<SceneImageData>(tree, sceneNum, "images");
-  const ref = collection(
-    db,
-    "users",
-    userId,
-    "scene_lists",
-    sceneListId,
-    "scenes",
-    sceneNum,
-    "images",
-  );
-  const snapshot = await getDocs(ref);
-  return snapshot.docs.map(
-    (d) => ({ id: d.id, ...d.data() } as SceneImageData),
-  );
+async function fetchSceneImages(sceneListId: string, sceneNum: string): Promise<SceneImageData[]> {
+  return treeSub<SceneImageData>(await mediaTree(sceneListId), sceneNum, "images");
 }
 
-async function fetchSceneNarrations(
-  userId: string,
-  sceneListId: string,
-  sceneNum: string,
-): Promise<SceneNarrationData[]> {
-  const tree = treeFor(sceneListId);
-  if (tree) return treeSub<SceneNarrationData>(tree, sceneNum, "narrations");
-  const ref = collection(
-    db,
-    "users",
-    userId,
-    "scene_lists",
-    sceneListId,
-    "scenes",
-    sceneNum,
-    "narrations",
-  );
-  const snapshot = await getDocs(ref);
-  return snapshot.docs.map(
-    (d) => ({ id: d.id, ...d.data() } as SceneNarrationData),
-  );
+async function fetchSceneNarrations(sceneListId: string, sceneNum: string): Promise<SceneNarrationData[]> {
+  return treeSub<SceneNarrationData>(await mediaTree(sceneListId), sceneNum, "narrations");
 }
 
 async function fetchSceneSfx(
-  userId: string,
   sceneListId: string,
   sceneNum: string,
   inlineSfxList?: SceneSfxData[],
@@ -1406,22 +1373,7 @@ async function fetchSceneSfx(
   if (Array.isArray(inlineSfxList)) {
     return inlineSfxList.map((s, i) => ({ ...s, id: s.id ?? `sfx_${i}` } as SceneSfxData));
   }
-  const tree = treeFor(sceneListId);
-  if (tree) return treeSub<SceneSfxData>(tree, sceneNum, "sfxs");
-  const ref = collection(
-    db,
-    "users",
-    userId,
-    "scene_lists",
-    sceneListId,
-    "scenes",
-    sceneNum,
-    "sfxs",
-  );
-  const snapshot = await getDocs(ref);
-  return snapshot.docs.map(
-    (d) => ({ id: d.id, ...d.data() } as SceneSfxData),
-  );
+  return treeSub<SceneSfxData>(await mediaTree(sceneListId), sceneNum, "sfxs");
 }
 
 /** Fetch all user music from the global music collection owned by this user */
@@ -1754,7 +1706,7 @@ export async function fetchSceneListContext(
   userId: string,
   sceneListId: string,
 ): Promise<void> {
-  const slDoc = await getDoc(doc(db, "users", userId, "scene_lists", sceneListId));
+  const slDoc = await getDoc(doc(db, await workRoot(userId), "scene_lists", sceneListId));
   if (!slDoc.exists()) return;
   const slData = slDoc.data() as Record<string, unknown>;
 
@@ -1767,7 +1719,7 @@ export async function fetchSceneListContext(
   if (!hasCaption && slData.review_id) {
     try {
       const reviewDoc = await getDoc(
-        doc(db, "users", userId, "reviews", slData.review_id as string),
+        doc(db, await workRoot(userId), "reviews", slData.review_id as string),
       );
       if (reviewDoc.exists()) {
         const reviewData = reviewDoc.data() as Record<string, unknown>;
@@ -1895,7 +1847,7 @@ export async function loadSceneListAsProject(
     slData = { ...provided.sceneList };
   } else {
     const slDoc = await getDoc(
-      doc(db, "users", userId, "scene_lists", sceneListId),
+      doc(db, await workRoot(userId), "scene_lists", sceneListId),
     );
     if (!slDoc.exists()) {
       throw new Error(`Scene list "${sceneListId}" not found`);
@@ -2304,10 +2256,10 @@ export async function loadSceneListAsProject(
       // fetchSceneSfx falls back to subcollection only if absent.
       const inlineSfx = (scene as any).sfx_list as any[] | undefined;
       const [videos, images, narrations, sfxs] = await Promise.all([
-        fetchSceneVideos(userId, sceneListId, docId),
-        fetchSceneImages(userId, sceneListId, docId),
-        fetchSceneNarrations(userId, sceneListId, docId),
-        fetchSceneSfx(userId, sceneListId, docId, inlineSfx),
+        fetchSceneVideos(sceneListId, docId),
+        fetchSceneImages(sceneListId, docId),
+        fetchSceneNarrations(sceneListId, docId),
+        fetchSceneSfx(sceneListId, docId, inlineSfx),
       ]);
       return { scene, videos, images, narrations, sfxs };
     }),
@@ -3926,9 +3878,6 @@ export function subscribeSceneListAsProject(
   onProject: (project: Project) => void,
   onError?: (err: Error) => void,
 ): Unsubscribe {
-  const slRef = doc(db, "users", userId, "scene_lists", sceneListId);
-  const scenesCol = collection(db, "users", userId, "scene_lists", sceneListId, "scenes");
-
   // Coalesce bursts of writes into a single rebuild so we don't reload
   // the whole project on each per-asset upsert (which itself fires 4–6
   // writes back-to-back: scene_text, narration_url, narration_*_ms, etc.).
@@ -3974,52 +3923,60 @@ export function subscribeSceneListAsProject(
     };
   };
 
-  // 1. Top-level scene_list doc — captures aspect_ratio / music_url /
-  //    title / video_url / status changes.
-  unsubscribers.push(
-    onSnapshot(slRef, afterFirst(() => schedule()), (err) => onError?.(err))
-  );
-
-  // 2. Scenes collection — every per-scene field write (first_frame_url,
-  //    narration_url, video_url, status, duration_ms…). Subcollection
-  //    snapshots fire when an `addAsset` call lands the new image / video
-  //    / narration doc; the per-scene listener registered below on
-  //    demand catches those.
+  let stopped = false;
+  // 2's per-scene listeners, replaced on every scenes snapshot.
   let sceneAssetUnsubs: Unsubscribe[] = [];
-  let firstScenes = true;
-  unsubscribers.push(
-    onSnapshot(
-      query(scenesCol, orderBy("scene_number")),
-      (snap) => {
-        // Tear down existing per-scene asset listeners.
-        for (const u of sceneAssetUnsubs) try { u(); } catch { /* ignore */ }
-        sceneAssetUnsubs = [];
-        // Register fresh listeners on each scene's images/videos/
-        // narrations subcollections so live asset upserts trigger a
-        // rebuild without polling.
-        for (const sceneDoc of snap.docs) {
-          const sceneId = sceneDoc.id;
-          for (const kind of ["images", "videos", "narrations", "sfxs"] as const) {
-            const sub = collection(
-              db, "users", userId, "scene_lists", sceneListId,
-              "scenes", sceneId, kind,
-            );
-            sceneAssetUnsubs.push(
-              onSnapshot(sub, afterFirst(() => schedule()), (err) => onError?.(err))
-            );
+  const attach = (root: string) => {
+    if (stopped) return;
+    const slRef = doc(db, root, "scene_lists", sceneListId);
+    const scenesCol = collection(slRef, "scenes");
+
+    // 1. Top-level scene_list doc — captures aspect_ratio / music_url /
+    //    title / video_url / status changes.
+    unsubscribers.push(
+      onSnapshot(slRef, afterFirst(() => schedule()), (err) => onError?.(err))
+    );
+
+    // 2. Scenes collection — every per-scene field write (first_frame_url,
+    //    narration_url, video_url, status, duration_ms…). Subcollection
+    //    snapshots fire when an `addAsset` call lands the new image / video
+    //    / narration doc; the per-scene listener registered below on
+    //    demand catches those.
+    let firstScenes = true;
+    unsubscribers.push(
+      onSnapshot(
+        query(scenesCol, orderBy("scene_number")),
+        (snap) => {
+          // Tear down existing per-scene asset listeners.
+          for (const u of sceneAssetUnsubs) try { u(); } catch { /* ignore */ }
+          sceneAssetUnsubs = [];
+          // Register fresh listeners on each scene's images/videos/
+          // narrations subcollections so live asset upserts trigger a
+          // rebuild without polling.
+          for (const sceneDoc of snap.docs) {
+            const sceneId = sceneDoc.id;
+            // A new voice line or effect also changes the scene itself, which is watched above.
+          for (const kind of ["images", "videos"] as const) {
+              const sub = collection(scenesCol, sceneId, kind);
+              sceneAssetUnsubs.push(
+                onSnapshot(sub, afterFirst(() => schedule()), (err) => onError?.(err))
+              );
+            }
           }
-        }
-        if (firstScenes) { firstScenes = false; return; }
-        schedule();
-      },
-      (err) => onError?.(err),
-    )
-  );
+          if (firstScenes) { firstScenes = false; return; }
+          schedule();
+        },
+        (err) => onError?.(err),
+      )
+    );
+  };
+  workRoot(userId).then(attach).catch((err) => onError?.(err instanceof Error ? err : new Error(String(err))));
 
   // Immediate first load — don't wait for the first snapshot tick.
   schedule();
 
   return () => {
+    stopped = true;
     if (pending) clearTimeout(pending);
     for (const u of unsubscribers) try { u(); } catch { /* ignore */ }
     for (const u of sceneAssetUnsubs) try { u(); } catch { /* ignore */ }

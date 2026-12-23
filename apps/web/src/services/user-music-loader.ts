@@ -8,6 +8,7 @@
  * scrolls.
  */
 
+import { workRoot } from "./work-root";
 import {
   collection,
   documentId,
@@ -132,7 +133,7 @@ export async function fetchUserMusicPage(
   } = {},
 ): Promise<UserMusicPage> {
   const pageSize = options.pageSize ?? USER_MUSIC_DATE_PAGE_SIZE;
-  const ref = collection(db, "users", userId, "music");
+  const ref = collection(db, await workRoot(userId), "music");
 
   const constraints = [orderBy(documentId(), "desc"), limit(pageSize)];
   const q = options.startAfterDoc
