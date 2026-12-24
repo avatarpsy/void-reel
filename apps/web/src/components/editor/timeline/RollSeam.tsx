@@ -22,15 +22,38 @@ import {
  * of each clip's handle still trims that clip alone. The viewer shows the last
  * frame out and the first frame in while dragging.
  */
-export const RollSeam: React.FC<{ left: Clip; right: Clip; pixelsPerSecond: number }> = ({
-  left,
-  right,
-  pixelsPerSecond,
-}) => {
+type TrimFn = (clipId: string, edge: "left" | "right", newTime: number) => void;
+
+/**
+ * A ROLL THAT CANNOT MOVE BECOMES A TRIM.
+ *
+ * The seam covers the inner part of both clips' trim handles. When neither
+ * side has spare footage that way (generated scenes play their whole take),
+ * a roll is stuck at zero (or a frame) and the grab used to do nothing: the user saw a
+ * clip edge that would not drag (24 Dec 2026). So the first real move
+ * decides: if the roll can follow, it rolls; if it is stuck, dragging left
+ * trims the outgoing clip's end and dragging right trims the incoming clip's
+ * start, exactly what the plain edge handles do.
+ */
+export const RollSeam: React.FC<{
+  left: Clip;
+  right: Clip;
+  pixelsPerSecond: number;
+  onTrimClip?: TrimFn;
+  onTrimEnd?: (clipId: string) => void;
+}> = ({ left, right, pixelsPerSecond, onTrimClip, onTrimEnd }) => {
   const fps = useProjectStore((s) => s.project.settings.frameRate) || 30;
   const setMonitor = useEditMonitorStore((s) => s.setMonitor);
   const [active, setActive] = useState(false);
-  const sess = useRef({ mouseX: 0, origL: geomOf(left) as ClipGeom, origR: geomOf(right) as ClipGeom, delta: 0, srcDurL: Infinity });
+  const [mode, setMode] = useState<"roll" | "trim" | null>(null);
+  const sess = useRef({
+    mouseX: 0,
+    origL: geomOf(left) as ClipGeom,
+    origR: geomOf(right) as ClipGeom,
+    delta: 0,
+    srcDurL: Infinity,
+    mode: null as null | "roll" | "trim-left" | "trim-right",
+  });
 
   const show = (delta: number) => {
     const { origL, origR } = sess.current;
@@ -54,7 +77,9 @@ export const RollSeam: React.FC<{ left: Clip; right: Clip; pixelsPerSecond: numb
       origR: geomOf(right),
       delta: 0,
       srcDurL: sourceDurationOf(useProjectStore.getState().getMediaItem(left.mediaId)),
+      mode: null,
     };
+    setMode(null);
     setActive(true);
     show(0);
   };
@@ -65,8 +90,29 @@ export const RollSeam: React.FC<{ left: Clip; right: Clip; pixelsPerSecond: numb
     (e) => {
       const s = sess.current;
       const want = Math.round(((e.clientX - s.mouseX) / pixelsPerSecond) * fps) / fps;
+      if (s.mode === "trim-left") {
+        onTrimClip?.(left.id, "right", Math.max(s.origL.startTime + 0.1, s.origL.startTime + s.origL.duration + want));
+        return;
+      }
+      if (s.mode === "trim-right") {
+        const end = s.origR.startTime + s.origR.duration;
+        onTrimClip?.(right.id, "left", Math.min(end - 0.1, s.origR.startTime + want));
+        return;
+      }
       const base = { ...left, ...s.origL } as Clip;
       const delta = clampRollDelta(want, base, { ...right, ...s.origR } as Clip, s.srcDurL);
+      if (s.mode === null && Math.abs(want) >= 1 / fps) {
+        // Stuck, or held to a frame or two (a take a few ms longer than
+        // its clip): the roll cannot follow the hand, so trim instead.
+        if (Math.abs(delta) < Math.min(Math.abs(want), 2 / fps) - 1e-9 && onTrimClip) {
+          s.mode = want < 0 ? "trim-left" : "trim-right";
+          setMode("trim");
+          setMonitor(null);
+          return;
+        }
+        s.mode = "roll";
+        setMode("roll");
+      }
       if (Math.abs(delta - s.delta) < 1e-9) return;
       s.delta = delta;
       patchClips({
@@ -82,7 +128,17 @@ export const RollSeam: React.FC<{ left: Clip; right: Clip; pixelsPerSecond: numb
     (commit) => {
       const s = sess.current;
       setActive(false);
+      setMode(null);
       setMonitor(null);
+      if (s.mode === "trim-left" || s.mode === "trim-right") {
+        const id = s.mode === "trim-left" ? left.id : right.id;
+        if (!commit) {
+          if (s.mode === "trim-left") onTrimClip?.(left.id, "right", s.origL.startTime + s.origL.duration);
+          else onTrimClip?.(right.id, "left", s.origR.startTime);
+        }
+        onTrimEnd?.(id);
+        return;
+      }
       void commitRoll(left.id, right.id, s.origL, s.origR, commit ? s.delta : 0);
     },
   );
@@ -102,7 +158,7 @@ export const RollSeam: React.FC<{ left: Clip; right: Clip; pixelsPerSecond: numb
           active ? "bg-primary opacity-100" : "bg-white/80 opacity-0 group-hover/seam:opacity-100"
         }`}
       />
-      {active && (
+      {active && mode !== "trim" && (
         <div className="absolute -top-0.5 left-1/2 -translate-x-1/2 -translate-y-full px-1.5 py-0.5 rounded bg-black/80 text-white text-[10px] font-mono whitespace-nowrap pointer-events-none">
           Roll {formatFrameDelta(sess.current.delta, fps)}
         </div>

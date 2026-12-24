@@ -19,7 +19,7 @@ import { toast } from "../../../stores/notification-store";
 import { resolveDroppedMediaId, lastDropFailure } from "../../../services/library-drop";
 import { replaceClipTake } from "../../../services/replace-clip-take";
 import { RollSeam } from "./RollSeam";
-import { areButted, canRoll } from "./fine-edit";
+import { areButted, canRoll, clampRollDelta, sourceDurationOf } from "./fine-edit";
 
 type GraphicClipUnion = ShapeClip | SVGClip | StickerClip;
 
@@ -109,18 +109,30 @@ export const TrackLane: React.FC<TrackLaneProps> = ({
     [track.clips, textClips, shapeClips],
   );
 
-  // Every cut between two butted clips gets a roll handle.
+  /**
+   * A cut between two butted clips gets a roll handle ONLY WHEN IT CAN ROLL.
+   *
+   * The handle sits on top of both clips' trim handles. With no spare footage
+   * on either side (every generated scene: the clip plays its whole take) a
+   * roll cannot move one frame either way, so the handle was a dead strip that
+   * swallowed the user's grab of either edge: dragging a clip's end did
+   * nothing (24 Dec 2026). Without it, each edge trims its own clip.
+   */
+  const mediaItems = useProjectStore((s) => s.project.mediaLibrary.items);
   const seams = useMemo(() => {
     if (track.locked || (track.type !== "video" && track.type !== "audio")) return [];
+    const srcDur = (id: string) => sourceDurationOf(mediaItems.find((m) => m.id === id));
     const sorted = [...mediaClips].sort((a, b) => a.startTime - b.startTime);
     const out: { left: (typeof sorted)[number]; right: (typeof sorted)[number] }[] = [];
     for (let i = 0; i + 1 < sorted.length; i++) {
-      if (areButted(sorted[i], sorted[i + 1]) && canRoll(sorted[i], sorted[i + 1])) {
-        out.push({ left: sorted[i], right: sorted[i + 1] });
-      }
+      const l = sorted[i], r = sorted[i + 1];
+      if (!areButted(l, r) || !canRoll(l, r)) continue;
+      const d = srcDur(l.mediaId);
+      const room = Math.max(clampRollDelta(1, l, r, d), -clampRollDelta(-1, l, r, d));
+      if (room > 0.02) out.push({ left: l, right: r });
     }
     return out;
-  }, [mediaClips, track.locked, track.type]);
+  }, [mediaClips, mediaItems, track.locked, track.type]);
 
   // Alt + drop on a clip REPLACES its take (same place, length, fades).
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
@@ -344,7 +356,7 @@ export const TrackLane: React.FC<TrackLaneProps> = ({
             />
           ))}
         {seams.map(({ left, right }) => (
-          <RollSeam key={`${left.id}|${right.id}`} left={left} right={right} pixelsPerSecond={pixelsPerSecond} />
+          <RollSeam key={`${left.id}|${right.id}`} left={left} right={right} pixelsPerSecond={pixelsPerSecond} onTrimClip={onTrimClip} onTrimEnd={onTrimEnd} />
         ))}
         {textClips.map((textClip) => (
           <TextClipComponent
