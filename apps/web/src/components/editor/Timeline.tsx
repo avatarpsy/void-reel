@@ -291,17 +291,37 @@ export const Timeline: React.FC = () => {
     return () => observer.disconnect();
   }, [setViewportDimensions]);
 
+  /**
+   * KEEP THE PLAYHEAD ON SCREEN WHEN IT MOVES.
+   *
+   * Runs only when the playhead itself moves, never when the person scrolls,
+   * so scrolling away from a paused playhead to look at another part of the
+   * timeline is left alone. Playing: the view slides along before the
+   * playhead reaches the right edge (and jumps back when playback wraps to
+   * the start). Paused: a jump that lands off screen (Go to start/end,
+   * previous/next clip, a marker, a scene) brings it into view. It used to
+   * follow only rightward while playing, so Go to start left the playhead
+   * off screen with the view stuck at the end.
+   */
+  const lastFollowPhRef = useRef(playheadPosition);
   useEffect(() => {
-    if (playbackState !== "playing") return;
-
-    const playheadPixels = playheadPosition * pixelsPerSecond;
-    const visibleEnd = scrollX + viewportWidth - 150;
-
-    if (playheadPixels > visibleEnd && tracksRef.current) {
-      const newScrollX = playheadPixels - viewportWidth + 200;
-      tracksRef.current.scrollLeft = Math.max(0, newScrollX);
+    const el = tracksRef.current;
+    const moved = playheadPosition !== lastFollowPhRef.current;
+    lastFollowPhRef.current = playheadPosition;
+    if (!el || !moved) return;
+    const x = playheadPosition * pixelsPerSecond;
+    const left = el.scrollLeft;
+    const width = el.clientWidth || viewportWidth;
+    if (playbackState === "playing") {
+      if (x > left + width - 150) el.scrollLeft = Math.max(0, x - width + 200);
+      else if (x < left) el.scrollLeft = Math.max(0, x - 40);
+      return;
     }
-  }, [playheadPosition, playbackState, pixelsPerSecond, scrollX, viewportWidth]);
+    if (useTimelineStore.getState().isScrubbing) return;
+    if (x < left || x > left + width - 20) {
+      el.scrollLeft = Math.max(0, x - width / 3);
+    }
+  }, [playheadPosition, playbackState, pixelsPerSecond, viewportWidth]);
 
   const handleSelectClip = useCallback(
     (clipId: string, addToSelection: boolean) => {

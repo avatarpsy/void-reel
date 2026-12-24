@@ -11,6 +11,11 @@ import {
 import { auth } from "./config/firebase-config";
 import { isAuthedMediaUrl, hasTokenParam } from "./services/authed-media";
 import { installStorageFullWatch, setBlockTokenProvider } from "@openreel/asset-browser";
+import { startSceneSlotHealer } from "./services/scene-slot-healer";
+
+// Scene slots saved before 24 Dec 2026 at a guessed 6 s: repaired from the
+// footage's real length on every load. See services/scene-slot-heal.ts.
+startSceneSlotHealer();
 
 /**
  * Tell the shared block preview how THIS app gets a token.

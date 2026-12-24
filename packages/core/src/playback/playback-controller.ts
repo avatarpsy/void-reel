@@ -361,6 +361,18 @@ export class PlaybackController {
     return this.renderFrameWithTimeout(clampedTime);
   }
 
+  /**
+   * Move the clock (and the audio graph) without rendering a frame. Used by
+   * scrubbing: the editor's Preview draws the frame itself from the timeline
+   * store, so rendering here too only cost a decode per mouse move.
+   */
+  seekClock(time: number): void {
+    const duration = this.project?.timeline.duration ?? Infinity;
+    const clampedTime = Math.max(0, Math.min(time, duration));
+    this.masterClock.seek(clampedTime);
+    this.realtimeAudioGraph.seekTo(clampedTime);
+  }
+
   endScrubbing(): void {
     this.isScrubbing = false;
 

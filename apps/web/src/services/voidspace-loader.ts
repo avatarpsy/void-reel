@@ -812,10 +812,15 @@ export function migrateLegacyFallbackMediaIds<T extends Project>(project: T): T 
  * 5s cap. Returns 0 when unavailable so the caller keeps its recorded value.
  */
 function probeAudioDuration(blob: Blob | null): Promise<number> {
+  return probeMediaDuration(blob, "audio");
+}
+
+/** Same probe for any media element kind (a video's metadata gives its length). */
+export function probeMediaDuration(blob: Blob | null, kind: "audio" | "video"): Promise<number> {
   return new Promise((resolve) => {
     if (!blob || typeof document === "undefined") return resolve(0);
     let settled = false;
-    const el = document.createElement("audio");
+    const el = document.createElement(kind);
     const obj = URL.createObjectURL(blob);
     const done = (d: number) => {
       if (settled) return;
@@ -2613,6 +2618,7 @@ export async function loadSceneListAsProject(
 
     // Compute scene duration from available timing data
     let sceneDuration = DEFAULT_SCENE_DURATION;
+    let durationIsGuess = false;
     if (hasVideoTrim) {
       // A trim shrinks the scene's slot on the timeline. Narration /
       // captions / SFX placed inside this scene rebase against the
@@ -2650,8 +2656,26 @@ export async function loadSceneListAsProject(
       sceneDuration = (scene.narration_end_ms - scene.narration_start_ms) / 1000;
     } else if (narration?.duration_ms) {
       sceneDuration = narration.duration_ms / 1000;
+    } else {
+      durationIsGuess = true;
     }
-    if (sceneDuration <= 0) sceneDuration = DEFAULT_SCENE_DURATION;
+    if (sceneDuration <= 0) {
+      sceneDuration = DEFAULT_SCENE_DURATION;
+      durationIsGuess = true;
+    }
+    /**
+     * NOTHING SAID HOW LONG THE SHOT IS: MEASURE THE FOOTAGE.
+     *
+     * The 6 s default used to stand in for the length. A 3.9 s take then
+     * played 2.1 s of black after it, and a 9.4 s take lost 3.4 s of footage —
+     * on the 24 Dec PPF ad all 16 shots sat in 6 s slots (real 0.9–9.4 s), so
+     * the film glitched to black between almost every scene. The file is
+     * fetched for the timeline anyway (cached), so its own length is free.
+     */
+    if (durationIsGuess && videoUrl) {
+      const real = await probeMediaDuration(await fetchMediaBlob(videoUrl), "video");
+      if (real > 0.05) sceneDuration = real;
+    }
 
     // Build music track segments from scene trim timing (Flutter parity).
     // When music_start_ms/music_end_ms are present, use them as source in/out points.

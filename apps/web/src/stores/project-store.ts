@@ -70,6 +70,7 @@ import {
   loadDirectoryHandle,
 } from "../services/media-storage";
 import { restoreMediaItem } from "../utils/media-recovery";
+import { planSceneSlotHeal } from "../services/scene-slot-heal";
 import { collectFolder, buildRelinkPlan, type RelinkableItem } from "../services/media-relink";
 import { projectManager } from "../services/project-manager";
 
@@ -171,6 +172,8 @@ export interface ProjectState {
   /** Correct a media item's recorded duration (and extend a full-take
    *  audio clip) when decode reveals the stored duration was wrong. */
   healClipDurationFromMedia: (clipId: string, mediaId: string, realDuration: number) => void;
+  /** Repair scene slots whose length never matched their footage. See scene-slot-heal.ts. */
+  healSceneSlots: () => number;
   /** Add a pending placeholder for a background KieAI task */
   addPlaceholderMedia: (item: MediaItem) => void;
   /** Replace a pending placeholder with the actual result blob */
@@ -1531,6 +1534,56 @@ export const useProjectStore = create<ProjectState>()(
             modifiedAt: Date.now(),
           },
         });
+      },
+
+      healSceneSlots: () => {
+        const state = get();
+        // The master only: a rebuild describes the master, and an open
+        // sequence tab has its own tracks on project.timeline.
+        if (state.sequenceFrame) return 0;
+        const { project } = state;
+        const overlays = readEngineOverlays();
+        const plan = planSceneSlotHeal({
+          tracks: project.timeline.tracks,
+          media: project.mediaLibrary.items,
+          textClips: overlays.textClips ?? [],
+          shapeClips: overlays.shapeClips ?? [],
+          markers: project.timeline.markers ?? [],
+        });
+        if (!plan) return 0;
+        const eng = useEngineStore.getState();
+        const te = eng.getTitleEngine();
+        const ge = eng.getGraphicsEngine();
+        for (const [id, startTime] of plan.textStarts) te?.updateTextClip(id, { startTime });
+        for (const [id, startTime] of plan.shapeStarts) ge?.updateShapeClip(id, { startTime });
+        const tracks = project.timeline.tracks.map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            const n = plan.clips.get(c.id);
+            return n ? { ...c, startTime: n.startTime, duration: n.duration, outPoint: n.outPoint } : c;
+          }),
+        }));
+        const markers = (project.timeline.markers ?? []).map((m) =>
+          plan.markerTimes.has(m.id) ? { ...m, time: plan.markerTimes.get(m.id)! } : m,
+        );
+        const next = {
+          ...project,
+          textClips: te ? te.getAllTextClips() : project.textClips,
+          shapeClips: ge ? ge.getAllShapeClips() : project.shapeClips,
+          timeline: { ...project.timeline, tracks, markers },
+          modifiedAt: Date.now(),
+        };
+        set({
+          project: {
+            ...next,
+            timeline: { ...next.timeline, duration: calculateTimelineDuration(next as any) },
+          },
+        });
+        console.info(
+          `[editor] ${plan.healed.length} scene slot(s) matched to their footage:`,
+          plan.healed.map((h) => `${h.clipId} ${h.from.toFixed(2)}s→${h.to.toFixed(2)}s`).join(", "),
+        );
+        return plan.healed.length;
       },
 
       setMediaFilmstrip: (mediaId, thumbs) => {
