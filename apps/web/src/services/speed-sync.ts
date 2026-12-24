@@ -25,15 +25,50 @@ function snapshot(): Seen {
   return out;
 }
 
+/**
+ * HEAL A STALE ENGINE ENTRY. A plain retime (no ramp, no freeze frames) whose
+ * clip fields agree with each other (duration × speed = the source span the
+ * clip uses) is the truth the inspector and timeline show. If the engine
+ * disagrees, it is a leftover: in one saved project the clip read 1× while
+ * the engine kept 2×, so playback and export ran the scene double speed and
+ * held its last frame (24 Dec 2026). Ramps and freezes are never touched.
+ */
+function reconcile(): void {
+  const engine = getSpeedEngine();
+  const fps = useProjectStore.getState().project.settings?.frameRate || 30;
+  for (const t of useProjectStore.getState().project.timeline.tracks) for (const c of t.clips) {
+    const data = engine.getClipSpeedData(c.id);
+    if (!data) continue;
+    if ((data.keyframes?.length ?? 0) > 0 || (data.freezeFrames?.length ?? 0) > 0) continue;
+    const speed = Number(c.speed) || 1;
+    const reversed = c.reversed === true;
+    const span = (c.outPoint ?? 0) - (c.inPoint ?? 0);
+    if (!(span > 0) || Math.abs(c.duration * speed - span) > 1.5 / fps) continue;
+    if ((data.baseSpeed || 1) !== speed) engine.setClipSpeed(c.id, speed, span);
+    if ((data.reverse === true) !== reversed) engine.setReverse(c.id, reversed, span);
+  }
+}
+
 export function startSpeedSync(): void {
   if (started) return;
   started = true;
   let prev = snapshot();
   let prevTracks = useProjectStore.getState().project.timeline.tracks;
+  let prevProjectId = useProjectStore.getState().project.id;
+  let healTimer: ReturnType<typeof setTimeout> | null = null;
+  // And once at start, for a project that was already open when this began.
+  healTimer = setTimeout(reconcile, 3000);
   useProjectStore.subscribe((s) => {
     const tracks = s.project.timeline.tracks;
     if (tracks === prevTracks) return;
     prevTracks = tracks;
+    // A project was opened: the saved speedState is restored right after
+    // the tracks, so check the pair once that has settled.
+    if (s.project.id !== prevProjectId) {
+      prevProjectId = s.project.id;
+      if (healTimer) clearTimeout(healTimer);
+      healTimer = setTimeout(reconcile, 1500);
+    }
     const next = snapshot();
     const engine = getSpeedEngine();
     for (const t of tracks) for (const c of t.clips) {

@@ -5316,10 +5316,20 @@ export function projectSnapshotForSave(): Project {
             // in-memory maps, NOT on the clips — without embedding them
             // here every agent/inspector-applied effect silently vanished
             // on reload while the autosave "succeeded".
+            /**
+             * The ENGINE is the truth for both maps, empty included. `project`
+             * still carries the copies it was loaded with, and they used to
+             * survive whenever the engine had nothing to say: setting a clip
+             * back to 1× (which removes its entry) or removing its last effect
+             * saved the old value again, so after a reload the scene played 2×
+             * (24 Dec 2026). Only an engine that could not be read keeps them.
+             */
             let effectsState: Record<string, unknown> | undefined;
+            let effectsRead = false;
             try {
               const eb = getEffectsBridge();
               const all = eb.serializeAllEffects();
+              effectsRead = true;
               if (Object.keys(all).length > 0) effectsState = all;
             } catch { /* bridge unavailable — save proceeds without */ }
 
@@ -5329,13 +5339,19 @@ export function projectSnapshotForSave(): Project {
             // forgets the speed leaves a 1x clip in a window sized for 2x —
             // the back half of the shot simply stops existing.
             let speedState: Record<string, unknown> | undefined;
+            let speedRead = false;
             try {
               const all = getSpeedEngine().serializeAll();
+              speedRead = true;
               if (Object.keys(all).length > 0) speedState = all;
             } catch { /* engine unavailable — save proceeds without */ }
 
+            const base: Record<string, unknown> = { ...project };
+            if (effectsRead) delete base.effectsState;
+            if (speedRead) delete base.speedState;
+
             return {
-              ...project,
+              ...(base as unknown as Project),
               textClips: (overlays.textClips ?? []) as TextClip[],
               shapeClips: (overlays.shapeClips ?? []) as ShapeClip[],
               svgClips: (overlays.svgClips ?? []) as SVGClip[],
