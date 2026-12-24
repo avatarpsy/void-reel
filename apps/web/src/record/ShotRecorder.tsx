@@ -1,19 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Circle, Pause, Play, RotateCcw, Settings, Smartphone, Square, Trash2, X } from "lucide-react";
-import { useRecorderStore } from "../stores/recorder-store";
-import {
-  ScreenRecorderService,
-  formatDuration,
-  getFileExtension,
-  type RecordingMode,
-  type RecordingResult,
-} from "../services/screen-recorder";
 import { ensureWhisperModel } from "../services/teleprompter-asr";
 import { canSaveToCloud, saveMediaToCloudFor } from "../services/cloud-save-host";
 import { Teleprompter } from "../components/editor/Teleprompter";
-import { InlineRecordingPreview } from "../components/editor/InlineRecordingPreview";
+import { Compositor } from "./core/compositor";
+import { Recorder, recordingSupport, type RecorderState } from "./core/recorder";
+import { outputFormat } from "./core/recordingLayout";
+import { SoloCapture, type SoloSnapshot } from "./core/soloCapture";
+import { deleteTake, listTakes, takeFile, takeFileName, type TakeSummary } from "./core/localTakes";
 import {
-  aspectToRecorder,
   isFromParent,
   MAX_SCRIPT,
   PHONE_SENT_MESSAGE,
@@ -22,48 +16,31 @@ import {
   readParams,
   readPhoneResult,
   readTakeResult,
+  shotAspect,
   type TakeResult,
 } from "./protocol";
+import "./recording.css";
+import "./shot-recorder.css";
 
 /**
- * The shot recorder: one board shot, one camera, as many takes as it takes.
+ * The shot recorder: one board shot, as many takes as it takes.
  *
- * Everything that records is the editor's own: the recorder store and service
- * (device pickers, measured camera modes, 3-2-1 countdown, pause), the live
- * preview with countdown (InlineRecordingPreview) and the voice-follow
- * teleprompter. This page only lays them out for a single shot and hands
- * finished takes to the board (see ./protocol.ts).
+ * It records through the same core as the website's call and lesson recorder
+ * (./core, a copy of the website's lib/recording): camera, screen, or the
+ * screen with the camera in the corner, in ONE file at the board's frame
+ * shape. Every take is kept on this device first (it survives a reload or a
+ * crash and is offered again the next time this shot's recorder opens); Save
+ * to Voidspace uploads it and puts it on the shot (./protocol.ts), Download
+ * saves the file, Delete removes it. The look and words are the website's
+ * (recording.css, components/recording/SoloRecorder + TakesDialog).
  */
 
 type View = "camera" | "review";
-type SaveState = "local" | "saving" | "saved" | "failed";
 
-interface TakePart {
-  blob: Blob;
-  ext: string;
-  /** Added to the label for the second file of a "Screen + camera" take. */
-  suffix: string;
-  /** Uploaded already: a retry after the board said no re-sends, never re-uploads. */
-  url?: string;
-  saved: boolean;
-}
-
-interface Take {
-  id: string;
-  label: string;
-  /** Plays the take in the review player. */
-  url: string;
-  durationSec: number;
-  parts: TakePart[];
-  state: SaveState;
+interface Upload {
+  phase: "uploading" | "done" | "error";
   progress: number;
-  error?: string;
-  warning?: string;
-}
-
-interface Problem {
-  title: string;
-  detail: string;
+  message?: string;
 }
 
 const SCRIPT_DEBOUNCE_MS = 800;
@@ -71,59 +48,37 @@ const SCRIPT_DEBOUNCE_MS = 800;
 const TAKE_RESULT_TIMEOUT_MS = 20000;
 /** How long "Record on your phone" waits for the board to say it went out. */
 const PHONE_RESULT_TIMEOUT_MS = 15000;
+const NAME = "You";
 
-const MODES: { value: RecordingMode; label: string }[] = [
-  { value: "camera", label: "Camera" },
-  { value: "both", label: "Screen + camera" },
-];
+const I = {
+  close: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  mic: "M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5-3c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z",
+  micOff: "M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3 3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.55-.9l4.17 4.18L21 19.73 4.27 3z",
+  cam: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
+  camOff: "M21 6.5l-4 4V7c0-.55-.45-1-1-1H9.82L21 17.18V6.5zM3.27 2 2 3.27 4.73 6H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.21 0 .39-.08.55-.18L19.73 21 21 19.73 3.27 2z",
+  present: "M21 3H3c-1.11 0-2 .89-2 2v14c0 1.11.89 2 2 2h18c1.11 0 2-.89 2-2V5c0-1.11-.89-2-2-2zm0 16.02H3V4.98h18v14.04zM10 12H8l4-4 4 4h-2v4h-4v-4z",
+  stopPresent: "M21 3H3c-1.11 0-2 .89-2 2v14c0 1.11.89 2 2 2h18c1.11 0 2-.89 2-2V5c0-1.11-.89-2-2-2zm0 16H3V5h18v14zM9.41 15.95 12 13.36l2.59 2.59L16 14.54l-2.59-2.59L16 9.36l-1.41-1.41L12 10.54 9.41 7.95 8 9.36l2.59 2.59L8 14.54z",
+  gear: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.488.488 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z",
+  lines: "M3 17h12v-2H3v2zm0-10v2h18V7H3zm0 6h18v-2H3v2z",
+  record: "M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10z",
+  stop: "M7 7h10v10H7z",
+  pause: "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+  play: "M8 5v14l11-7z",
+  again: "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z",
+  phone: "M17 1.01 7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z",
+  takes: "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z",
+  video: "M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z",
+  check: "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z",
+  cloud: "M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z",
+  download: "M5 20h14v-2H5v2zm14-11h-4V3H9v6H5l7 7 7-7z",
+  trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
+};
 
-/** Work out WHY the camera did not open, in words a person can act on. */
-async function describeCameraProblem(raw: string, mode: RecordingMode, starting: boolean): Promise<Problem> {
-  if (!ScreenRecorderService.isSupported(mode)) {
-    return {
-      title: "This browser can't record video.",
-      detail: "Open this page in Chrome, Edge or Safari.",
-    };
-  }
-  if (starting && mode === "both" && /denied|not allowed|permission|cancel/i.test(raw)) {
-    return {
-      title: "Screen sharing didn't start.",
-      detail: "Press Record and choose a screen, window or tab to share.",
-    };
-  }
-  let blocked = /denied|not allowed|permission/i.test(raw);
-  if (!blocked) {
-    try {
-      const st = await navigator.permissions?.query({ name: "camera" as PermissionName });
-      blocked = st?.state === "denied";
-    } catch {
-      /* not every browser can ask */
-    }
-  }
-  if (blocked) {
-    return {
-      title: "Your camera or microphone is blocked.",
-      detail:
-        "Allow both for this site: tap the camera or lock icon in the address bar (or your browser's site settings), then press Try again.",
-    };
-  }
-  try {
-    const devices = await navigator.mediaDevices?.enumerateDevices?.();
-    if (devices && !devices.some((d) => d.kind === "videoinput")) {
-      return {
-        title: "No camera found.",
-        detail: "Connect a camera, then press Try again.",
-      };
-    }
-  } catch {
-    /* fall through */
-  }
-  return {
-    title: "Your camera didn't start.",
-    detail:
-      "Close other apps or tabs that use the camera, or pick another camera in Settings, then press Try again.",
-  };
-}
+const Icon: React.FC<{ d: string }> = ({ d }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
 
 /** Largest box of `ratio` that fits in w×h. */
 function fitBox(w: number, h: number, ratio: number): { width: number; height: number } {
@@ -133,18 +88,42 @@ function fitBox(w: number, h: number, ratio: number): { width: number; height: n
     : { width: Math.round(w), height: Math.round(w / ratio) };
 }
 
+function clock(sec: number) {
+  const t = Math.max(0, Math.floor(sec));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const ss = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+function size(b: number) {
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(1)} GB`;
+  if (b >= 1024 ** 2) return `${Math.round(b / 1024 ** 2)} MB`;
+  return `${Math.max(1, Math.round(b / 1024))} KB`;
+}
+function when(ms: number) {
+  return new Date(ms).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+}
+/** "Intro · Take 3" → "Take 3" (what the board shows on the shot). */
+function takeLabel(t: { title: string }) {
+  return /\b(Take \d+)$/.exec(t.title)?.[1] ?? t.title;
+}
+function takeNumber(t: { title: string }) {
+  const m = /\bTake (\d+)$/.exec(t.title);
+  return m ? Number(m[1]) : 0;
+}
+
 export const ShotRecorder: React.FC = () => {
   const params = useMemo(() => readParams(window.location.search), []);
   const embedded = window.parent !== window;
+  const takeRef = `shot:${params.boardId}:${params.shotId}`;
 
-  const status = useRecorderStore((s) => s.status);
-  const storeError = useRecorderStore((s) => s.error);
-  const duration = useRecorderStore((s) => s.duration);
-  const previewStream = useRecorderStore((s) => s.previewStream);
-  const audioDevices = useRecorderStore((s) => s.audioDevices);
-  const videoDevices = useRecorderStore((s) => s.videoDevices);
-  const options = useRecorderStore((s) => s.options);
-  const mode: RecordingMode = options.mode === "both" ? "both" : "camera";
+  const cap = useMemo(() => new SoloCapture(), []);
+  const [snap, setSnap] = useState<SoloSnapshot>(() => cap.snapshot());
+  const [rec, setRec] = useState<Recorder | null>(null);
+  const [state, setState] = useState<RecorderState>({ phase: "idle" });
+  const [count, setCount] = useState(0);
+  const [, setNow] = useState(0);
+  const [message, setMessage] = useState("");
 
   const [title, setTitle] = useState("");
   const [script, setScript] = useState("");
@@ -152,93 +131,119 @@ export const ShotRecorder: React.FC = () => {
   /** Typing lines in place of a prompter (an empty shot opens on this). */
   const [editingLines, setEditingLines] = useState(false);
   const [showLines, setShowLines] = useState(true);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+
   const [view, setView] = useState<View>("camera");
-  const [takes, setTakes] = useState<Take[]>([]);
+  const [takes, setTakes] = useState<TakeSummary[]>([]);
+  /** Saved to Voidspace this session (no longer on the device): shown as done. */
+  const [savedTakes, setSavedTakes] = useState<TakeSummary[]>([]);
+  const [uploads, setUploads] = useState<Record<string, Upload>>({});
+  const [confirming, setConfirming] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [problem, setProblem] = useState<Problem | null>(null);
+  const [reviewUrl, setReviewUrl] = useState<string | null>(null);
+  const [takesOpen, setTakesOpen] = useState(false);
+  /** The takes list opened by itself because earlier takes were found. */
+  const [fromLastTime, setFromLastTime] = useState(false);
   /** "Record on your phone": nothing yet, on its way, or the board's answer. */
+  /** "Saved" after a take lands on the shot: the review closes, so say where it went. */
+  const [savedNote, setSavedNote] = useState("");
   const [phone, setPhone] = useState<{ state: "idle" | "sending" | "done"; ok?: boolean; message?: string }>({
     state: "idle",
   });
 
+  const recording = state.phase === "recording" || state.phase === "paused";
+  const paused = state.phase === "paused";
+  const busy = state.phase === "starting" || state.phase === "stopping";
+  const live = count > 0 || recording || busy;
+  const support = useMemo(() => recordingSupport(), []);
+  const ratio = shotAspect(aspect) ?? 16 / 9;
+
+  const recRef = useRef<Recorder | null>(null);
+  recRef.current = rec;
+  const recordingRef = useRef(false);
+  recordingRef.current = recording;
   const takeCounter = useRef(0);
-  /** What the last camera request was for, so a failure is explained right. */
-  const attemptRef = useRef<"preview" | "record">("preview");
-  const aspectRef = useRef(aspect);
-  aspectRef.current = aspect;
-  const takesRef = useRef<Take[]>([]);
+  const takesRef = useRef<TakeSummary[]>([]);
   takesRef.current = takes;
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  const ratioRef = useRef(ratio);
+  ratioRef.current = ratio;
 
-  const live = status === "countdown" || status === "recording" || status === "paused";
-  const busy = live || status === "processing" || status === "requesting";
-  const shape = aspectToRecorder(aspect);
-  const modeOptions = MODES.filter((m) => ScreenRecorderService.isSupported(m.value));
+  // ── The picture: a preview compositor until Record, then the recorder's ──
+  const canvasHost = useRef<HTMLDivElement>(null);
+  const preview = useRef<Compositor | null>(null);
 
-  // ── Recorder setup ────────────────────────────────────────────────────────
-  const applyRecorderOptions = useCallback((nextMode: RecordingMode, aspectStr: string) => {
-    const a = aspectToRecorder(aspectStr);
-    const { options: cur, setOptions } = useRecorderStore.getState();
-    setOptions({
-      mode: nextMode,
-      targetAspect: a.targetAspect,
-      webcam: { ...cur.webcam, enabled: true, aspect: a.aspect },
-      audio: { systemAudio: false, microphone: true },
-    });
-  }, []);
-
-  // The camera open in flight. The first open on a camera probes its modes
-  // (several seconds); Record pressed during it used to start a SECOND
-  // acquisition alongside it, and the take never started — stuck on
-  // "Starting…". Record now waits for this, and the button stays disabled.
-  const openingRef = useRef<Promise<void> | null>(null);
-  const [opening, setOpening] = useState(false);
-
-  const openCamera = useCallback(async () => {
-    const run = (async () => {
-      const st = useRecorderStore.getState();
-      useRecorderStore.setState(st.status === "error" ? { status: "idle", error: null } : { error: null });
-      attemptRef.current = "preview";
-      setProblem(null);
-      const m: RecordingMode = st.options.mode === "both" ? "both" : "camera";
-      if (!ScreenRecorderService.isSupported(m)) {
-        setProblem(await describeCameraProblem("", m, false));
-        return;
-      }
-      await useRecorderStore.getState().startPreview(m);
-    })();
-    openingRef.current = run;
-    setOpening(true);
-    try {
-      await run;
-    } finally {
-      if (openingRef.current === run) {
-        openingRef.current = null;
-        setOpening(false);
-      }
+  const mount = useCallback((canvas: HTMLCanvasElement | null) => {
+    const host = canvasHost.current;
+    if (!host) return;
+    for (const c of Array.from(host.querySelectorAll("canvas"))) if (c !== canvas) c.remove();
+    if (canvas && canvas.parentElement !== host) {
+      canvas.className = "shot__canvas";
+      host.prepend(canvas);
     }
   }, []);
 
-  useEffect(() => {
-    applyRecorderOptions("camera", params.aspect);
-    ensureWhisperModel();
-    void openCamera();
-    return () => {
-      useRecorderStore.getState().reset();
-    };
-  }, [applyRecorderOptions, openCamera, params.aspect]);
+  const startPreview = useCallback(() => {
+    preview.current?.stop();
+    const fmt = outputFormat({ screenShare: false, aspect: ratioRef.current });
+    const p = new Compositor({ ...fmt, pip: true, labels: false });
+    p.setSources(cap.sources(NAME), "me");
+    p.start();
+    preview.current = p;
+    mount(p.canvas);
+  }, [cap, mount]);
 
-  // Turn a store error into a plain message with a way forward.
+  const refreshTakes = useCallback(async () => {
+    const all = await listTakes().catch(() => [] as TakeSummary[]);
+    const mine = all.filter((t) => t.ref === takeRef);
+    setTakes(mine);
+    return mine;
+  }, [takeRef]);
+
   useEffect(() => {
-    if (!storeError) return;
-    let cancelled = false;
-    void describeCameraProblem(storeError, mode, attemptRef.current === "record").then((p) => {
-      if (!cancelled) setProblem(p);
+    cap.onChange = (s) => {
+      setSnap(s);
+      if (s.problem) setMessage(s.problem);
+      const sources = cap.sources(NAME);
+      if (recRef.current && recordingRef.current) recRef.current.update(sources, "me");
+      else preview.current?.setSources(sources, "me");
+    };
+    startPreview();
+    void cap.open();
+    ensureWhisperModel();
+    // Takes left on this device for this shot (also ones a closed or crashed
+    // tab was recording) are offered again.
+    void refreshTakes().then((mine) => {
+      if (mine.length) {
+        setFromLastTime(true);
+        setTakesOpen(true);
+      }
     });
     return () => {
-      cancelled = true;
+      preview.current?.stop();
+      preview.current = null;
+      const r = recRef.current;
+      if (r && recordingRef.current) void r.stop();
+      setTimeout(() => cap.dispose(), recordingRef.current ? 3000 : 0);
     };
-  }, [storeError, mode]);
+  }, [cap, startPreview, refreshTakes]);
+
+  // A new frame shape (from the board) rebuilds the preview; never mid-take.
+  const previewRatio = useRef(ratio);
+  useEffect(() => {
+    if (previewRatio.current === ratio) return;
+    previewRatio.current = ratio;
+    if (!recordingRef.current && preview.current) startPreview();
+  }, [ratio, startPreview]);
+
+  // The timer.
+  useEffect(() => {
+    if (!recording) return;
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [recording]);
 
   // ── Talking to the board ──────────────────────────────────────────────────
   const userEditedScript = useRef(false);
@@ -272,20 +277,14 @@ export const ShotRecorder: React.FC = () => {
         setScript(init.script);
         setEditingLines(!init.script.trim());
       }
-      if (init.aspect && init.aspect !== aspectRef.current) {
-        setAspect(init.aspect);
-        const st = useRecorderStore.getState();
-        applyRecorderOptions(st.options.mode === "both" ? "both" : "camera", init.aspect);
-        // A new shape needs a new camera mode; only while nothing is recording.
-        if (st.status === "idle" && st.previewStream) void openCamera();
-      }
+      if (init.aspect) setAspect(init.aspect);
     };
     window.addEventListener("message", onMessage);
     postToParent({ type: "voidspace:recorder-ready", shotId: params.shotId });
     // Opened on its own (no board): start with the lines box, since no script will arrive.
     if (!embedded) setEditingLines(true);
     return () => window.removeEventListener("message", onMessage);
-  }, [applyRecorderOptions, openCamera, params.shotId, embedded]);
+  }, [params.shotId, embedded]);
 
   // Debounced script edits go back to the shot.
   const scriptTimer = useRef<number | null>(null);
@@ -321,109 +320,128 @@ export const ShotRecorder: React.FC = () => {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  // No shape from the shot: frame the camera as it comes.
-  const trackRatio = useMemo(() => {
-    const s = previewStream?.getVideoTracks()[0]?.getSettings?.();
-    return s?.width && s?.height ? s.width / s.height : null;
-  }, [previewStream]);
-  const ratio = shape.ratio ?? trackRatio ?? 16 / 9;
   const box = fitBox(area.w, area.h, ratio);
   // The teleprompter pins itself over [data-tour='preview'] and re-measures on
   // window resize; tell it when the stage moves for any other reason.
   useEffect(() => {
     const id = requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
     return () => cancelAnimationFrame(id);
-  }, [box.width, box.height, view, editingLines]);
+  }, [box.width, box.height, view, editingLines, takes.length, phone.state]);
 
-  // Live camera in the idle stage.
-  const bindPreview = useCallback(
-    (el: HTMLVideoElement | null) => {
-      if (el && previewStream && el.srcObject !== previewStream) {
-        el.srcObject = previewStream;
-        el.play().catch(() => {/* muted; resolves */});
-      }
-    },
-    [previewStream],
-  );
+  // ── Review: play a take from this device ─────────────────────────────────
+  useEffect(() => {
+    if (view !== "review" || !selectedId) return;
+    let url: string | null = null;
+    let gone = false;
+    void takeFile(selectedId).then((f) => {
+      if (gone || !f) return;
+      url = URL.createObjectURL(f.blob);
+      setReviewUrl(url);
+    });
+    return () => {
+      gone = true;
+      if (url) URL.revokeObjectURL(url);
+      setReviewUrl(null);
+    };
+  }, [view, selectedId]);
+
+  const review = (id: string) => {
+    setSelectedId(id);
+    setView("review");
+    setTakesOpen(false);
+    setConfirming(null);
+  };
+
+  const backToCamera = () => {
+    setView("camera");
+    setConfirming(null);
+  };
 
   // ── Recording ─────────────────────────────────────────────────────────────
+  const cancelled = useRef(false);
+
+  const finished = useCallback(
+    async (take: TakeSummary, why?: string) => {
+      setRec(null);
+      startPreview();
+      await refreshTakes();
+      if (why) setMessage(why);
+      review(take.id);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [refreshTakes, startPreview],
+  );
+
+  const start = async () => {
+    const n = Math.max(takeCounter.current, ...takesRef.current.map(takeNumber)) + 1;
+    takeCounter.current = n;
+    const r = new Recorder({
+      title: `${titleRef.current.trim() || "Shot"} · Take ${n}`,
+      ref: takeRef,
+      hd: false, // 1080p when a screen is shared, else 720p (decided at start)
+      aspect: ratioRef.current,
+      pip: true,
+      labels: false,
+      onState: (s) => {
+        setState({ ...s });
+        if (s.phase === "error") {
+          if (s.message) setMessage(s.message);
+          setRec(null);
+          startPreview();
+        }
+        if (s.phase === "done" && s.take) void finished(s.take, s.message);
+      },
+    });
+    setRec(r);
+    recRef.current = r;
+    await r.start(cap.sources(NAME), "me");
+    if (r.state.phase === "recording") {
+      recordingRef.current = true;
+      preview.current?.stop();
+      preview.current = null;
+      mount(r.canvas);
+    }
+  };
+
   const record = async () => {
-    setSettingsOpen(false);
+    if (!support.ok) {
+      setMessage(support.why || "This browser cannot record.");
+      return;
+    }
+    setMessage("");
+    setSavedNote("");
+    setDevicesOpen(false);
     setEditingLines(false);
-    setProblem(null);
+    setView("camera");
     flushScript();
-    if (openingRef.current) await openingRef.current.catch(() => {});
-    const st = useRecorderStore.getState();
-    useRecorderStore.setState(st.status === "error" ? { status: "idle", error: null } : { error: null });
-    attemptRef.current = "record";
-    // Same sequence as the editor's Record dialog: drop the preview, take the
-    // real streams with the chosen devices, then 3-2-1.
-    st.stopPreview();
-    const ok = await st.requestPermissions();
-    if (ok) await useRecorderStore.getState().startRecording();
+    cancelled.current = false;
+    for (let n = 3; n > 0; n--) {
+      setCount(n);
+      await new Promise((r) => setTimeout(r, 1000));
+      if (cancelled.current) return;
+    }
+    setCount(0);
+    await start();
   };
 
   const cancelCountdown = () => {
-    useRecorderStore.getState().cancelRecording();
-    void openCamera();
-  };
-
-  const addTake = (result: RecordingResult, fallbackSec: number) => {
-    const n = ++takeCounter.current;
-    const primary = result.screenBlob;
-    const parts: TakePart[] = [
-      { blob: primary, ext: getFileExtension(primary.type || "video/webm"), suffix: "", saved: false },
-    ];
-    if (result.webcamBlob && result.webcamBlob.size > 0) {
-      parts.push({
-        blob: result.webcamBlob,
-        ext: getFileExtension(result.webcamBlob.type || "video/webm"),
-        suffix: " · camera",
-        saved: false,
-      });
-    }
-    const cap = result.capture;
-    let warning: string | undefined;
-    if (cap && cap.frames !== null && cap.durationSec > 2 && cap.frames / cap.durationSec < 5) {
-      warning = "Your camera sent very few frames, so this take may play like a still picture. Try another camera in Settings.";
-    }
-    const take: Take = {
-      id: `take-${Date.now()}-${n}`,
-      label: `Take ${n}`,
-      url: URL.createObjectURL(primary),
-      durationSec: Math.round((cap?.durationSec ?? fallbackSec) * 10) / 10,
-      parts,
-      state: "local",
-      progress: 0,
-      warning,
-    };
-    setTakes((t) => [...t, take]);
-    setSelectedId(take.id);
-    setView("review");
+    cancelled.current = true;
+    setCount(0);
   };
 
   const stop = async () => {
-    const fallbackSec = useRecorderStore.getState().duration / 1000;
-    const result = await useRecorderStore.getState().stopRecording();
-    if (result && result.screenBlob.size > 0) {
-      addTake(result, fallbackSec);
-    } else {
-      // The camera is closed after a take; "Try again" reopens it.
-      setProblem({
-        title: "Nothing was recorded.",
-        detail: "Press Try again, then Record.",
-      });
-    }
-  };
-
-  const recordAgain = () => {
-    setView("camera");
-    void openCamera();
+    setConfirmClose(false);
+    await recRef.current?.stop();
   };
 
   // ── Takes ─────────────────────────────────────────────────────────────────
-  const patchTake = (id: string, patch: Partial<Take>) =>
-    setTakes((list) => list.map((t) => (t.id === id ? { ...t, ...patch } : t)));
+  const patchUpload = (id: string, u: Upload | null) =>
+    setUploads((all) => {
+      const next = { ...all };
+      if (u) next[id] = u;
+      else delete next[id];
+      return next;
+    });
 
   /** Post a take and wait for the board to say it is on the shot. */
   const sendTake = (msg: Parameters<typeof postToParent>[0]): Promise<TakeResult> =>
@@ -432,7 +450,7 @@ export const ShotRecorder: React.FC = () => {
       takeResultWaiter.current?.({ ok: false });
       const timer = window.setTimeout(() => {
         if (takeResultWaiter.current === done) takeResultWaiter.current = null;
-        resolve({ ok: false, message: "The board didn't answer. Your take is still here. Try again." });
+        resolve({ ok: false, message: "The board didn't answer. Your take is still on this device. Try again." });
       }, TAKE_RESULT_TIMEOUT_MS);
       const done = (r: TakeResult) => {
         window.clearTimeout(timer);
@@ -442,99 +460,132 @@ export const ShotRecorder: React.FC = () => {
       postToParent(msg);
     });
 
-  const saveTake = async (take: Take) => {
+  /** Uploaded already: a retry after the board said no re-sends, never re-uploads. */
+  const uploadedUrl = useRef<Record<string, string>>({});
+
+  const saveTake = async (t: TakeSummary) => {
     if (!embedded || !params.boardId || !canSaveToCloud()) {
-      patchTake(take.id, {
-        state: "failed",
-        error: "This page can't save takes on its own. Open the recorder from a shot on your board.",
+      patchUpload(t.id, {
+        phase: "error",
+        progress: 0,
+        message: "This page can't save takes on its own. Open the recorder from a shot on your board.",
       });
       return;
     }
-    patchTake(take.id, { state: "saving", progress: 0, error: undefined });
-    const parts = take.parts.map((p) => ({ ...p }));
-    const todo = parts.filter((p) => !p.saved);
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (part.saved) continue;
-      const idx = todo.indexOf(part);
-      const label = `${take.label}${part.suffix}`;
-      const saved = part.url ? { url: part.url } : await saveMediaToCloudFor(
-        part.blob,
-        `${title.trim() || "Shot"} · ${label}`,
-        part.ext,
-        "recordings",
-        {
-          projectId: params.boardId,
-          // Pressing "Use this take" IS the consent to store it.
-          confirmed: true,
-          onProgress: (f) => patchTake(take.id, { progress: (idx + Math.min(1, Math.max(0, f))) / todo.length }),
-        },
-      );
+    patchUpload(t.id, { phase: "uploading", progress: 0 });
+    const label = takeLabel(t);
+    let url = uploadedUrl.current[t.id];
+    if (!url) {
+      const file = await takeFile(t.id).catch(() => null);
+      const saved = file
+        ? await saveMediaToCloudFor(file.blob, t.title, t.ext, "recordings", {
+            projectId: params.boardId,
+            // Pressing "Save to Voidspace" IS the consent to store it.
+            confirmed: true,
+            onProgress: (f) => patchUpload(t.id, { phase: "uploading", progress: Math.min(1, Math.max(0, f)) }),
+          })
+        : null;
       if (!saved) {
-        patchTake(take.id, {
-          parts,
-          state: "failed",
-          error: "Couldn't save this take. It's still here. Check your connection and try again.",
+        patchUpload(t.id, {
+          phase: "error",
+          progress: 0,
+          message: "Couldn't save this take. It's still on this device. Check your connection and try again.",
         });
         return;
       }
-      part.url = saved.url;
-      const answer = await sendTake({
-        type: "voidspace:recorder-take",
-        shotId: params.shotId,
-        url: saved.url,
-        durationSec: take.durationSec,
-        label,
-        keepOpen: true,
+      url = saved.url;
+      uploadedUrl.current[t.id] = url;
+    }
+    patchUpload(t.id, { phase: "uploading", progress: 1 });
+    const answer = await sendTake({
+      type: "voidspace:recorder-take",
+      shotId: params.shotId,
+      url,
+      durationSec: Math.round(t.durationSec * 10) / 10,
+      label,
+      keepOpen: true,
+    });
+    if (!answer.ok) {
+      patchUpload(t.id, {
+        phase: "error",
+        progress: 0,
+        message: answer.message || "The board couldn't add this take. It's still on this device. Try again.",
       });
-      if (!answer.ok) {
-        patchTake(take.id, {
-          parts,
-          state: "failed",
-          error: answer.message || "The board couldn't add this take. It's still here. Try again.",
-        });
-        return;
-      }
-      part.saved = true;
+      return;
     }
-    patchTake(take.id, { parts, state: "saved", progress: 1, error: undefined });
+    // On the shot: the copy on this device is no longer needed.
+    patchUpload(t.id, { phase: "done", progress: 1 });
+    setSavedTakes((s) => [t, ...s.filter((x) => x.id !== t.id)]);
+    setSavedNote(`${label} is saved and on this shot.`);
+    if (selectedId === t.id) backToCamera();
+    await deleteTake(t.id).catch(() => {});
+    await refreshTakes();
   };
 
-  const deleteTake = (take: Take) => {
-    if (take.state === "saving") return;
-    if (take.state !== "saved" && !window.confirm(`Delete ${take.label}? It hasn't been used yet.`)) return;
-    URL.revokeObjectURL(take.url);
-    const rest = takesRef.current.filter((t) => t.id !== take.id);
-    setTakes(rest);
-    if (selectedId === take.id) {
-      const next = rest[rest.length - 1];
-      setSelectedId(next?.id ?? null);
-      if (!next) recordAgain();
+  const downloadTake = async (t: TakeSummary) => {
+    const f = await takeFile(t.id).catch(() => null);
+    if (!f) {
+      setMessage("This recording could not be read from this device.");
+      return;
     }
+    const url = URL.createObjectURL(f.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = takeFileName(f.meta);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
-  useEffect(() => () => takesRef.current.forEach((t) => URL.revokeObjectURL(t.url)), []);
+  const removeTake = async (id: string) => {
+    setConfirming(null);
+    if (selectedId === id) backToCamera();
+    await deleteTake(id).catch(() => {});
+    await refreshTakes();
+  };
 
   // ── Leaving ───────────────────────────────────────────────────────────────
+  const anyUploading = Object.values(uploads).some((u) => u.phase === "uploading");
+  const leave = () => {
+    flushScript();
+    postToParent({ type: "voidspace:recorder-close" });
+  };
   const close = () => {
-    const st = useRecorderStore.getState().status;
-    if ((st === "recording" || st === "paused") && !window.confirm("Stop recording and leave? This take won't be kept.")) {
+    if (recording || busy) {
+      setConfirmClose(true);
       return;
     }
-    const unsaved = takesRef.current.some((t) => t.state !== "saved");
-    if (unsaved && !window.confirm("Leave without using these takes?")) return;
-    flushScript();
-    useRecorderStore.getState().reset();
-    postToParent({ type: "voidspace:recorder-close" });
+    if (anyUploading && !window.confirm("A take is still saving. Leave anyway? It stays on this device.")) return;
+    cancelCountdown();
+    leave();
+  };
+  const stopAndLeave = async () => {
+    await stop();
+    leave();
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !settingsOpen) close();
-      if (e.key === "Escape" && settingsOpen) setSettingsOpen(false);
+      if (e.key !== "Escape") return;
+      if (devicesOpen) setDevicesOpen(false);
+      else if (confirming) setConfirming(null);
+      else if (takesOpen) setTakesOpen(false);
+      else if (confirmClose) setConfirmClose(false);
+      else close();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  useEffect(() => {
+    const onBefore = (e: BeforeUnloadEvent) => {
+      if (recordingRef.current) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBefore);
+    return () => window.removeEventListener("beforeunload", onBefore);
+  }, []);
 
   /**
    * Send this shot to the person's phone. The board does the sending (it has
@@ -566,167 +617,134 @@ export const ShotRecorder: React.FC = () => {
     );
   };
 
-  const changeMode = (next: RecordingMode) => {
-    applyRecorderOptions(next, aspect);
-    setView("camera");
-    void openCamera();
-  };
+  const getMicStream = useCallback(() => (cap.mic ? new MediaStream([cap.mic]) : null), [cap]);
 
   // ── Render ────────────────────────────────────────────────────────────────
   const selected = takes.find((t) => t.id === selectedId) ?? null;
-  const showingTake = view === "review" && selected !== null && !live;
-  const prompterOn =
-    !showingTake && showLines && !editingLines && !problem && script.trim().length > 0;
-  const savedCount = takes.filter((t) => t.state === "saved").length;
+  const reviewing = view === "review" && selected !== null && !live;
+  const prompterOn = !reviewing && !takesOpen && showLines && !editingLines && script.trim().length > 0;
+  const allTakes = [...takes, ...savedTakes.filter((s) => !takes.some((t) => t.id === s.id))];
+  const elapsed = rec?.elapsedMs ?? 0;
+
+  const takeActions = (t: TakeSummary) => (
+    <TakeActions
+      take={t}
+      upload={uploads[t.id]}
+      confirming={confirming === t.id}
+      onSave={() => void saveTake(t)}
+      onDownload={() => void downloadTake(t)}
+      onAskDelete={() => setConfirming(t.id)}
+      onCancelDelete={() => setConfirming(null)}
+      onDelete={() => void removeTake(t.id)}
+    />
+  );
 
   return (
-    <div
-      className="flex flex-col h-screen bg-[#09090b] text-white"
-      style={{ height: "100dvh" }}
-    >
-      {/* Top bar: shot name, settings, close */}
-      <div className="flex items-center gap-2 px-4 pt-3 pb-2 flex-shrink-0">
-        <div className="min-w-0 flex-1">
-          <p className="text-[11px] uppercase tracking-wide text-white/45">Record</p>
-          <p className="text-sm font-medium truncate text-white/90">{title || "This shot"}</p>
+    <div className="vsr vsr-rec shot" role="main" aria-label="Record a take">
+      <header className="shot__head">
+        <div className="shot__title">
+          <div className="vsr-hint">Record</div>
+          <div className="vsr-h">{title || "This shot"}</div>
         </div>
         {embedded && params.boardId && (
           <button
             type="button"
+            className="vsr-btn vsr-btn--ghost shot__head-btn"
             onClick={sendToPhone}
-            disabled={busy || phone.state === "sending"}
-            className="h-10 px-3 rounded-full flex items-center gap-1.5 bg-white/5 hover:bg-white/10 text-sm disabled:opacity-40"
-            aria-label="Record on your phone"
+            disabled={live || phone.state === "sending"}
             title="Record on your phone"
           >
-            <Smartphone size={17} />
-            {phone.state === "sending" ? (
-              <span>Sending…</span>
-            ) : (
-              <>
-                <span className="sm:hidden">Phone</span>
-                <span className="hidden sm:inline">Record on phone</span>
-              </>
-            )}
+            <Icon d={I.phone} />
+            <span className="shot__wide">{phone.state === "sending" ? "Sending…" : "Record on phone"}</span>
           </button>
         )}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setSettingsOpen((o) => !o)}
-            disabled={busy}
-            className="w-10 h-10 rounded-full flex items-center justify-center bg-white/5 hover:bg-white/10 disabled:opacity-40"
-            aria-label="Settings"
-            title="Settings"
-          >
-            <Settings size={18} />
-          </button>
-          {settingsOpen && !busy && (
-            <SettingsMenu
-              mode={mode}
-              modeOptions={modeOptions}
-              onMode={changeMode}
-              cameraId={options.videoDeviceId ?? ""}
-              micId={options.audioDeviceId ?? ""}
-              cameras={videoDevices}
-              mics={audioDevices}
-              onCamera={(id) => useRecorderStore.getState().setCamera(id)}
-              onMic={(id) => useRecorderStore.getState().setMic(id)}
-              showLines={showLines}
-              onShowLines={setShowLines}
-              onEditLines={() => {
-                setEditingLines(true);
-                setView("camera");
-                setSettingsOpen(false);
-              }}
-              onClose={() => setSettingsOpen(false)}
-            />
-          )}
-        </div>
         <button
           type="button"
-          onClick={close}
-          className="w-10 h-10 rounded-full flex items-center justify-center bg-white/5 hover:bg-white/10"
-          aria-label="Close"
-          title="Close"
+          className="vsr-btn vsr-btn--ghost shot__head-btn"
+          onClick={() => {
+            setEditingLines(true);
+            setView("camera");
+          }}
+          disabled={live}
+          title="Edit lines"
         >
-          <X size={20} />
+          <Icon d={I.lines} />
+          <span className="shot__wide">Edit lines</span>
         </button>
-      </div>
-
-      {phone.state === "done" && phone.message && (
-        <div
-          role="status"
-          className={`mx-4 mb-2 flex items-start gap-2 px-3 py-2 rounded-lg text-xs flex-shrink-0 ${
-            phone.ok ? "bg-emerald-500/15 text-emerald-200" : "bg-amber-500/90 text-black"
-          }`}
-        >
-          <span className="flex-1">{phone.message}</span>
+        {allTakes.length > 0 && (
           <button
             type="button"
-            onClick={() => setPhone({ state: "idle" })}
-            className="opacity-70 hover:opacity-100"
-            aria-label="Dismiss"
+            className="vsr-btn vsr-btn--ghost shot__head-btn"
+            onClick={() => {
+              setFromLastTime(false);
+              setTakesOpen(true);
+            }}
+            disabled={live}
           >
-            <X size={14} />
+            <Icon d={I.takes} />
+            Takes<span className="shot__count">{allTakes.length}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          className="vsr-btn vsr-btn--ghost vsr-btn--icon"
+          aria-label="Close"
+          title="Close"
+          disabled={busy}
+          onClick={close}
+        >
+          <Icon d={I.close} />
+        </button>
+      </header>
+
+      {savedNote && (
+        <div role="status" className="shot__note shot__note--ok">
+          <span>{savedNote}</span>
+          <button type="button" className="vsr-link" onClick={() => setSavedNote("")}>
+            Dismiss
           </button>
         </div>
       )}
 
-      {/* Stage */}
-      <div ref={areaRef} className="flex-1 min-h-0 flex items-center justify-center px-4">
+      {phone.state === "done" && phone.message && (
+        <div role="status" className={`shot__note ${phone.ok ? "shot__note--ok" : "shot__note--warn"}`}>
+          <span>{phone.message}</span>
+          <button type="button" className="vsr-link" onClick={() => setPhone({ state: "idle" })}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <div ref={areaRef} className="shot__area">
         <div
           data-tour="preview"
-          className="relative overflow-hidden rounded-xl bg-black"
+          className="vsr-rec__stage shot__stage"
           style={{ width: box.width, height: box.height }}
         >
-          {showingTake ? (
-            <video
-              key={selected!.id}
-              src={selected!.url}
-              controls
-              autoPlay
-              playsInline
-              className="w-full h-full object-contain bg-black"
-            />
-          ) : (
-            <>
-              {previewStream && !live && (
-                <video
-                  ref={bindPreview}
-                  autoPlay
-                  muted
-                  playsInline
-                  className="w-full h-full object-cover"
-                  style={{ transform: "scaleX(-1)" }}
-                />
-              )}
-              {!previewStream && !live && !problem && (
-                <div className="absolute inset-0 flex items-center justify-center text-sm text-white/50">
-                  {status === "requesting" ? "Starting…" : "Opening your camera…"}
-                </div>
-              )}
-              <InlineRecordingPreview />
-            </>
+          <div ref={canvasHost} className="shot__canvas-host" style={{ display: reviewing ? "none" : undefined }} />
+          {reviewing && reviewUrl && (
+            <video key={selected!.id} src={reviewUrl} controls autoPlay playsInline className="shot__player" />
           )}
-
-          {problem && !live && !showingTake && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center bg-black/85">
-              <p className="text-base font-semibold">{problem.title}</p>
-              <p className="text-sm text-white/70 max-w-xs">{problem.detail}</p>
-              <button
-                type="button"
-                onClick={() => void openCamera()}
-                className="mt-1 px-5 py-2.5 rounded-full bg-white text-black text-sm font-semibold"
-              >
-                Try again
-              </button>
+          {recording && (
+            <div
+              className={`vsr-pill vsr-rec__pill${paused ? " vsr-pill--paused" : ""}`}
+              style={prompterOn ? { top: "auto", bottom: 12 } : undefined}
+              role="status"
+              aria-label="Recording"
+            >
+              <span className="vsr-pill__dot" aria-hidden="true" />
+              {paused ? "PAUSED" : "REC"}
+              <span className="vsr-pill__time">{clock(elapsed / 1000)}</span>
             </div>
           )}
-
-          {editingLines && !live && !showingTake && !problem && (
-            <div className="absolute inset-0 flex flex-col gap-2 p-3 bg-black/75">
-              <label htmlFor="shot-lines" className="text-sm font-medium text-white/90">
+          {count > 0 && (
+            <div className="shot__count-down" aria-live="assertive">
+              {count}
+            </div>
+          )}
+          {editingLines && !live && !reviewing && (
+            <div className="shot__lines">
+              <label htmlFor="shot-lines" className="shot__lines-label">
                 Your lines
               </label>
               <textarea
@@ -735,292 +753,334 @@ export const ShotRecorder: React.FC = () => {
                 onChange={(e) => onScriptChange(e.target.value)}
                 placeholder="Type or paste what you'll say. It scrolls with your voice while you record."
                 maxLength={MAX_SCRIPT}
-                className="flex-1 min-h-0 w-full resize-none text-base !bg-black/60 !text-white"
+                className="shot__lines-box"
               />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingLines(false)}
-                  className="px-4 py-2 rounded-full bg-white text-black text-sm font-semibold"
-                >
+              <div className="shot__lines-actions">
+                <button type="button" className="vsr-btn vsr-btn--primary" onClick={() => setEditingLines(false)}>
                   {script.trim() ? "Done" : "Skip"}
                 </button>
               </div>
             </div>
           )}
-
-          {selected?.warning && showingTake && (
-            <div className="absolute top-2 left-2 right-2 px-3 py-2 rounded-lg bg-amber-500/90 text-black text-xs">
-              {selected.warning}
-            </div>
-          )}
         </div>
       </div>
+
+      {message ? (
+        <p className="shot__msg" role="alert">
+          {message}
+        </p>
+      ) : !recording && !count && !reviewing ? (
+        <p className="shot__msg shot__msg--hint">
+          Turn on your camera, share your screen, or both. Press Record when you are ready.
+        </p>
+      ) : null}
 
       {prompterOn && (
         <Teleprompter
           script={script}
-          active={status === "recording"}
+          active={state.phase === "recording"}
           live={live}
-          holdLabel={status === "countdown" ? "Starting…" : "Paused"}
+          holdLabel={count > 0 ? "Starting…" : "Paused"}
           coverTop={0.42}
+          getMicStream={getMicStream}
           onClose={() => setShowLines(false)}
         />
       )}
 
-      {/* Takes from this session */}
-      {takes.length > 0 && (
-        <div className="flex-shrink-0 px-4 pt-3">
-          <div className="flex gap-2 overflow-x-auto no-scrollbar">
-            {takes.map((t) => (
-              <div
-                key={t.id}
-                className={`flex items-center flex-shrink-0 rounded-full border text-xs ${
-                  t.id === selectedId && view === "review"
-                    ? "border-white/70 bg-white/10"
-                    : "border-white/15 bg-white/5"
-                }`}
-              >
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setSelectedId(t.id);
-                    setView("review");
-                  }}
-                  className="flex items-center gap-1.5 pl-3 pr-2 py-1.5 disabled:opacity-50"
-                >
-                  {t.state === "saved" && <Check size={13} className="text-emerald-400" />}
-                  <span className="font-medium">{t.label}</span>
-                  <span className="text-white/50">{formatDuration(t.durationSec * 1000)}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || t.state === "saving"}
-                  onClick={() => deleteTake(t)}
-                  className="pr-2.5 pl-1 py-1.5 text-white/45 hover:text-white disabled:opacity-40"
-                  aria-label={`Delete ${t.label}`}
-                  title={`Delete ${t.label}`}
-                >
-                  <Trash2 size={13} />
-                </button>
+      {reviewing && selected ? (
+        <div className="vsr-rec__bar shot__bar shot__bar--review">
+          <button type="button" className="vsr-btn" onClick={backToCamera} disabled={uploads[selected.id]?.phase === "uploading"}>
+            <Icon d={I.again} />
+            Record again
+          </button>
+          <div className="shot__review-info">
+            <div className="vsr-title">{selected.title}</div>
+            <div className="vsr-meta">
+              {clock(selected.durationSec)} · {size(selected.bytes)}
+            </div>
+          </div>
+          <div className="shot__review-actions">{takeActions(selected)}</div>
+        </div>
+      ) : (
+        <div className="vsr-rec__bar shot__bar">
+          <button
+            type="button"
+            className={`vsr-toggle${snap.micOn ? "" : " vsr-toggle--off"}`}
+            aria-pressed={!snap.micOn}
+            onClick={() => void cap.setMic(!snap.micOn)}
+          >
+            <span className="vsr-toggle__ico">
+              <Icon d={snap.micOn ? I.mic : I.micOff} />
+            </span>
+            {snap.micOn ? "Mic on" : "Mic off"}
+          </button>
+          <button
+            type="button"
+            className={`vsr-toggle${snap.camOn ? "" : " vsr-toggle--off"}`}
+            aria-pressed={!snap.camOn}
+            onClick={() => void cap.setCamera(!snap.camOn)}
+          >
+            <span className="vsr-toggle__ico">
+              <Icon d={snap.camOn ? I.cam : I.camOff} />
+            </span>
+            {snap.camOn ? "Camera on" : "Camera off"}
+          </button>
+          {cap.canShare && (
+            <button
+              type="button"
+              className={`vsr-toggle${snap.screen ? " vsr-toggle--on" : ""}`}
+              aria-pressed={!!snap.screen}
+              disabled={busy}
+              onClick={() => (snap.screen ? cap.stopShare() : void cap.share())}
+            >
+              <span className="vsr-toggle__ico">
+                <Icon d={snap.screen ? I.stopPresent : I.present} />
+              </span>
+              {snap.screen ? "Stop sharing" : "Share screen"}
+            </button>
+          )}
+          {script.trim() && (
+            <button
+              type="button"
+              className={`vsr-toggle${showLines ? " vsr-toggle--on" : ""}`}
+              aria-pressed={showLines}
+              onClick={() => setShowLines((v) => !v)}
+            >
+              <span className="vsr-toggle__ico">
+                <Icon d={I.lines} />
+              </span>
+              {showLines ? "Lines on" : "Lines off"}
+            </button>
+          )}
+          <div className="shot__more">
+            <button
+              type="button"
+              className={`vsr-toggle${devicesOpen ? " vsr-toggle--on" : ""}`}
+              aria-expanded={devicesOpen}
+              disabled={live}
+              onClick={() => setDevicesOpen((o) => !o)}
+            >
+              <span className="vsr-toggle__ico">
+                <Icon d={I.gear} />
+              </span>
+              Devices
+            </button>
+            {devicesOpen && (
+              <div className="shot__menu" role="group" aria-label="Devices">
+                <label className="shot__field">
+                  Camera
+                  <select className="vsr-select" value={snap.camId} onChange={(e) => void cap.chooseCamera(e.target.value)}>
+                    {snap.cameras.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="shot__field">
+                  Microphone
+                  <select className="vsr-select" value={snap.micId} onChange={(e) => void cap.chooseMic(e.target.value)}>
+                    {snap.mics.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
-            ))}
+            )}
+          </div>
+
+          <span className="vsr-rec__spacer" />
+
+          {recording || state.phase === "stopping" ? (
+            <>
+              <button
+                type="button"
+                className="vsr-btn"
+                disabled={busy}
+                onClick={() => (paused ? rec?.resume() : rec?.pause())}
+              >
+                <Icon d={paused ? I.play : I.pause} />
+                {paused ? "Resume" : "Pause"}
+              </button>
+              <button type="button" className="vsr-btn vsr-btn--rec" disabled={busy} onClick={() => void stop()}>
+                <Icon d={I.stop} />
+                Stop
+              </button>
+            </>
+          ) : count > 0 ? (
+            <button type="button" className="vsr-btn" onClick={cancelCountdown}>
+              Cancel
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="vsr-btn vsr-btn--rec"
+              disabled={busy || !support.ok || !cap.ready}
+              onClick={() => void record()}
+            >
+              <Icon d={I.record} />
+              Record
+            </button>
+          )}
+        </div>
+      )}
+
+      {takesOpen && (
+        <div className="vsr-overlay" onClick={(e) => e.target === e.currentTarget && setTakesOpen(false)}>
+          <div className="vsr-dialog" role="dialog" aria-modal="true" aria-label="Takes">
+            <header className="vsr-head">
+              <div className="vsr-head__text">
+                <h2 className="vsr-h">{fromLastTime ? "Recordings on this device" : "Takes"}</h2>
+                <p className="vsr-sub">
+                  {!takes.length
+                    ? "Removed from this device now that it is saved."
+                    : fromLastTime
+                      ? "From last time. Save one to Voidspace to use it on this shot."
+                      : "Kept on this device only. Save one to Voidspace to use it on this shot."}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="vsr-btn vsr-btn--ghost vsr-btn--icon"
+                aria-label="Close"
+                onClick={() => setTakesOpen(false)}
+              >
+                <Icon d={I.close} />
+              </button>
+            </header>
+            {allTakes.length ? (
+              <ul className="vsr-list">
+                {allTakes.map((t) => {
+                  const onDevice = takes.some((x) => x.id === t.id);
+                  return (
+                    <li key={t.id} className={`vsr-take${t.id === selectedId ? " vsr-take--focus" : ""}`}>
+                      <button
+                        type="button"
+                        className="vsr-thumb shot__thumb"
+                        onClick={() => onDevice && review(t.id)}
+                        disabled={!onDevice}
+                        aria-label={`Watch ${takeLabel(t)}`}
+                      >
+                        {t.cover ? <img src={`data:image/jpeg;base64,${t.cover}`} alt="" /> : <Icon d={I.video} />}
+                        <span className="vsr-dur">{clock(t.durationSec)}</span>
+                      </button>
+                      <div className="vsr-info">
+                        <div className="vsr-title" title={t.title}>
+                          {t.title}
+                        </div>
+                        <div className="vsr-meta">
+                          {when(t.createdAt)} · {size(t.bytes)}
+                        </div>
+                        {takeActions(t)}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className="vsr-empty">No recordings on this device.</div>
+            )}
+            {anyUploading && (
+              <footer className="vsr-foot">Keep this open until it finishes saving.</footer>
+            )}
           </div>
         </div>
       )}
 
-      {/* Controls */}
-      <div
-        className="flex-shrink-0 px-4 pt-3 flex flex-col items-center gap-2"
-        style={{ paddingBottom: "max(16px, env(safe-area-inset-bottom))" }}
-      >
-        {showingTake && selected ? (
-          <TakeActions
-            take={selected}
-            onUse={() => void saveTake(selected)}
-            onRecordAgain={recordAgain}
-          />
-        ) : status === "countdown" ? (
-          <button
-            type="button"
-            onClick={cancelCountdown}
-            className="h-14 px-8 rounded-full bg-white/10 hover:bg-white/15 text-sm font-semibold"
-          >
-            Cancel
-          </button>
-        ) : status === "recording" || status === "paused" ? (
-          <div className="flex items-center gap-5">
-            <span className="w-16 text-right font-mono text-sm tabular-nums text-white/80">
-              {formatDuration(duration)}
-            </span>
-            <button
-              type="button"
-              onClick={() => void stop()}
-              className="w-[72px] h-[72px] rounded-full border-4 border-white/80 flex items-center justify-center"
-              aria-label="Stop"
-              title="Stop"
-            >
-              <Square size={26} className="text-red-500 fill-red-500" />
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                status === "paused"
-                  ? useRecorderStore.getState().resumeRecording()
-                  : useRecorderStore.getState().pauseRecording()
-              }
-              className="w-16 h-12 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center"
-              aria-label={status === "paused" ? "Resume" : "Pause"}
-              title={status === "paused" ? "Resume" : "Pause"}
-            >
-              {status === "paused" ? <Play size={20} /> : <Pause size={20} />}
-            </button>
+      {confirmClose && (
+        <div className="vsr-overlay" onClick={(e) => e.target === e.currentTarget && setConfirmClose(false)}>
+          <div className="vsr-dialog shot__confirm" role="alertdialog" aria-modal="true" aria-label="Stop recording?">
+            <div className="vsr-head">
+              <div className="vsr-head__text">
+                <h2 className="vsr-h">Stop recording?</h2>
+                <p className="vsr-sub">What you recorded so far stays on this device for you to save.</p>
+              </div>
+            </div>
+            <div className="vsr-actions shot__confirm-actions">
+              <button type="button" className="vsr-btn" onClick={() => setConfirmClose(false)}>
+                Keep recording
+              </button>
+              <button type="button" className="vsr-btn vsr-btn--solid-danger" onClick={() => void stopAndLeave()}>
+                Stop recording
+              </button>
+            </div>
           </div>
-        ) : status === "processing" ? (
-          <p className="h-[72px] flex items-center text-sm text-white/70">Finishing your take…</p>
-        ) : (
-          <button
-            type="button"
-            onClick={() => void record()}
-            disabled={opening || status === "requesting" || !ScreenRecorderService.isSupported(mode)}
-            className="w-[72px] h-[72px] rounded-full border-4 border-white/80 flex items-center justify-center disabled:opacity-40"
-            aria-label="Record"
-            title="Record"
-          >
-            <Circle size={52} className="text-red-500 fill-red-500" />
-          </button>
-        )}
-        <p className="text-xs text-white/45 h-4">
-          {showingTake
-            ? savedCount > 0
-              ? `${savedCount} on the shot`
-              : ""
-            : status === "paused"
-              ? "Paused"
-              : status === "recording"
-                ? ""
-                : status === "countdown"
-                  ? "Get ready…"
-                  : opening
-                    ? "Opening your camera…"
-                    : takes.length > 0
-                      ? "Record another take"
-                      : "Tap to record"}
-        </p>
-      </div>
+        </div>
+      )}
     </div>
   );
 };
 
+/** Save to Voidspace / Download / Delete for one take, with its saving and deleting states. */
 const TakeActions: React.FC<{
-  take: Take;
-  onUse: () => void;
-  onRecordAgain: () => void;
-}> = ({ take, onUse, onRecordAgain }) => (
-  <div className="w-full max-w-md flex flex-col items-center gap-2">
-    {take.error && <p className="text-xs text-amber-300 text-center">{take.error}</p>}
-    <div className="w-full flex gap-2">
-      <button
-        type="button"
-        onClick={onRecordAgain}
-        disabled={take.state === "saving"}
-        className="flex-1 h-12 rounded-full bg-white/10 hover:bg-white/15 text-sm font-semibold flex items-center justify-center gap-2 disabled:opacity-40"
-      >
-        <RotateCcw size={16} />
-        Record again
-      </button>
-      {take.state === "saved" ? (
-        <div className="flex-1 h-12 rounded-full bg-emerald-500/15 text-emerald-300 text-sm font-semibold flex items-center justify-center gap-2">
-          <Check size={16} />
-          On the shot
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={onUse}
-          disabled={take.state === "saving"}
-          className="flex-1 h-12 rounded-full bg-primary hover:bg-primary-hover text-white text-sm font-semibold disabled:opacity-70"
-        >
-          {take.state === "saving"
-            ? `Saving… ${Math.round(take.progress * 100)}%`
-            : take.state === "failed"
-              ? "Try again"
-              : "Use this take"}
-        </button>
-      )}
-    </div>
-  </div>
-);
-
-const SettingsMenu: React.FC<{
-  mode: RecordingMode;
-  modeOptions: { value: RecordingMode; label: string }[];
-  onMode: (m: RecordingMode) => void;
-  cameraId: string;
-  micId: string;
-  cameras: { deviceId: string; label: string }[];
-  mics: { deviceId: string; label: string }[];
-  onCamera: (id: string) => void;
-  onMic: (id: string) => void;
-  showLines: boolean;
-  onShowLines: (v: boolean) => void;
-  onEditLines: () => void;
-  onClose: () => void;
-}> = (p) => (
-  <>
-    {/* Tap outside to close */}
-    <div className="fixed inset-0" style={{ zIndex: 2147482500 }} onClick={p.onClose} />
-    <div
-      className="absolute right-0 top-12 w-[min(300px,calc(100vw-32px))] rounded-2xl bg-zinc-900 border border-white/10 shadow-2xl p-4 flex flex-col gap-4 text-sm"
-      style={{ zIndex: 2147483000 }}
-    >
-      {p.modeOptions.length > 1 && (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-xs text-white/50">Record</span>
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-full bg-white/5">
-            {p.modeOptions.map((m) => (
-              <button
-                key={m.value}
-                type="button"
-                onClick={() => p.onMode(m.value)}
-                className={`h-9 rounded-full text-xs font-semibold ${
-                  p.mode === m.value ? "bg-white text-black" : "text-white/70"
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-          {p.mode === "both" && (
-            <span className="text-[11px] text-white/45">
-              Your camera is saved as a second clip next to the screen.
-            </span>
-          )}
-        </div>
-      )}
-      <DevicePicker label="Camera" value={p.cameraId} devices={p.cameras} onChange={p.onCamera} />
-      <DevicePicker label="Microphone" value={p.micId} devices={p.mics} onChange={p.onMic} />
-      <div className="flex flex-col gap-2">
-        <label className="flex items-center justify-between gap-3">
-          <span>Show my lines</span>
-          <input
-            type="checkbox"
-            checked={p.showLines}
-            onChange={(e) => p.onShowLines(e.target.checked)}
-            className="w-5 h-5 !p-0 accent-[#4A9BD9]"
-          />
-        </label>
-        <button type="button" onClick={p.onEditLines} className="self-start text-[#7fbbe8] text-sm">
-          Edit lines
-        </button>
-        <span className="text-[11px] text-white/45">
-          Text size and speed are on the bar above your lines.
-        </span>
+  take: TakeSummary;
+  upload?: Upload;
+  confirming: boolean;
+  onSave: () => void;
+  onDownload: () => void;
+  onAskDelete: () => void;
+  onCancelDelete: () => void;
+  onDelete: () => void;
+}> = ({ upload, confirming, onSave, onDownload, onAskDelete, onCancelDelete, onDelete }) => {
+  if (upload?.phase === "done") {
+    return (
+      <div className="vsr-done" role="status">
+        <Icon d={I.check} />
+        <span>Saved to Voidspace and on this shot</span>
       </div>
-    </div>
-  </>
-);
-
-const DevicePicker: React.FC<{
-  label: string;
-  value: string;
-  devices: { deviceId: string; label: string }[];
-  onChange: (id: string) => void;
-}> = ({ label, value, devices, onChange }) => (
-  <label className="flex flex-col gap-1.5">
-    <span className="text-xs text-white/50">{label}</span>
-    <select
-      value={value || "default"}
-      onChange={(e) => onChange(e.target.value === "default" ? "" : e.target.value)}
-      className="w-full text-sm"
-    >
-      <option value="default">Default</option>
-      {devices.map((d) => (
-        <option key={d.deviceId} value={d.deviceId}>
-          {d.label}
-        </option>
-      ))}
-    </select>
-  </label>
-);
+    );
+  }
+  if (upload?.phase === "uploading") {
+    const pct = Math.round(upload.progress * 100);
+    return (
+      <div className="vsr-progress" role="status" aria-live="polite">
+        <div className="vsr-progress__bar">
+          <div className="vsr-progress__fill" style={{ width: `${pct}%` }} />
+        </div>
+        <div className="vsr-progress__row">
+          <span>{pct >= 100 ? "Finishing…" : `Saving to Voidspace… ${pct}%`}</span>
+        </div>
+      </div>
+    );
+  }
+  if (confirming) {
+    return (
+      <div className="vsr-confirm" role="alertdialog" aria-label="Delete this recording?">
+        <p>Delete this recording from this device? This cannot be undone.</p>
+        <div className="vsr-actions">
+          <button type="button" className="vsr-btn" onClick={onCancelDelete}>
+            Cancel
+          </button>
+          <button type="button" className="vsr-btn vsr-btn--solid-danger" onClick={onDelete}>
+            Delete
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <>
+      {upload?.phase === "error" && (
+        <div className="vsr-error" role="alert">
+          {upload.message}
+        </div>
+      )}
+      <div className="vsr-actions">
+        <button type="button" className="vsr-btn vsr-btn--primary" onClick={onSave}>
+          <Icon d={I.cloud} />
+          {upload?.phase === "error" ? "Try again" : "Save to Voidspace"}
+        </button>
+        <button type="button" className="vsr-btn" onClick={onDownload}>
+          <Icon d={I.download} />
+          Download
+        </button>
+        <button type="button" className="vsr-btn vsr-btn--danger" onClick={onAskDelete}>
+          <Icon d={I.trash} />
+          Delete
+        </button>
+      </div>
+    </>
+  );
+};

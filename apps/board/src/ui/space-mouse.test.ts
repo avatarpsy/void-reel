@@ -11,8 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MountedBoard } from '../blocksuite/editor';
 
 /** What the fake library saw: the navigation model, and the name we gave. */
-const seen: { model: Record<string, (...a: never[]) => unknown> | null; appName: string; connects: number } =
-  { model: null, appName: '', connects: 0 };
+const seen: { model: Record<string, (...a: never[]) => unknown> | null; appName: string; connects: number; focus: boolean[] } =
+  { model: null, appName: '', connects: 0, focus: [] };
 
 vi.mock('@3dconnexion/3dconnexionjs', () => ({
   _3Dconnexion: class {
@@ -29,6 +29,8 @@ vi.mock('@3dconnexion/3dconnexionjs', () => ({
       setTimeout(() => this.client.on3dmouseCreated!(), 0);
     }
     delete3dmouse() {}
+    focus() { seen.focus.push(true); }
+    blur() { seen.focus.push(false); }
   },
 }));
 
@@ -66,7 +68,7 @@ function driver(there: boolean) {
 }
 
 beforeEach(() => {
-  seen.model = null; seen.appName = ''; seen.connects = 0;
+  seen.model = null; seen.appName = ''; seen.connects = 0; seen.focus = [];
   vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
   driver(true);
 });
@@ -135,6 +137,27 @@ describe('connecting', () => {
     dispose = installSpaceMouse(fakeBoard().board);
     await settle();
     expect(seen.connects).toBe(0);
+  });
+});
+
+describe('which app the driver drives', () => {
+  it('stays active when focus moves to the page around the board, not when the tab loses it', async () => {
+    permission('granted');
+    dispose = installSpaceMouse(fakeBoard().board);
+    await settle();
+    const focused = vi.spyOn(document, 'hasFocus');
+
+    // A click on the chat box beside the board: the frame blurs, the tab is still focused.
+    focused.mockReturnValue(true);
+    window.dispatchEvent(new Event('blur'));
+    await settle();
+    expect(seen.focus.at(-1)).toBe(true);
+
+    // Another window in front: the driver may go to another app.
+    focused.mockReturnValue(false);
+    window.dispatchEvent(new Event('blur'));
+    await settle();
+    expect(seen.focus.at(-1)).toBe(false);
   });
 });
 

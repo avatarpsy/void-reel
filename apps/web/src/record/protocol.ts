@@ -22,8 +22,6 @@
  * is "on the shot" only once the board answers ok; the board keeps at most
  * MAX_SCRIPT characters of a script.
  */
-import { WEBCAM_ASPECTS, type WebcamAspect } from "../services/screen-recorder";
-
 export const MAX_SCRIPT = 4000;
 
 export interface RecordParams {
@@ -125,24 +123,18 @@ export function readPhoneResult(data: unknown, shotId: string): TakeResult | nul
   };
 }
 
+/** The board's frame shapes, so "1080x1920" records exactly 9:16. */
+const NAMED_RATIOS = [16 / 9, 9 / 16, 1, 4 / 5, 4 / 3, 3 / 4];
+
 /**
- * Turn the shot's aspect ("9:16", "16:9", "1.78", …) into recorder options.
- * A ratio the recorder knows by name is chosen by name; any other valid ratio
- * is passed as the target; nothing usable means the camera's own shape (the
- * recorder's "match" rule with no target).
+ * The shot's aspect ("9:16", "16:9", "1.78", "1080x1920", …) as width / height
+ * for the recorded frame. A ratio within 1% of a common shape snaps to it;
+ * nothing usable means null (the recorder then records 16:9).
  */
-export function aspectToRecorder(aspect: string): {
-  aspect: WebcamAspect;
-  targetAspect?: number;
-  ratio: number | null;
-} {
+export function shotAspect(aspect: string): number | null {
   const ratio = parseRatio(aspect);
-  if (!ratio) return { aspect: "project", ratio: null };
-  const named = WEBCAM_ASPECTS.find(
-    (a) => a.ratio !== null && Math.abs(a.ratio - ratio) <= 0.01 * a.ratio,
-  );
-  if (named) return { aspect: named.value, targetAspect: named.ratio!, ratio: named.ratio };
-  return { aspect: "project", targetAspect: ratio, ratio };
+  if (!ratio) return null;
+  return NAMED_RATIOS.find((r) => Math.abs(r - ratio) <= 0.01 * r) ?? ratio;
 }
 
 function parseRatio(s: string): number | null {

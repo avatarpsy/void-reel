@@ -70,6 +70,12 @@ interface TeleprompterProps {
    * still see their own framing below. Default: the whole player.
    */
   coverTop?: number;
+  /**
+   * Where to hear the voice. The editor's recorder owns the mic by default
+   * (screenRecorderService); the shot recorder records through its own
+   * capture and hands its mic here.
+   */
+  getMicStream?: () => MediaStream | null;
 }
 
 interface Box {
@@ -174,8 +180,11 @@ export const Teleprompter: React.FC<TeleprompterProps> = ({
   holdLabel,
   onClose,
   coverTop = 1,
+  getMicStream,
 }) => {
   const live = liveProp ?? active;
+  const micSourceRef = useRef(getMicStream);
+  micSourceRef.current = getMicStream;
   const [settings, setSettings] = useState<PrompterSettings>(loadSettings);
   const [paused, setPaused] = useState(false);
   const [rect, setRect] = useState<Box | null>(() => measurePlayerRect(coverTop));
@@ -293,7 +302,7 @@ export const Teleprompter: React.FC<TeleprompterProps> = ({
     };
 
     const tryStart = () => {
-      const stream = screenRecorderService.getMicStream();
+      const stream = micSourceRef.current ? micSourceRef.current() : screenRecorderService.getMicStream();
       if (stream) {
         if (pollTimer) {
           clearInterval(pollTimer);

@@ -62,7 +62,7 @@ import { installPen } from './ui/pen';
 import { installSpine } from './ui/spine';
 import { installToasts, toast } from './ui/toast';
 import { installSaveStatus } from './ui/save-status';
-import { installViewportAnchor, installPaneShift } from './ui/viewport';
+import { installViewportAnchor, installPaneShift, fitBoard } from './ui/viewport';
 import { installSheetFocus, type SheetFocus } from './sheet/focus';
 import { setSheetPacer, SheetError } from './sheet/ops';
 import { installSheetDrop } from './sheet/drop';
@@ -70,6 +70,7 @@ import { setSharedOwnerBoard } from './sheet/activity';
 import { installPostSync } from './sheet/post-sync';
 import { installGrowGuard } from './board/grow-guard';
 import { setShareContext } from './ui/copy-link';
+import { installMovedBanner, openSharedBoard, MOVED_REFUSAL } from './ui/shared-moved';
 import { checkSharedBlocks } from './ui/board-capacity';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 
@@ -163,8 +164,21 @@ async function boot(): Promise<void> {
     doc: ydoc,
     apiBase: defaultApiBase(),
     shotCount: () => shots.readShots(board.std).length,
-    onLocked: () => toast('This board has been compiled — it is now read-only.', 'info'),
+    // Shared from somewhere else: this copy can no longer save (ui/shared-moved.ts).
+    onMoved: (projectUrl, leftBehind) => onBoardMoved(projectUrl, leftBehind),
   });
+  let movedHost: HTMLElement | null = null;
+  let movedLeftBehind = false;
+  function onBoardMoved(projectUrl: string, leftBehind: boolean): void {
+    movedLeftBehind = leftBehind;
+    if (!leftBehind) openSharedBoard(projectUrl);
+    if (movedHost) installMovedBanner(movedHost, projectUrl, leftBehind, downloadLocalCopy);
+  }
+  function downloadLocalCopy(): void {
+    const url = URL.createObjectURL(new Blob([Y.encodeStateAsUpdate(ydoc) as BlobPart], { type: 'application/octet-stream' }));
+    const link = document.createElement('a'); link.href = url; link.download = 'board-local-copy.ydoc'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 
   /**
    * A BOARD THIS DEVICE HAS NEVER SEEN MUST WAIT FOR THE CLOUD.
@@ -274,8 +288,15 @@ async function boot(): Promise<void> {
       // A viewer can still open a sheet full size — read only.
       installToasts(root);
       const viewerSheets = installSheetFocus(board, root, { makeCards: () => {} });
-      installLinkHandling(board, { sheets: viewerSheets });
-      openDeepLink(board, { sheets: viewerSheets });
+      // And READ a document full size: a client reviewing on a phone saw 3px
+      // text and nothing a tap could open (18 Dec 2026). The same reader the
+      // owner has, view only: Back, Copy link, Download.
+      installDocumentFocus(board, root);
+      installViewerTapToRead(board);
+      installLinkHandling(board, { sheets: viewerSheets, documents: true });
+      // The work, framed, before anything else: not a corner of empty canvas.
+      requestAnimationFrame(() => requestAnimationFrame(() => fitBoard({ smooth: false, tight: true })));
+      openDeepLink(board, { sheets: viewerSheets, documents: true });
       return;
     }
   }
@@ -350,6 +371,9 @@ async function boot(): Promise<void> {
     flushCloud: () => cloud.flush(),
     // Every agent edit waits (bounded) for its save and reports `saved`.
     settleCloud: (ms: number) => cloud.settle ? cloud.settle(ms) : cloud.flush().then(() => true, () => false),
+    // A board that moved to its shared project answers every agent call with
+    // an error: an edit here could never save, a read here may be stale.
+    refusal: () => (cloud.movedTo?.() ? MOVED_REFUSAL : null),
     screenplay: () => screenplay,
     document: () => documentView,
     documentFocus: () => documentFocus,
@@ -410,6 +434,9 @@ async function boot(): Promise<void> {
   // before the rest of the chrome so it prepends beneath it.
   installSpine(board, chromeHost);
   installToasts(chromeHost);
+  // Moved before the board finished mounting: cover it now.
+  movedHost = chromeHost;
+  { const moved = cloud.movedTo?.(); if (moved) installMovedBanner(chromeHost, moved, movedLeftBehind, downloadLocalCopy); }
   // "Not saved yet — retrying…" whenever the board is not saving. A shared
   // board reports through the host page's own notice instead.
   if (!sharedId) installSaveStatus(chromeHost, cloud);
@@ -588,6 +615,8 @@ async function boot(): Promise<void> {
        *  is on the canvas. A probe that cannot measure it cannot catch the day
        *  someone reintroduces bytes-in-document. */
       docBytes(): number;
+      /** The whole board as one base64 Yjs update, the shape a shared project's document travels in (test fixtures). */
+      exportUpdate(): string;
       cloud: typeof cloud;
       /** A document from markdown, placed the way the agent and the right-click menu place one. */
       placeMarkdown(markdown: string): Promise<{ noteId: string }>;
@@ -596,10 +625,35 @@ async function boot(): Promise<void> {
     shots,
     meta: boardMeta,
     docBytes: () => Y.encodeStateAsUpdate(ydoc).byteLength,
+    exportUpdate: () => {
+      const u = Y.encodeStateAsUpdate(ydoc); let s = '';
+      for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192));
+      return btoa(s);
+    },
     cloud,
     placeMarkdown: (markdown: string) => import('./document/note-io')
       .then(m => m.placeMarkdownDocument(board, markdown, { width: 800 })),
   });
+}
+
+/**
+ * A view-only board: ONE tap on a document opens it to read. There is nothing
+ * to select or move, so the tap a phone user tries first is the one that works.
+ * A finger that travelled was a pan (touch-gestures), not a tap.
+ */
+function installViewerTapToRead(board: MountedBoard): void {
+  let down: { x: number; y: number } | null = null;
+  document.addEventListener('pointerdown', (e) => { down = e.isPrimary ? { x: e.clientX, y: e.clientY } : null; }, true);
+  document.addEventListener('click', (e) => {
+    if (document.documentElement.dataset.focusMode || !board.store.readonly) return;
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) return;
+    const t = e.target as Element | null;
+    if (t?.closest('a[href], button, input, video, audio')) return;
+    const id = t?.closest<HTMLElement>('affine-edgeless-note[data-block-id]')?.dataset.blockId;
+    if (!id || !board.store.getBlock(id)) return;
+    e.preventDefault(); e.stopPropagation();
+    void import('./document/toolbar').then(m => m.requestOpenDocument(id, { at: { x: e.clientX, y: e.clientY } }));
+  }, true);
 }
 
 type OpenModes = { sheets: SheetFocus | null; screenplay?: { open(): void } | null; documents?: boolean };

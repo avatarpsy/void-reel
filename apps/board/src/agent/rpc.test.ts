@@ -12,6 +12,7 @@
  * one reply out carrying the same `requestId`.
  */
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
 
 /**
  * NO PARENT WINDOW IN A TEST, so the real `getParentToken` waits for an answer
@@ -2102,6 +2103,52 @@ describe('document search, over the wire', () => {
  * AN AGENT EDIT IS ONLY DONE WHEN IT IS SAVED. Every mutating answer waits for
  * the cloud save and says `saved`; a false carries a warning. Reads are untouched.
  */
+/**
+ * A BOARD THAT MOVED TO ITS SHARED PROJECT (18 Dec 2026): its tab can no longer
+ * save, and agents reported ok with only a "not saved yet" warning. Every call
+ * is now an error with reason `board_moved`, and nothing changes on the board.
+ */
+describe('a board that moved to its shared project', () => {
+  function reinstall(refusal: () => string | null, settle = vi.fn(async () => false)) {
+    dispose?.();
+    dispose = installBoardRpc({
+      workspace: board.workspace,
+      store: board.store,
+      std: board.std,
+      doc: board.doc,
+      host: board.std.host as unknown as HTMLElement,
+      surfaceId: board.surfaceId,
+      pageId: board.pageId,
+      destroy: () => {},
+    }, { settleCloud: settle, refusal, document: () => documentView, documentFocus: () => documentFocus });
+    return settle;
+  }
+
+  it('refuses an edit with an error, changes nothing and never waits for a save', async () => {
+    const settle = reinstall(() => 'This board is shared now.');
+    const before = Y.encodeStateVector(board.doc);
+    const reply = await call('voidspace:board-draw', { elements: [{ kind: 'note', text: 'lost?', x: 0, y: 0 }] });
+    expect(reply).toMatchObject({ ok: false, reason: 'board_moved', saved: false });
+    expect(reply.error).toContain('shared');
+    expect(Y.encodeStateVector(board.doc)).toEqual(before);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('refuses reads too: this copy may be older than the shared one', async () => {
+    reinstall(() => 'This board is shared now.');
+    for (const type of ['voidspace:board-read', 'voidspace:board-document-read', 'voidspace:board-document-edit']) {
+      expect(await call(type, {})).toMatchObject({ ok: false, reason: 'board_moved' });
+    }
+  });
+
+  it('answers normally while the board has not moved', async () => {
+    reinstall(() => null, vi.fn(async () => true));
+    const reply = await call('voidspace:board-draw', { elements: [{ kind: 'note', text: 'kept', x: 0, y: 0 }] });
+    expect(reply.ok).toBe(true);
+    expect(reply.saved).toBe(true);
+  });
+});
+
 describe('save state on agent edits', () => {
   function reinstall(settle: (ms: number) => Promise<boolean>) {
     dispose?.();
@@ -2165,4 +2212,193 @@ describe('save state on agent edits', () => {
     expect(await withSaveState({ ok: true }, async () => { throw new Error('boom'); }))
       .toMatchObject({ saved: false, warning: UNSAVED_WARNING });
   });
+});
+
+describe('board_shot_gen_input · the card prompt is the prompt', () => {
+  /**
+   * Founder's rule, 19 Dec 2026: "shot card prompt must go to models, thats
+   * it." The payload used to append a reference legend ("@Image1 is psy,
+   * character") and every media note, neither of which is on the card.
+   */
+  it('sends action then camera, with no legend and no notes appended', async () => {
+    setModelCatalogue([{ ...SEEDANCE, maxRefAudios: 3 }], SEEDANCE.id);
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = created.shots[0].id;
+    await call('voidspace:board-update-shot', {
+      shotId, action: '@Image1 turns to the window.', camera: 'Slow push in.',
+    });
+    await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/psy.png', kind: 'image', name: 'psy.png',
+      role: 'reference', tag: 'psy', refKind: 'character', note: 'keep the beard',
+    });
+    await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/voice.mp3', kind: 'audio', name: 'voice.mp3',
+      role: 'reference', tag: 'psy-voice', note: 'calm', durationSec: 5,
+    });
+
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.error ?? out.message, JSON.stringify(out)).toBeUndefined();
+    expect(out.prompt).toBe('@Image1 turns to the window. Slow push in.');
+    expect(out.prompt).not.toContain('psy,');
+    expect(out.prompt).not.toContain('keep the beard');
+  });
+
+  it('numbers the references the way the digest tags them, in the order they are sent', async () => {
+    setModelCatalogue([{ ...SEEDANCE, id: 'muse/video-2-0', label: 'Meta Muse Video 2' }], 'muse/video-2-0');
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = created.shots[0].id;
+    await call('voidspace:board-update-shot', { shotId, action: '@Image1 is the first frame. She walks in.' });
+    // Stored reference first, first frame second: the model still gets the
+    // first frame first, so it must be the one the card calls @Image1.
+    await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/ref.png', kind: 'image', name: 'ref.png', role: 'reference',
+    });
+    const res = await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/first.png', kind: 'image', name: 'first.png', role: 'firstFrame',
+    });
+    const media = res.shots[0].media as Array<{ name: string; promptTag: string }>;
+    expect(media.find(m => m.name === 'first.png')!.promptTag).toBe('@Image1');
+    expect(media.find(m => m.name === 'ref.png')!.promptTag).toBe('@Image2');
+
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.referenceUrls[0]).toContain('first.png');
+    expect(out.referenceUrls[1]).toContain('ref.png');
+    expect(out.prompt).toBe('@Image1 is the first frame. She walks in.');
+  });
+});
+
+describe('board_shot_gen_input · a frame the model only gets as a reference must be named', () => {
+  const MUSE: ModelCaps = { ...SEEDANCE, id: 'muse/video-2-0', label: 'Meta Muse Video 2', textOnly: true, maxRefAudios: 5 };
+  const withFrame = async (action: string) => {
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = created.shots[0].id;
+    await call('voidspace:board-update-shot', { shotId, action });
+    await call('voidspace:board-attach-media', {
+      shotId, url: 'https://ex.test/first.png', kind: 'image', name: 'first.png', role: 'firstFrame',
+    });
+    return shotId;
+  };
+
+  it('refuses a Muse first frame the prompt never names, and the card says the same', async () => {
+    setModelCatalogue([MUSE], MUSE.id);
+    const shotId = await withFrame('She walks in.');
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.ok).toBe(false);
+    expect(out.reason).toBe('frame_not_in_prompt');
+    expect(out.message).toBe('This shot has a first frame (@Image1), but its prompt never says so, so Meta Muse Video 2 '
+      + 'would treat it as an ordinary reference. Add "@Image1 is the first frame" to the prompt, or remove the frame.');
+    const read = await call('voidspace:board-read', {});
+    expect(read.shots[0].warnings).toContain(out.message);
+  });
+
+  it('sends it when the prompt names the frame', async () => {
+    setModelCatalogue([MUSE], MUSE.id);
+    const shotId = await withFrame('@Image1 is the first frame. She walks in.');
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.prompt).toBe('@Image1 is the first frame. She walks in.');
+  });
+
+  it('needs no mention where the frame goes in its own first-frame field (Seedance, frames only)', async () => {
+    const shotId = await withFrame('She walks in.');
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.reason).toBeUndefined();
+    expect(out.prompt).toBe('She walks in.');
+  });
+
+  it('warns on the card when a model that needs a picture has none', async () => {
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    await call('voidspace:board-update-shot', { shotId: created.shots[0].id, action: 'She walks in.' });
+    const read = await call('voidspace:board-read', {});
+    expect(read.shots[0].warnings.join(' ')).toContain('needs a picture to start from');
+  });
+});
+
+describe('board_shot_gen_input · Seedance with a first frame and references', () => {
+  it('sends the frame as @Image1 among the references, so the prompt must name it', async () => {
+    const created = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = created.shots[0].id;
+    await call('voidspace:board-update-shot', { shotId, action: 'She walks in.' });
+    for (const [name, role] of [['first.png', 'firstFrame'], ['a.png', 'reference']]) {
+      await call('voidspace:board-attach-media', { shotId, url: `https://ex.test/${name}`, kind: 'image', name, role });
+    }
+    const out = await call('voidspace:board-shot-gen-input', { shotId });
+    expect(out.reason).toBe('frame_not_in_prompt');
+    expect(out.message).toContain('Add "@Image1 is the first frame" to the prompt');
+  });
+});
+
+/**
+ * EVERY MODEL × EVERY CARD ITEM (founder, 19 Dec 2026: "some models take first
+ * frame, some take first and last, some take references, so we must handle them
+ * all correctly"). Each item is sent the way the card shows it, or the card
+ * warns AND Generate refuses, before any charge. The server half of this table
+ * (that 'ok' rows really reach the model, and refused rows really would not) is
+ * Voidspace-Website main/composables/studio/board-shot-delivery.test.ts.
+ */
+describe('board_shot_gen_input · every model, every card item', () => {
+  const base = { ...SEEDANCE, textOnly: false, inputModes: 'mixed' as const };
+  const caps = (id: string, label: string, over: Partial<ModelCaps>): ModelCaps => ({ ...base, id, label, ...over });
+  const GROK = { supportsLastFrame: false, usesReferenceTags: false, referenceTagSyntax: 'image' as const, maxRefImages: 7, maxRefVideos: 0, maxRefAudios: 0, nativeDialogue: false };
+  const SEED = { supportsLastFrame: true, usesReferenceTags: true, maxRefImages: 9, maxRefVideos: 3, maxRefAudios: 3 };
+  const TAKES_ALL = { supportsLastFrame: true, maxRefImages: 10, maxRefVideos: 5, maxRefAudios: 5, textOnly: true };
+  const MODELS: ModelCaps[] = [
+    caps('grok-imagine/image-to-video', 'xAI Grok Imagine', GROK),
+    caps('grok-imagine-video-1-5-preview', 'xAI Grok Imagine 1.5 (preview)', GROK),
+    caps('bytedance/seedance-2', 'ByteDance Seedance 2', SEED),
+    caps('bytedance/seedance-2-5', 'ByteDance Seedance 2.5', { ...SEED, maxRefImages: 30 }),
+    caps('bytedance/seedance-2-fast', 'ByteDance Seedance 2 Fast', SEED),
+    caps('bytedance/seedance-2-mini', 'ByteDance Seedance 2 Mini', SEED),
+    caps('minimax-h3/text-to-video', 'MiniMax H3 (Hailuo 03)', { supportsLastFrame: false, usesReferenceTags: false, maxRefImages: 9, maxRefVideos: 0, maxRefAudios: 0 }),
+    caps('kling/v2-5-turbo-image-to-video-pro', 'Kling 2.5 Turbo Pro', { supportsLastFrame: false, usesReferenceTags: false, maxRefImages: 1, maxRefVideos: 0, maxRefAudios: 0, nativeDialogue: false, nativeAudio: false }),
+    caps('sand-ai/magi-2', 'MAGI-2', { ...TAKES_ALL, usesReferenceTags: false, inputModes: 'framesOrRefs' }),
+    caps('alibaba/happywan', 'HappyWan', { ...TAKES_ALL, usesReferenceTags: false, inputModes: 'framesOrRefs' }),
+    caps('muse/video-2-0', 'Meta Muse Video 2', { ...TAKES_ALL, usesReferenceTags: true }),
+    caps('local:node/wan', 'Wan (local)', { supportsLastFrame: true, usesReferenceTags: false, maxRefImages: 1, maxRefVideos: 0, maxRefAudios: 0, local: { nodeName: 'node', ready: true } as ModelCaps['local'] }),
+  ];
+  type Item = [kind: string, role: string];
+  const F: Item = ['image', 'firstFrame']; const L: Item = ['image', 'lastFrame']; const R: Item = ['image', 'reference'];
+  const V: Item = ['video', 'reference']; const A: Item = ['audio', 'reference']; const S: Item = ['audio', 'narration'];
+  const CASES: Record<string, Item[]> = { F: [F], FL: [F, L], L: [L], R: [R], FR: [F, R], RV: [R, V], RA: [R, A], RS: [R, S], FS: [F, S] };
+  const all = (r: string) => Object.fromEntries(Object.keys(CASES).map(k => [k, r]));
+  const grok = { F: 'ok', FL: 'input_ignored', L: 'input_ignored', R: 'ok', FR: 'frame_or_references', RV: 'too_many_references', RA: 'too_many_references', RS: 'too_many_references', FS: 'frame_or_references' };
+  const seed = all('ok');
+  const framesOrRefs = { ...all('ok'), L: 'input_ignored' };
+  const EXPECTED: Record<string, Record<string, string>> = {
+    'grok-imagine/image-to-video': grok,
+    'grok-imagine-video-1-5-preview': grok,
+    'bytedance/seedance-2': seed, 'bytedance/seedance-2-5': seed, 'bytedance/seedance-2-fast': seed, 'bytedance/seedance-2-mini': seed,
+    'minimax-h3/text-to-video': all('model_not_wired'),
+    'kling/v2-5-turbo-image-to-video-pro': { ...all('input_ignored'), F: 'ok' },
+    'sand-ai/magi-2': framesOrRefs, 'alibaba/happywan': framesOrRefs,
+    'muse/video-2-0': all('ok'),
+    'local:node/wan': { ...all('input_ignored'), F: 'ok' },
+  };
+
+  for (const model of MODELS) {
+    it(`${model.label}: each item is sent as the card shows, or warned about and refused`, async () => {
+      setModelCatalogue(MODELS, model.id);
+      for (const [name, items] of Object.entries(CASES)) {
+        const add = await call('voidspace:board-add-shots', { titles: [name] });
+        const shotId = add.shots[0].id;
+        await call('voidspace:board-set-shot-model', { shotId, model: model.id });
+        // Frames are named in the prompt, so naming is never the reason here.
+        const action = name === 'L' ? '@Image1 is the last frame.' : '@Image1 is the first frame. @Image2 is the last frame.';
+        await call('voidspace:board-update-shot', { shotId, action });
+        for (const [i, [kind, role]] of items.entries()) {
+          await call('voidspace:board-attach-media', {
+            shotId, url: `https://ex.test/${name}-${i}.${kind === 'image' ? 'png' : kind === 'video' ? 'mp4' : 'mp3'}`,
+            kind, name: `${name}-${i}`, role, ...(kind !== 'image' ? { durationSec: 5 } : {}),
+          });
+        }
+        const out = await call('voidspace:board-shot-gen-input', { shotId });
+        const read = await call('voidspace:board-read', {});
+        const warnings: string[] = read.shots.find((s: any) => s.id === shotId).warnings;
+        const got = out.ok ? 'ok' : out.reason;
+        expect(`${name}: ${got}`).toBe(`${name}: ${EXPECTED[model.id][name]}`);
+        // The card and the request agree: warned iff refused.
+        expect(`${name}: ${warnings.length > 0}`).toBe(`${name}: ${!out.ok}`);
+        await call('voidspace:board-delete-shot', { shotId }).catch(() => {});
+      }
+    });
+  }
 });

@@ -1009,12 +1009,6 @@ export class ScreenRecorderService {
 
 export const screenRecorderService = new ScreenRecorderService();
 
-export function getFileExtension(mimeType: string): string {
-  if (mimeType.includes("mp4")) return "mp4";
-  if (mimeType.includes("webm")) return "webm";
-  return "webm";
-}
-
 export function formatDuration(ms: number): string {
   const totalSeconds = Math.floor(ms / 1000);
   const hours = Math.floor(totalSeconds / 3600);

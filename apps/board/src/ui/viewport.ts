@@ -21,6 +21,8 @@
 
 import { frameOffset, onPaneShift } from '@openreel/asset-browser';
 
+import { NARROW_PANE } from './focus-lock';
+
 interface BoardViewport {
   centerX: number;
   centerY: number;
@@ -287,7 +289,7 @@ export function contentBounds(gfx: { gfxElements?: Array<{ xywh?: string }> } | 
 }
 
 /** Frame everything on the board, clearing the chrome on every side. */
-export function fitBoard(opts: { smooth?: boolean } = {}): void {
+export function fitBoard(opts: { smooth?: boolean; tight?: boolean } = {}): void {
   const gfx = edgelessRoot()?.gfx as
     | ({ gfxElements?: Array<{ xywh?: string }>; viewport?: BoardViewport }
       & { fitToScreen(o: unknown): void })
@@ -297,8 +299,12 @@ export function fitBoard(opts: { smooth?: boolean } = {}): void {
   if (vp && bounds && vp.width && vp.height && typeof vp.setViewport === 'function') {
     // Top clears our bar (14 + 44px), bottom the zoom control; the drawing
     // toolbar hides while the pointer is up at the Fit button.
-    const fit = fitViewport(bounds, { width: vp.width, height: vp.height },
-      { top: 72, right: 48, bottom: 72, left: leftInset() });
+    // `tight`: a view-only board has none of that chrome, and on a phone
+    // every pixel of margin is a smaller word.
+    const side = vp.width < NARROW_PANE ? 12 : 48;
+    const fit = fitViewport(bounds, { width: vp.width, height: vp.height }, opts.tight
+      ? { top: 24, right: side, bottom: 24, left: side }
+      : { top: 72, right: 48, bottom: 72, left: leftInset() });
     vp.setViewport(fit.zoom, [fit.centerX, fit.centerY], opts.smooth ?? true);
     return;
   }
@@ -395,7 +401,16 @@ export function focusOnBounds(
  */
 export function focusOnPage(
   bounds: { x: number; y: number; w: number; h: number },
-  opts: { smooth?: boolean } = {},
+  opts: {
+    smooth?: boolean;
+    /**
+     * Keep this point of the page (board y) at this height on screen (pixels
+     * from the viewport's top): a double-click on a word opens the page with
+     * that word where it was, not with the page's top. Never higher up the
+     * page than its top under the bar.
+     */
+    anchor?: { modelY: number; viewY: number };
+  } = {},
 ): () => void {
   const viewport = edgelessRoot()?.gfx?.viewport;
   if (!viewport) return () => {};
@@ -419,11 +434,14 @@ export function focusOnPage(
     focusOnBounds(bounds, opts);
     return back;
   }
-  const SIDE = 48, TOP = 72; // the same insets as focus-lock's PAD
+  const SIDE = width < NARROW_PANE ? 16 : 48, TOP = 72; // the same insets as focus-lock's PAD
   const zoom = Math.max(0.3, Math.min(1, (width - 2 * SIDE) / bounds.w));
   // Page top just under the focus bar; centred across.
   const centerX = bounds.x + bounds.w / 2;
-  const centerY = bounds.y + (height / 2 - TOP) / zoom;
+  const topY = bounds.y + (height / 2 - TOP) / zoom;
+  const centerY = opts.anchor
+    ? Math.max(topY, opts.anchor.modelY + (height / 2 - opts.anchor.viewY) / zoom)
+    : topY;
   viewport.setViewport(zoom, [centerX, centerY], opts.smooth ?? true);
   return back;
 }

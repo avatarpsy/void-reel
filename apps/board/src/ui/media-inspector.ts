@@ -35,7 +35,7 @@ import {
   takeAsMedia, trimWindow,
   type MediaRole, type RefKind, type ShotMedia,
 } from '../shot/model';
-import { effectiveModel, referenceTag, slotSupport } from '../shot/models';
+import { effectiveModel, generationTag, slotSupport } from '../shot/models';
 import {
   chooseTake, readShot, readShots, removeTake, setMediaRole, tagMedia, trimMedia,
   type ShotView,
@@ -434,7 +434,8 @@ export function installMediaInspector(board: MountedBoard, container: HTMLElemen
     // The same `caps` the role list was filtered with. A graphic has no model,
     // so it has no @-tags either — the block reads its media by ROLE, not by a
     // name in a prompt.
-    const promptTag = referenceTag(caps, shot?.media ?? [], item.id);
+    // The slot the model really gets (see `generationMedia`), not storage order.
+    const promptTag = shot ? generationTag(shot, caps, item.id) : '';
 
     return `
       <label class="vs-inspect__field">
