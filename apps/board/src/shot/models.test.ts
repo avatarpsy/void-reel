@@ -13,7 +13,7 @@ import { rolesFor } from './model';
 import {
   checkShot, defaultModel, effectiveModel, estimateShotCredits, findModel, formatCredits,
   capChips, plannedSeconds, referenceTag, setModelCatalogue, slotSupport, type ModelCaps,
-  buttonPrice, cardNotes, closestAspect, dropRefusal, lengthChoices, priceLine, priceSize, refKindsTaken,
+  buttonPrice, cardNotes, closestAspect, takeLengthNote, dropRefusal, lengthChoices, priceLine, priceSize, refKindsTaken,
   resolveInputMode, sentMedia,
 } from './models';
 
@@ -698,5 +698,25 @@ describe('the shot card, driven by the model', () => {
   it('says why a dropped reference will not be used in Frames mode', () => {
     expect(dropRefusal({ media }, media[1]!, MAGI)).toMatch(/switch to References/);
     expect(dropRefusal({ inputMode: 'refs', media }, media[1]!, MAGI)).toBe('');
+  });
+});
+
+describe('the length a model really made (19 Dec 2026)', () => {
+  const MUSE = { ...SEEDANCE, id: 'muse/video-2-0', label: 'Meta Muse Video 2', lengthIsTarget: true };
+  beforeEach(() => setModelCatalogue([SEEDANCE, MUSE], SEEDANCE.id));
+
+  it('says so on the take when it differs by half a second or more', () => {
+    expect(takeLengthNote({ askedSec: 25, durationSec: 23.04, model: MUSE.id, status: 'ready' }))
+      .toBe('Asked for 25 s, Meta Muse Video 2 made 23 s.');
+    expect(takeLengthNote({ askedSec: 25, durationSec: 24.7, model: MUSE.id, status: 'ready' })).toBe('');
+    expect(takeLengthNote({ durationSec: 23, model: MUSE.id, status: 'ready' })).toBe('');
+    expect(takeLengthNote({ askedSec: 25, durationSec: 25, model: MUSE.id, status: 'running' })).toBe('');
+  });
+
+  it('says before Generate that the length is a target, only for a model documented that way', () => {
+    const shot = { model: MUSE.id, durationSec: 25, media: [] };
+    expect(cardNotes(shot, MUSE).map(n => n.text)).toContain(
+      'Meta Muse Video 2 treats the length as a target; the clip may come back shorter or longer. You pay for what it makes.');
+    expect(cardNotes({ ...shot, model: SEEDANCE.id }, SEEDANCE).map(n => n.text).join(' ')).not.toContain('target');
   });
 });

@@ -2402,3 +2402,16 @@ describe('board_shot_gen_input · every model, every card item', () => {
     });
   }
 });
+
+describe('board_add_take · the length asked for', () => {
+  it('keeps it beside the measured length, and the digest says when they differ', async () => {
+    setModelCatalogue([SEEDANCE, { ...SEEDANCE, id: 'muse/video-2-0', label: 'Meta Muse Video 2' }], SEEDANCE.id);
+    const add = await call('voidspace:board-add-shots', { titles: ['A'] });
+    const shotId = add.shots[0].id;
+    const t = await call('voidspace:board-add-take', { shotId, status: 'running', durationSec: 25, askedSec: 25, model: 'muse/video-2-0' });
+    await call('voidspace:board-update-take', { shotId, takeId: t.takeId, status: 'ready', url: 'https://ex.test/t.mp4', durationSec: 23 });
+    const read = await call('voidspace:board-read', {});
+    const take = read.shots[0].takes[0];
+    expect(take.lengthNote).toBe('Asked for 25 s, Meta Muse Video 2 made 23 s.');
+  });
+});

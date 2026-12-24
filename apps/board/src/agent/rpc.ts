@@ -86,7 +86,7 @@ function bounds(m: { xywh?: string }): { x: number; y: number; w: number; h: num
 }
 import {
   allModels, aspectFor, checkShot, creditConversion, effectiveModel, estimateShotCredits, findModel,
-  generationMedia, generationTag, inputModesOf, inputProblems, plannedSeconds, resolutionFor, setCreditConversion, setModelCatalogue,
+  generationMedia, generationTag, inputModesOf, inputProblems, takeLengthNote, plannedSeconds, resolutionFor, setCreditConversion, setModelCatalogue,
   type ModelCaps,
 } from '../shot/models';
 import {
@@ -624,6 +624,8 @@ function fullDigest(board: MountedBoard, shotIds?: readonly string[]) {
           ...(t.error ? { error: t.error } : {}),
           ...(t.status === 'ready' && (t.url || t.src) ? { url: t.url || t.src } : {}),
           ...(t.promptUsed ? { promptUsed: t.promptUsed.slice(0, 160) } : {}),
+          // "Asked for 25 s, Meta Muse Video 2 made 23 s." when they differ.
+          ...(takeLengthNote(t) ? { lengthNote: takeLengthNote(t) } : {}),
         })),
         /**
          * WHICH TAKE IS THE SHOT — resolved, not raw.
@@ -1645,6 +1647,8 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         inputModes: (m as { inputModes?: string }).inputModes === 'framesOrRefs' ? 'framesOrRefs' : 'mixed',
         // Can make the clip from the words alone, with no picture.
         textOnly: (m as { textOnly?: boolean }).textOnly === true,
+        // The length is a target: the clip may come back shorter or longer.
+        ...(m.lengthIsTarget ? { lengthIsTarget: true } : {}),
       })),
     }),
 
@@ -2033,6 +2037,7 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
         ...(args.mediaId ? { mediaId: String(args.mediaId) } : {}),
         kind: args.kind === 'image' ? 'image' : 'video',
         durationSec: Number(args.durationSec ?? 0) || 0,
+        ...(Number(args.askedSec) > 0 ? { askedSec: Number(args.askedSec) } : {}),
         status,
         ...(args.error ? { error: String(args.error) } : {}),
         ...(args.jobId ? { jobId: String(args.jobId) } : {}),
