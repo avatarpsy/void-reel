@@ -550,7 +550,7 @@ class KeyboardShortcutsManager {
   }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
-    if (e.defaultPrevented || this.shouldIgnoreTarget(e.target)) {
+    if (e.defaultPrevented || this.shouldIgnoreTarget(e.target, e)) {
       return;
     }
 
@@ -565,7 +565,7 @@ class KeyboardShortcutsManager {
     }
   };
 
-  private shouldIgnoreTarget(target: EventTarget | null): boolean {
+  private shouldIgnoreTarget(target: EventTarget | null, e?: KeyboardEvent): boolean {
     if (!(target instanceof HTMLElement)) {
       return false;
     }
@@ -573,10 +573,19 @@ class KeyboardShortcutsManager {
     if (
       target instanceof HTMLInputElement ||
       target instanceof HTMLTextAreaElement ||
-      target instanceof HTMLSelectElement ||
-      target instanceof HTMLButtonElement
+      target instanceof HTMLSelectElement
     ) {
       return true;
+    }
+
+    /**
+     * A FOCUSED BUTTON OWNS ONLY SPACE AND ENTER (it clicks itself on them).
+     * Every button used to swallow every shortcut, so after clicking Split,
+     * a speed preset or Play, Ctrl+Z / S / Delete / the arrows did nothing
+     * until the user clicked somewhere else (24 Dec 2026).
+     */
+    if (target instanceof HTMLButtonElement || target.getAttribute("role") === "button") {
+      return !e || e.key === " " || e.key === "Enter";
     }
 
     if (target.isContentEditable) {

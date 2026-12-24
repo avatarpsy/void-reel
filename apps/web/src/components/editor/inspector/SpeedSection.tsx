@@ -43,6 +43,13 @@ export const SpeedSection: React.FC<SpeedSectionProps> = ({ clip }) => {
     setCustomSpeed(currentSpeed.toString());
   }, [currentSpeed]);
 
+  // Undo/redo change the clip under us: show what the clip now has.
+  useEffect(() => {
+    setCurrentSpeed(Number(clip.speed) || speedEngine.getClipSpeed(clip.id) || 1);
+    setIsReversed(clip.reversed === true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clip.speed, clip.reversed]);
+
   const hasAudio = () => {
     const audioTrack = project.timeline.tracks.find(
       (track) =>
@@ -69,22 +76,47 @@ export const SpeedSection: React.FC<SpeedSectionProps> = ({ clip }) => {
    * carry are gone: the helper reproduces their linked-audio behaviour, and
    * leaving them behind would invite the next edit to use the wrong one.
    */
+  /**
+   * ONE UNDO STEP PER RETIME. retimeClip writes the project directly (the
+   * agent records its own history), so the inspector records before → after
+   * of every clip it touched as one clip/applyState entry. Ctrl+Z on a speed
+   * change used to do nothing. services/speed-sync puts the engine back.
+   */
+  const retimeUndoable = (req: Parameters<typeof retimeClip>[0], label: string) => {
+    const snap = (ids?: string[]) =>
+      useProjectStore.getState().project.timeline.tracks.flatMap((t) =>
+        t.clips.filter((c) => !ids || ids.includes(c.id)).map((c) => ({ clipId: c.id, state: JSON.parse(JSON.stringify(c)) })),
+      );
+    const before = snap();
+    const res = retimeClip(req);
+    if (!res.ok || !res.clipIds?.length) return res;
+    const after = snap(res.clipIds);
+    const inv = before.filter((b) => res.clipIds!.includes(b.clipId));
+    const now = Date.now();
+    (useProjectStore.getState() as any).actionHistory?.push(
+      { id: `retime-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: after, textClips: [] } },
+      { id: `retime-inv-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: inv, textClips: [] } },
+    );
+    useProjectStore.setState((s) => ({ project: { ...s.project, modifiedAt: Date.now() } }));
+    return res;
+  };
+
   const handleSpeedPreset = (speed: number) => {
-    retimeClip({ clipId: clip.id, speed, affectLinkedAudio: affectAudio });
+    retimeUndoable({ clipId: clip.id, speed, affectLinkedAudio: affectAudio }, `Speed ${speed}×`);
     setCurrentSpeed(speed);
   };
 
   const handleCustomSpeed = () => {
     const speed = parseFloat(customSpeed);
     if (!isNaN(speed) && speed >= 0.1 && speed <= 100) {
-      retimeClip({ clipId: clip.id, speed, affectLinkedAudio: affectAudio });
+      retimeUndoable({ clipId: clip.id, speed, affectLinkedAudio: affectAudio }, `Speed ${speed}×`);
       setCurrentSpeed(speed);
     }
   };
 
   const handleToggleReverse = () => {
     const newReversed = !isReversed;
-    retimeClip({ clipId: clip.id, reversed: newReversed, affectLinkedAudio: affectAudio });
+    retimeUndoable({ clipId: clip.id, reversed: newReversed, affectLinkedAudio: affectAudio }, newReversed ? "Reverse clip" : "Play forward");
     setIsReversed(newReversed);
   };
 

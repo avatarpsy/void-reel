@@ -84,21 +84,57 @@ export const RollSeam: React.FC<{
     show(0);
   };
 
+  /**
+   * THE TRIM OUTLIVES THE SEAM. As soon as the trim pulls the two clips
+   * apart they are no longer butted, TrackLane drops this seam, and React
+   * unmounts it mid-drag, taking useFineEditDrag's listeners along: the
+   * release never arrived, nothing was committed to undo, and the next trim
+   * started from stale bookkeeping (24 Dec 2026). So the trim runs on its own
+   * window listeners that remove themselves on release or Escape.
+   */
+  const startDetachedTrim = (mode: "trim-left" | "trim-right", first: MouseEvent) => {
+    const s = sess.current;
+    const id = mode === "trim-left" ? left.id : right.id;
+    const apply = (ev: MouseEvent) => {
+      const want = Math.round(((ev.clientX - s.mouseX) / pixelsPerSecond) * fps) / fps;
+      if (mode === "trim-left") {
+        onTrimClip?.(left.id, "right", Math.max(s.origL.startTime + 0.1, s.origL.startTime + s.origL.duration + want));
+      } else {
+        const end = s.origR.startTime + s.origR.duration;
+        onTrimClip?.(right.id, "left", Math.min(end - 0.1, s.origR.startTime + want));
+      }
+    };
+    const stop = (commit: boolean) => {
+      window.removeEventListener("mousemove", apply);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onKey, true);
+      document.body.style.cursor = "";
+      if (!commit) {
+        if (mode === "trim-left") onTrimClip?.(left.id, "right", s.origL.startTime + s.origL.duration);
+        else onTrimClip?.(right.id, "left", s.origR.startTime);
+      }
+      onTrimEnd?.(id);
+    };
+    const onUp = () => stop(true);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      stop(false);
+    };
+    window.addEventListener("mousemove", apply);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onKey, true);
+    apply(first);
+  };
+
   useFineEditDrag(
     active,
     ROLL_CURSOR,
     (e) => {
       const s = sess.current;
       const want = Math.round(((e.clientX - s.mouseX) / pixelsPerSecond) * fps) / fps;
-      if (s.mode === "trim-left") {
-        onTrimClip?.(left.id, "right", Math.max(s.origL.startTime + 0.1, s.origL.startTime + s.origL.duration + want));
-        return;
-      }
-      if (s.mode === "trim-right") {
-        const end = s.origR.startTime + s.origR.duration;
-        onTrimClip?.(right.id, "left", Math.min(end - 0.1, s.origR.startTime + want));
-        return;
-      }
+      // A trim runs on its own listeners (startDetachedTrim) from here on.
+      if (s.mode === "trim-left" || s.mode === "trim-right") return;
       const base = { ...left, ...s.origL } as Clip;
       const delta = clampRollDelta(want, base, { ...right, ...s.origR } as Clip, s.srcDurL);
       if (s.mode === null && Math.abs(want) >= 1 / fps) {
@@ -108,6 +144,7 @@ export const RollSeam: React.FC<{
           s.mode = want < 0 ? "trim-left" : "trim-right";
           setMode("trim");
           setMonitor(null);
+          startDetachedTrim(s.mode, e);
           return;
         }
         s.mode = "roll";
@@ -130,15 +167,7 @@ export const RollSeam: React.FC<{
       setActive(false);
       setMode(null);
       setMonitor(null);
-      if (s.mode === "trim-left" || s.mode === "trim-right") {
-        const id = s.mode === "trim-left" ? left.id : right.id;
-        if (!commit) {
-          if (s.mode === "trim-left") onTrimClip?.(left.id, "right", s.origL.startTime + s.origL.duration);
-          else onTrimClip?.(right.id, "left", s.origR.startTime);
-        }
-        onTrimEnd?.(id);
-        return;
-      }
+      if (s.mode === "trim-left" || s.mode === "trim-right") return; // the detached trim ends itself
       void commitRoll(left.id, right.id, s.origL, s.origR, commit ? s.delta : 0);
     },
   );

@@ -12,10 +12,29 @@ import { auth } from "./config/firebase-config";
 import { isAuthedMediaUrl, hasTokenParam } from "./services/authed-media";
 import { installStorageFullWatch, setBlockTokenProvider } from "@openreel/asset-browser";
 import { startSceneSlotHealer } from "./services/scene-slot-healer";
+import { startSpeedSync } from "./services/speed-sync";
 
 // Scene slots saved before 24 Dec 2026 at a guessed 6 s: repaired from the
 // footage's real length on every load. See services/scene-slot-heal.ts.
 startSceneSlotHealer();
+startSpeedSync();
+
+/**
+ * A PRESS INSIDE THE EDITOR GIVES IT THE KEYBOARD.
+ *
+ * The editor runs in an iframe. Handles that cancel mousedown so a drag does
+ * not select text (the cut / roll seam, fades, volume points, ...) also stop
+ * the browser moving focus into the frame, so when such a drag was the
+ * first thing done after opening the editor, Ctrl+Z, Space and every other
+ * shortcut went to the page around it (24 Dec 2026).
+ */
+window.addEventListener(
+  "pointerdown",
+  () => {
+    if (!document.hasFocus()) window.focus();
+  },
+  true,
+);
 
 /**
  * Tell the shared block preview how THIS app gets a token.

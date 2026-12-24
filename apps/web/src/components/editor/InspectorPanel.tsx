@@ -710,6 +710,14 @@ export const InspectorPanel: React.FC = () => {
       t.clips.some((c) => c.id === selectedClip.id),
     );
 
+    /**
+     * A TEXT CLIP THE TITLE ENGINE HOLDS IS TEXT, whatever its mediaId.
+     * Captions from the loader are not "text-…", so they fell through to
+     * "video": the inspector showed video controls and no box for the
+     * words, and a caption's typo could not be fixed by hand (24 Dec 2026).
+     */
+    if (!track && getTextClip(selectedClip.id)) return "text";
+
     if (!track) return "video";
 
     // Check for clip types based on track type and media
@@ -727,7 +735,7 @@ export const InspectorPanel: React.FC = () => {
 
     // Default to video for video tracks
     return "video";
-  }, [selectedClip, project.timeline.tracks, project.mediaLibrary.items]);
+  }, [selectedClip, project.timeline.tracks, project.mediaLibrary.items, getTextClip]);
 
   /**
    * Is the selected clip a rendered block? Decided HERE rather than inside the
@@ -825,8 +833,11 @@ export const InspectorPanel: React.FC = () => {
             )}
             {/* Clip Info */}
             <div className="mb-4 p-3 bg-background-tertiary rounded-lg border border-border">
-              <p className="text-xs text-text-primary font-medium truncate">
-                {selectedClip.id.substring(0, 20)}...
+              {/* The name the timeline shows ("Scene 1 · Video"), not the
+                  internal id ("clip-video-1..."). */}
+              <p className="text-xs text-text-primary font-medium truncate" title={selectedClip.id}>
+                {useProjectStore.getState().project.mediaLibrary.items.find((m) => m.id === selectedClip.mediaId)?.name ||
+                  (/^caption/.test(selectedClip.id) ? "Caption" : "Clip")}
               </p>
               <p className="text-[10px] text-text-muted">
                 Duration: {selectedClip.duration.toFixed(2)}s
@@ -1402,7 +1413,7 @@ export const InspectorPanel: React.FC = () => {
             )}
 
             {showTextSection && (
-              <Section title="Text Properties" sectionId="text-properties">
+              <Section title="Text Properties" sectionId="text-properties" defaultOpen={true}>
                 <TextSection clipId={clipId} />
               </Section>
             )}

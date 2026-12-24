@@ -1208,14 +1208,20 @@ export const Timeline: React.FC = () => {
 
       // First tick of a new gesture — remember the original geometry for
       // the single undoable commit in handleTrimEnd.
+      // Read from the LIVE store, not this render's `tracks`: right after an
+      // undo the closure can still hold the trimmed clip, the gesture then
+      // "starts" at its own end, looks unchanged on release and records no
+      // undo step — Ctrl+Z skipped the trim (24 Dec 2026).
       if (!trimSessionRef.current || trimSessionRef.current.clipId !== clipId) {
+        const live =
+          useProjectStore.getState().project.timeline.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId) ?? clip;
         trimSessionRef.current = {
           clipId,
           orig: {
-            startTime: clip.startTime,
-            duration: clip.duration,
-            inPoint: clip.inPoint ?? 0,
-            outPoint: clip.outPoint ?? (clip.inPoint ?? 0) + clip.duration,
+            startTime: live.startTime,
+            duration: live.duration,
+            inPoint: live.inPoint ?? 0,
+            outPoint: live.outPoint ?? (live.inPoint ?? 0) + live.duration,
           },
         };
       }
