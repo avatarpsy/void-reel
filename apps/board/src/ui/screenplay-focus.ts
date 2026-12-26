@@ -29,6 +29,8 @@
  * rest of the board. The editor that writes is the card's own, so there is one
  * copy of the text and nothing to keep in step.
  */
+import { nothing, render } from 'lit';
+
 import { frameCanvasOn } from './focus-lock';
 import { focusOnPage, handleFocusZoomKey, keepCaretInView } from './viewport';
 import { screenplayBlock, writeScript } from '../shot/screenplay-doc';
@@ -37,6 +39,7 @@ import type { ScreenplayBlockComponent } from '../shot/screenplay-block';
 import type { MountedBoard } from '../blocksuite/editor';
 import { toast } from './toast';
 import { copyBlockLink } from './copy-link';
+import { videoChanges } from './video-changes';
 
 const ESC_HTML: Record<string, string> = {
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;',
@@ -93,6 +96,14 @@ export function installScreenplayFocus(
   };
   /** Pending typing, written to the block now. */
   const save = () => cardEl()?.flush();
+
+  /** On a video's script: what changed since the video was made, and the button that puts it in. */
+  const videoEl = document.createElement('div');
+  const video = videoChanges(() => {
+    const bar = el.hidden ? nothing : video.bar();
+    videoEl.className = bar === nothing ? '' : 'vs-video-bar--page';
+    render(bar, videoEl);
+  }, save);
 
   /**
    * Rename the screenplay by rewriting its `Title:` line.
@@ -336,7 +347,10 @@ export function installScreenplayFocus(
     paintHint();
 
     /** Coverage and page count follow the board while open (a frame at most). */
+    el.append(videoEl);
+    video.start();
     docSub = board.store.slots.blockUpdated.subscribe(() => {
+      video.changed();
       if (el.hidden || docQueued) return;
       docQueued = true;
       requestAnimationFrame(() => { docQueued = false; if (!el.hidden) paintHint(); });
@@ -376,6 +390,7 @@ export function installScreenplayFocus(
     document.body.removeAttribute('data-doc-focus');
     docSub?.unsubscribe?.();
     docSub = null;
+    video.stop();
     document.removeEventListener('selectionchange', onCaretMove);
     if (onKey) document.removeEventListener('keydown', onKey, true);
     onKey = null;

@@ -496,7 +496,7 @@ export function setShotFields(
   patch: Partial<Pick<ShotView,
     'title' | 'action' | 'voiceover' | 'lines' | 'camera' | 'model' | 'durationSec' | 'kind'
     | 'voiceMode'
-    | 'composition' | 'compositionVars' | 'sceneKey' | 'inputMode'
+    | 'composition' | 'compositionVars' | 'sceneKey' | 'inputMode' | 'resolution' | 'aspect'
   >>,
 ): boolean {
   const block = std.store.getBlock(id);

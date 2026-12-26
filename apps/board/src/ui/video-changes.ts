@@ -1,0 +1,49 @@
+/**
+ * What changed on a video's board since the video was made, and the one button that puts it in: another take, a shorter
+ * shot, new words, a shot taken out. The website says what changed and what it costs (`/api/studio/video-route`
+ * `changes`), so the bar never guesses; the shots page and the script page show the same one.
+ */
+import { html, nothing } from 'lit';
+
+/** The board's own save goes first; the answer is read from what was saved. */
+const ASK_AFTER_MS = 3500;
+
+export interface VideoChanges { bar(): unknown; changed(): void; start(): void; stop(): void }
+
+export function videoChanges(draw: () => void, saveAll: () => void): VideoChanges {
+  const boardId = new URLSearchParams(location.search).get('board') ?? '';
+  const projectId = boardId.startsWith('bv_') ? boardId.slice(3) : '';
+  let now: { finished?: boolean; changes?: string; credits?: number; in_editor?: string } = {};
+  let state: '' | 'sending' | 'sent' = '';
+  let said = '';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tell = (type: string) => window.parent?.postMessage({ type, projectId }, '*');
+  const ask = () => { clearTimeout(timer); timer = undefined; tell('voidspace:video-changes'); };
+  const hear = (e: MessageEvent) => {
+    if (e.source !== window.parent) return;
+    if (e.data?.type === 'voidspace:video-changes') { now = e.data; draw(); }
+    if (e.data?.type === 'voidspace:video-updated') {
+      state = e.data.ok ? 'sent' : '';
+      said = String(e.data.message || '');
+      draw();
+    }
+  };
+  return {
+    start() { if (projectId) { state = ''; said = ''; window.addEventListener('message', hear); ask(); } },
+    stop() { clearTimeout(timer); window.removeEventListener('message', hear); },
+    changed() {
+      if (!projectId || !now.finished) return;
+      if (state === 'sent') { state = ''; said = ''; }
+      clearTimeout(timer);
+      timer = setTimeout(ask, ASK_AFTER_MS);
+    },
+    bar() {
+      if (!projectId || (!said && !(now.finished && now.changes))) return nothing;
+      const free = !(now.credits! > 0);
+      return html`<div class="vs-video-bar" role="status"><span>${said || now.in_editor || now.changes}</span>${
+        state === 'sent' || now.in_editor ? nothing : html`<button type="button" ?disabled=${state === 'sending'} @click=${() => {
+          saveAll(); state = 'sending'; said = ''; draw(); tell('voidspace:video-update');
+        }}>${state === 'sending' ? 'Updating…' : 'Update the video'}<small>${free ? 'free' : `about ${now.credits} credit${now.credits === 1 ? '' : 's'}`}</small></button>`}</div>`;
+    },
+  };
+}

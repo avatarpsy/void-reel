@@ -5,15 +5,27 @@ const f = vi.hoisted(() => ({ shots: [] as any[], change: () => {}, wrote: [] as
 vi.mock('../shot/shots', () => ({
   readShots: () => f.shots.map(s => ({ ...s })),
   readShot: (_: unknown, id: string) => f.shots.find(s => s.id === id) ?? null,
+  chooseTake: (_: unknown, id: string, take: string) => { f.wrote.push([id, { chosenTakeId: take }]); return true; },
+  removeMedia: (_: unknown, id: string, media: string) => { f.wrote.push([id, { removed: media }]); return true; },
+  addMedia: vi.fn(),
+  deleteShot: (_: unknown, id: string) => { f.shots = f.shots.filter(s => s.id !== id); f.wrote.push([id, 'out']); f.change(); return true; },
   setShotFields: (_: unknown, id: string, patch: any) => { f.wrote.push([id, patch]); Object.assign(f.shots.find(s => s.id === id), patch); f.change(); return true; },
 }));
+vi.mock('../board/document-export', () => ({ uploadBlob: vi.fn() }));
+vi.mock('../board/parent-auth', () => ({ withToken: (u: string) => u }));
 vi.mock('./copy-link', () => ({ copyBlockLink: vi.fn() }));
 vi.mock('./focus-lock', () => ({ NARROW_PANE: 700 }));
-import { installShotsPage, savedText, shotsPageFits, shownText } from './shots-page';
+import { setCreditConversion, setModelCatalogue, type ModelCaps } from '../shot/models';
+import { installShotsPage, madeByVideo, notesOf, savedText, shotsPageFits, shownText } from './shots-page';
 
-const shot = (id: string, more = {}) => ({ id, kind: 'clip', voiceover: `words ${id}`, lines: '', action: `seen ${id}`, camera: 'NEW SCENE — slow push in',
-  takes: [], media: [], chosenTakeId: '', durationSec: 4, ...more });
-const page = (readonly = false) => {
+const model = (id: string, more: Partial<ModelCaps> = {}): ModelCaps => ({ id, label: id, pricePerSec: { '480p': 5, '720p': 10 }, minDurationSec: 4, maxDurationSec: 8,
+  allowedDurations: [4, 8], resolutions: ['480p', '720p'], aspectRatios: ['9:16', '16:9'], nativeDialogue: false, nativeAudio: true, acceptsVoiceReference: false,
+  supportsLastFrame: false, usesReferenceTags: false, referenceTagSyntax: 'Image', textOnly: true, deliveryModes: ['first-frame'], defaultDelivery: 'first-frame', ...more });
+
+const shot = (id: string, more = {}) => ({ id, kind: 'clip', voiceover: `words ${id}`, action: `seen ${id}`, camera: 'NEW SCENE — slow push in',
+  takes: [], media: [], chosenTakeId: '', durationSec: 4, model: '', resolution: '', aspect: '', inputMode: '', lines: '', ...more });
+const page = (readonly = false, board = 'b1') => {
+  history.replaceState(null, '', `/?board=${board}`);
   document.body.innerHTML = '';
   const store = { readonly, slots: { blockUpdated: { subscribe: (fn: () => void) => { f.change = fn; return { unsubscribe() {} }; } } } };
   const p = installShotsPage({ std: {}, store } as any, document.body);
@@ -27,6 +39,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('requestAnimationFrame', (fn: () => void) => { fn(); return 1; });
   Element.prototype.scrollIntoView = vi.fn();
+  setModelCatalogue([model('Fast'), model('Grand', { textOnly: false })], 'Fast');
+  setCreditConversion(null);
   f.shots = [shot('shot_1'), shot('shot_2')]; f.wrote = []; f.change = () => {};
 });
 
@@ -76,4 +90,83 @@ describe('the shots as one page on a phone', () => {
     expect(areas()[0]!.value).toBe('mine');
   });
   it('a person who may only look cannot type', () => { page(true); expect(areas().every(a => a.readOnly)).toBe(true); });
+
+  const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent!.replace(/\s+/g, ' ').includes(text))!;
+  const take = (id: string, more = {}) => ({ id, kind: 'video', status: 'ready', src: `https://x/${id}.mp4`, url: `https://x/${id}.mp4`, createdAt: id, ...more });
+
+  it('one button makes the shot, with the price of what is chosen on it', () => {
+    const sent = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {});
+    page();
+    expect(document.querySelector('.vs-shots__go')!.textContent).toMatch(/Make it\s*20 cr/);
+    button('Fast').click();
+    button('720p').click();
+    expect(f.wrote.pop()).toEqual(['shot_1', { resolution: '720p' }]);
+    expect(document.querySelector('.vs-shots__go')!.textContent).toMatch(/40 cr/);
+    (document.querySelector('.vs-shots__go') as HTMLButtonElement).click();
+    expect(sent).toHaveBeenCalledWith({ type: 'voidspace:shot-generate', shotId: 'shot_1' }, '*');
+    expect((document.querySelector('.vs-shots__go') as HTMLButtonElement).disabled).toBe(true);
+    // The page said no: the reason is on the shot, and the button works again.
+    window.dispatchEvent(new MessageEvent('message', { data: { type: 'voidspace:shot-said', shotId: 'shot_1', ok: false, message: 'Not enough credits.' }, source: window.parent }));
+    expect(document.querySelector('.vs-shots__note')!.textContent).toContain('Not enough credits.');
+    expect((document.querySelector('.vs-shots__go') as HTMLButtonElement).disabled).toBe(false);
+    sent.mockRestore();
+  });
+  it('says what a model cannot do, with the one fix', () => {
+    f.shots[0].model = 'Fast'; f.shots[0].durationSec = 12;
+    page();
+    expect(document.querySelector('.vs-shots__note')!.textContent).toContain('Fast makes clips up to 8 s.');
+    button('Use 8 s').click();
+    expect(f.wrote).toEqual([['shot_1', { durationSec: 8 }]]);
+    expect(notesOf(shot('x', { model: 'Grand', camera: '' }) as any, model('Grand', { textOnly: false }))[0]!.text).toContain('needs a picture to start from');
+  });
+  it('a shot the agreed video will make has no button to pay for it twice', () => {
+    page(false, 'bv_1');
+    expect(document.querySelector('.vs-shots__go')).toBeNull();
+    expect(document.querySelector('.vs-shots__foot')!.textContent).toContain('already on the video');
+    f.shots[0].takes = [take('vs_take_1')]; f.change();
+    expect(document.querySelector('.vs-shots__go')!.textContent).toContain('Make again');
+    expect(madeByVideo('b1', shot('x') as any)).toBe(false);
+  });
+  it('one bar puts every change into the finished video, with its price', () => {
+    f.shots[0].takes = [take('vs_take_1')];
+    const sent = vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {});
+    const hear = (data: object) => window.dispatchEvent(new MessageEvent('message', { source: window.parent, data }));
+    page(false, 'bv_p1');
+    expect(sent).toHaveBeenLastCalledWith({ type: 'voidspace:video-changes', projectId: 'p1' }, '*');
+    hear({ type: 'voidspace:video-changes', finished: true, changes: '' });
+    expect(document.querySelector('.vs-video-bar')).toBeNull();
+    type(areas()[0]!, 'other words'); vi.advanceTimersByTime(600);
+    expect(sent).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(4000);
+    expect(sent).toHaveBeenCalledTimes(2);
+    hear({ type: 'voidspace:video-changes', finished: true, changes: 'Shot 1: new words.', credits: 1 });
+    expect(document.querySelector('.vs-video-bar')!.textContent).toMatch(/Shot 1: new words\..*Update the video.*about 1 credit/s);
+    (document.querySelector('.vs-video-bar button') as HTMLButtonElement).click();
+    expect(sent).toHaveBeenLastCalledWith({ type: 'voidspace:video-update', projectId: 'p1' }, '*');
+    hear({ type: 'voidspace:video-updated', ok: true, message: 'Updating.' });
+    expect(document.querySelector('.vs-video-bar')!.textContent).toBe('Updating.');
+    sent.mockRestore();
+  });
+  it('a shot is taken out on the second tap, and the next one is in view', () => {
+    f.shots[0].takes = [take('vs_take_1')]; f.shots[1].takes = [take('vs_take_2')];
+    page(false, 'bv_p1');
+    button('Take this shot out').click();
+    expect(f.wrote).toEqual([]);
+    button('Tap again to take this shot out').click();
+    expect(f.wrote).toEqual([['shot_1', 'out']]);
+    expect(document.querySelectorAll('.vs-shots__shot')).toHaveLength(1);
+  });
+  it('picks a take', () => {
+    f.shots[0].takes = [take('vs_take_1'), take('z')];
+    page(false, 'bv_1');
+    button('Take 1').click();
+    expect(f.wrote).toEqual([['shot_1', { chosenTakeId: 'vs_take_1' }]]);
+  });
+  it('while a take is made it says so and cannot be asked twice', () => {
+    f.shots[0].takes = [take('a'), take('b', { status: 'running', src: '', url: '' })];
+    page();
+    expect(document.querySelector('.vs-shots__state')!.textContent).toContain('Making this shot');
+    expect((document.querySelector('.vs-shots__go') as HTMLButtonElement).disabled).toBe(true);
+    expect(document.querySelector('video')?.getAttribute('src')).toBe('https://x/a.mp4');
+  });
 });
