@@ -1,4 +1,5 @@
 import type { VideoExportSettings } from "./types";
+import { machineH264 } from "./h264-profile";
 
 interface WorkerMessage {
   type:
@@ -112,7 +113,11 @@ async function initialize(
 
     output = new Output({ format: outputFormat, target });
 
-    const videoCodec = await getFirstEncodableVideoCodec(
+    const h264 = (outputFormat.getSupportedVideoCodecs() as string[]).includes("avc")
+      ? await machineH264({ width: settings.width, height: settings.height, frameRate: settings.frameRate,
+        ...(settings.bitrate ? { bitrate: settings.bitrate * 1000 } : {}) })
+      : null;
+    const videoCodec = h264 ? ("avc" as const) : await getFirstEncodableVideoCodec(
       outputFormat.getSupportedVideoCodecs(),
       { width: settings.width, height: settings.height },
     );
@@ -141,7 +146,8 @@ async function initialize(
       codec: videoCodec,
       bitrate: settings.bitrate ? settings.bitrate * 1000 : QUALITY_MEDIUM,
       keyFrameInterval: settings.keyframeInterval / settings.frameRate,
-      hardwareAcceleration: "prefer-hardware",
+      hardwareAcceleration: h264?.fullCodecString ? h264.hardwareAcceleration : "prefer-hardware",
+      ...(h264?.fullCodecString ? { fullCodecString: h264.fullCodecString } : {}),
     });
 
     audioSource = new AudioSampleSource({

@@ -25,6 +25,7 @@ import { getMediaEngine } from "../media/mediabunny-engine";
 import { rewriteToProxy } from "../utils/cors-proxy";
 import { yieldToEventLoop } from "../utils/yield";
 import { getWavEncoder } from "../wasm/wav";
+import { machineH264 } from "./h264-profile";
 
 export class ExportEngine {
   private static readonly AUDIO_EXPORT_CHUNK_DURATION_SECONDS = 15;
@@ -361,7 +362,12 @@ export class ExportEngine {
       });
       const output = new Output({ format: outputFormat, target });
 
-      const videoCodec = await getFirstEncodableVideoCodec(
+      // H.264 in whichever variety this machine writes, before any other format (h264-profile.ts).
+      const h264 = (outputFormat.getSupportedVideoCodecs() as string[]).includes("avc")
+        ? await machineH264({ width: fullSettings.width, height: fullSettings.height, frameRate: fullSettings.frameRate,
+          ...(fullSettings.bitrate ? { bitrate: fullSettings.bitrate * 1000 } : {}) })
+        : null;
+      const videoCodec = h264 ? ("avc" as const) : await getFirstEncodableVideoCodec(
         outputFormat.getSupportedVideoCodecs(),
         { width: fullSettings.width, height: fullSettings.height },
       );
@@ -385,7 +391,8 @@ export class ExportEngine {
         bitrate: fullSettings.bitrate ? fullSettings.bitrate * 1000 : QUALITY_MEDIUM,
         keyFrameInterval:
           fullSettings.keyframeInterval / fullSettings.frameRate,
-        hardwareAcceleration: "prefer-software",
+        hardwareAcceleration: h264?.hardwareAcceleration ?? "prefer-software",
+        ...(h264?.fullCodecString ? { fullCodecString: h264.fullCodecString } : {}),
       });
       const audioSource = new AudioBufferSource({
         codec: audioCodecResult.codec as "aac" | "opus" | "mp3",
