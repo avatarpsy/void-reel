@@ -98,7 +98,12 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
   const waiting = new Map<HTMLTextAreaElement, ReturnType<typeof setTimeout>>();
 
   const pager = () => el.querySelector<HTMLElement>('.vs-shots__pager');
-  const grow = (area: HTMLTextAreaElement) => { area.style.height = 'auto'; area.style.height = `${area.scrollHeight}px`; };
+  const grow = (area: HTMLTextAreaElement) => {
+    // Measuring makes it short for a moment, which would pull a page that is scrolled to its end upwards.
+    const shot = area.closest('.vs-shots__shot'); const at = shot?.scrollTop ?? 0;
+    area.style.height = 'auto'; area.style.height = `${area.scrollHeight}px`;
+    if (shot && shot.scrollTop !== at) shot.scrollTop = at;
+  };
   const show = (src: string): string => { const u = src && displayReference(std, src, draw); return u ? withToken(u) : ''; };
 
   // ── typing ────────────────────────────────────────────────────────────────
