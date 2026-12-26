@@ -21,6 +21,7 @@ import { useRouter } from "./hooks/use-router";
 import { useKieAIPoller } from "./hooks/useKieAIPoller";
 import { ensureWhisperModel } from "./services/teleprompter-asr";
 import { isRenderOnly } from "./services/render-only";
+import { localCopyIsNewest, shouldTakeNewerSave } from "./services/saved-cut";
 import { inSequence, sequenceOfClip } from "./services/sequence-context";
 import { SOCIAL_MEDIA_PRESETS, getSpeedEngine, getMediaEngine, captionOwnerId, reconcileFreshSequences, compoundIdOfClip, type MediaMetadata, type SocialMediaCategory } from "@openreel/core";
 import {
@@ -175,6 +176,8 @@ const saveBase = {
   /** Own edits whose stamp a later merge overwrote, and how many are saved. */
   editsUnderMerges: 0,
   editsUnderMergesSaved: 0,
+  /** The save this window took from another device: nothing to send back until it is edited here. */
+  takenSavedAt: null as string | null,
 };
 const isOwnEditStamp = (modifiedAt: number): boolean =>
   modifiedAt !== saveBase.modifiedAt && modifiedAt !== saveBase.mergedModifiedAt;
@@ -4320,8 +4323,9 @@ function LocalApp() {
         }
 
         // Refresh scene list metadata first so we can scope local cache by avatar.
+        let savedAtMs: number | null = null;
         try {
-          await fetchSceneListContext(userId, sceneListId);
+          savedAtMs = await fetchSceneListContext(userId, sceneListId);
         } catch (contextErr) {
           console.warn("[Voidspace] Failed to preload scene list context:", contextErr);
         }
@@ -4378,6 +4382,7 @@ function LocalApp() {
           // Built on which save, and edited here since? See `saveBase`.
           const underMerges = saveBase.editsUnderMerges;
           const edited = underMerges !== saveBase.editsUnderMergesSaved || isOwnEditStamp(project.modifiedAt);
+          if (!edited && saveBase.savedAt !== null && saveBase.savedAt === saveBase.takenSavedAt) return;
           const ack = new Promise<{ ok: boolean; error?: string; savedAt?: string }>((resolve) => {
             const onMsg = (e: MessageEvent) => {
               if (e.data?.type === "voidspace:save-project:ack" && e.data.requestId === requestId) {
@@ -4426,6 +4431,9 @@ function LocalApp() {
           }, "*");
           const r = await ack;
           if (!r.ok) {
+            // Refused as an older copy with nothing edited here: the copy this
+            // browser just kept is that same old cut, so it goes too.
+            if (/\bstale\b/.test(r.error || "")) await autoSaveManager.clearProjectSaves(project.id);
             throw new Error(`remote sync failed: ${r.error || "unknown"}`);
           }
           // This copy is now the saved one.
@@ -4461,7 +4469,7 @@ function LocalApp() {
         const localIds = isRenderOnly() ? [] : [localProjectId, userScopedLegacyProjectId, legacyLocalProjectId];
         const saveCandidates = (
           await Promise.all(localIds.map((id) => autoSaveManager.getMostRecentSave(id)))
-        ).filter((s): s is NonNullable<typeof s> => Boolean(s));
+        ).filter((s): s is NonNullable<typeof s> => Boolean(s) && localCopyIsNewest(s!.timestamp, savedAtMs));
 
         const localSave = saveCandidates
           .sort((a, b) => b.timestamp - a.timestamp)[0] || null;
@@ -4825,7 +4833,18 @@ function LocalApp() {
             console.log(
               `[Voidspace tick #${tickCount}] fresh: ${project.mediaLibrary.items.length} media, ${(project.textClips ?? []).length} captions, ${project.timeline.tracks.reduce((n, t) => n + t.clips.length, 0)} clips`,
             );
-            if (firstLoad) {
+            // Saved on another device since, and nothing edited here: this window
+            // moves to that cut (services/saved-cut.ts). Not under an open scene
+            // tab or an export, and never in a copy that is rendering.
+            const { project: here, sequenceFrame } = useProjectStore.getState();
+            const takeNewer = !firstLoad && !isRenderOnly() && !sequenceFrame && !useUIStore.getState().exportState.isExporting
+              && shouldTakeNewerSave({
+                savedAt: (project as any).__stateSavedAt,
+                baseSavedAt: saveBase.savedAt,
+                editedHere: saveBase.editsUnderMerges !== saveBase.editsUnderMergesSaved || isOwnEditStamp(here.modifiedAt),
+              });
+            if (takeNewer) console.log("[Voidspace] Saved on another device: showing that cut");
+            if (firstLoad || takeNewer) {
               firstLoad = false;
               // Peel the persisted ActionHistory blob off the project
               // before loadProject (which mints a fresh history). We
@@ -4855,6 +4874,7 @@ function LocalApp() {
               delete (project as any).__stateSavedAt;
               loadProject(project);
               saveBase.savedAt = typeof loadedSavedAt === "string" ? loadedSavedAt : null;
+              saveBase.takenSavedAt = takeNewer ? saveBase.savedAt : null;
               saveBase.modifiedAt = useProjectStore.getState().project.modifiedAt;
               saveBase.mergedModifiedAt = null;
               saveBase.editsUnderMergesSaved = saveBase.editsUnderMerges;

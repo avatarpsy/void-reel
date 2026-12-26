@@ -1705,9 +1705,9 @@ function setSceneListContext(
 export async function fetchSceneListContext(
   userId: string,
   sceneListId: string,
-): Promise<void> {
+): Promise<number | null> {
   const slDoc = await getDoc(doc(db, await workRoot(userId), "scene_lists", sceneListId));
-  if (!slDoc.exists()) return;
+  if (!slDoc.exists()) return null;
   const slData = slDoc.data() as Record<string, unknown>;
 
   // If the scene list has a review_id and no caption fields, fetch the review
@@ -1733,6 +1733,9 @@ export async function fetchSceneListContext(
   }
 
   setSceneListContext(sceneListId, slData);
+  // When the project was last saved, from any device (services/saved-cut.ts).
+  const savedAt = (slData.project_state as { saved_at?: { toMillis?: () => number } } | undefined)?.saved_at;
+  return savedAt?.toMillis?.() ?? null;
 }
 
 /** Short-lived media URLs. A URL like this WILL rot, so it must never be
