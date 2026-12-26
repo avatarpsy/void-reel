@@ -242,6 +242,17 @@ export const VolumeAutomationOverlay: React.FC<Props> = ({ clip, isSelected, int
       gesture.current = null;
       setActive(false);
       if (!g) return;
+      /**
+       * A DRAG ON THE LINE KEEPS THE CLIP SELECTED. The click the browser
+       * sends after the release landed past the clip and cleared the
+       * selection, so the line the user had just set vanished under the
+       * cursor (24 Dec 2026). Swallow that one trailing click.
+       */
+      if (g.moved) {
+        const eat = (ev: MouseEvent) => { ev.stopPropagation(); ev.preventDefault(); };
+        window.addEventListener("click", eat, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener("click", eat, { capture: true }), 0);
+      }
       if (g.kind === "line") {
         if (g.moved && draftVolumeRef.current != null) {
           void setClipVolume(draftVolumeRef.current);

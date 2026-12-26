@@ -298,11 +298,18 @@ export class PlaybackBridge {
   /**
    * Update scrub position
    */
-  async scrubTo(time: number): Promise<void> {
-    if (this.playbackController) {
-      await this.playbackController.scrubTo(time);
-    }
-    useTimelineStore.getState().updateScrubPosition(time);
+  scrubTo(time: number): void {
+    // The playhead moves NOW, before anything slow. This used to await a
+    // full frame render in the controller first; a click released before
+    // that render finished ended the scrub, and the late position update was
+    // dropped — so clicking the ruler never moved the playhead. The Preview
+    // paints from the timeline store, and nothing reads the controller's
+    // frame, so the controller only needs its clock moved.
+    const t = Math.max(0, time);
+    const store = useTimelineStore.getState();
+    if (store.isScrubbing) store.updateScrubPosition(t);
+    else store.setPlayheadPosition(t);
+    this.playbackController?.seekClock(t);
   }
 
   /**

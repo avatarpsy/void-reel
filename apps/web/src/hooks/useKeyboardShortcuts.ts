@@ -279,7 +279,29 @@ export function useKeyboardShortcuts() {
 
   const handleExport = useCallback(() => {}, []);
 
-  const handleAddText = useCallback(() => {}, []);
+  /**
+   * T: a title at the playhead, the same clip the Text tab's "Add Title"
+   * makes. Goes on the first plain text track with room there (never the
+   * captions track), else on a new text track. Was an empty stub, so the
+   * shortcut listed in the help did nothing (24 Dec 2026). Undo removes it.
+   */
+  const handleAddText = useCallback(async () => {
+    const at = Math.max(0, useTimelineStore.getState().playheadPosition);
+    const LEN = 5;
+    const state = useProjectStore.getState();
+    const textClips = state.project.textClips ?? [];
+    const free = (trackId: string) =>
+      !textClips.some((c) => c.trackId === trackId && c.startTime < at + LEN && c.startTime + c.duration > at);
+    let track = state.project.timeline.tracks.find(
+      (t) => t.type === "text" && !/caption/i.test(`${t.id} ${t.name ?? ""}`) && !t.locked && free(t.id),
+    );
+    if (!track) {
+      const before = new Set(state.project.timeline.tracks.map((t) => t.id));
+      await state.addTrack("text", 0);
+      track = useProjectStore.getState().project.timeline.tracks.find((t) => t.type === "text" && !before.has(t.id));
+    }
+    if (track) useProjectStore.getState().createTextClip(track.id, at, "New Title");
+  }, []);
 
   const handleAddMarker = useCallback(() => {
     const currentTime = playheadPosition;

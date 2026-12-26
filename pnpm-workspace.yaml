@@ -1,3 +1,9 @@
 packages:
   - "apps/*"
   - "packages/*"
+
+# Upstream OpenReel's fix (#151, 12138efe): abandoned BlobSource readers are
+# cancelled and their waiting reads rejected, so the preview no longer runs out
+# of readers and goes black / waits forever for a frame.
+patchedDependencies:
+  mediabunny@1.25.3: patches/mediabunny@1.25.3.patch
