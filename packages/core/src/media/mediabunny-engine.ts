@@ -230,6 +230,8 @@ export class ExportFrameDecoder {
   private file: File | Blob;
   private width?: number;
   private initialized = false;
+  /** The engine's count of frame requests when this file was last asked for (what idleness is measured in). */
+  request = 0;
 
   constructor(mediabunny: typeof import("mediabunny"), file: File | Blob, width?: number) {
     this.mediabunny = mediabunny;
@@ -295,7 +297,7 @@ export class ExportFrameDecoder {
 
   private async frameNow(t: number): Promise<OffscreenCanvas | null> {
     if (!this.sink || !this.videoTrack) return null;
-    const now = Date.now();
+    const now = this.request;
 
     let cursor: ExportFrameCursor | null = null;
     for (const c of this.cursors) {
@@ -336,15 +338,15 @@ export class ExportFrameDecoder {
   }
 
   /**
-   * Close cursors nobody has asked for in `maxIdleMs`. A cursor holds a live
+   * Close cursors nobody has asked for in `maxIdle` frame requests. A cursor holds a live
    * decoder and a few decoded frames; a 100-clip timeline would otherwise end
    * with 100 decoders open, one per clip that has finished playing.
    */
-  releaseIdleCursors(now: number, maxIdleMs: number): void {
+  releaseIdleCursors(request: number, maxIdle: number): void {
     if (this.cursors.length === 0) return;
     const keep: ExportFrameCursor[] = [];
     for (const c of this.cursors) {
-      if (now - c.lastUsed > maxIdleMs) c.close();
+      if (request - c.lastUsed > maxIdle) c.close();
       else keep.push(c);
     }
     this.cursors = keep;
@@ -363,8 +365,17 @@ export class ExportFrameDecoder {
   }
 }
 
-/** A cursor idle this long belongs to a clip that has finished playing. */
-const EXPORT_CURSOR_IDLE_MS = 4000;
+/**
+ * A cursor nobody asked for in this many frame requests belongs to a clip that
+ * has finished playing (120 = 4 s of a single-layer 30 fps export).
+ *
+ * Counted in REQUESTS, never in wall-clock time (26 Dec 2026). It was 4 s on the
+ * clock: on a phone one hiccup longer than that closed the cursor in use, opening
+ * it again meant decoding from the key frame, which took longer than 4 s too, so
+ * every later frame closed and re-opened it. A two-shot reel ran at a steady pace
+ * to 75% and then 30 times slower to the end (measured in an Android web view).
+ */
+const EXPORT_CURSOR_IDLE_REQUESTS = 120;
 
 export class MediaBunnyEngine {
   private initialized = false;
@@ -372,7 +383,8 @@ export class MediaBunnyEngine {
   private frameCache: Map<string, FrameCacheEntry> = new Map();
   private readonly MAX_CACHE_SIZE = 5;
   private exportDecoders: Map<string, ExportFrameDecoder> = new Map();
-  private lastCursorSweep = 0;
+  /** Frame requests the running export has made, over every file. */
+  private exportRequests = 0;
 
   async initialize(): Promise<void> {
     if (this.initialized) return;
@@ -424,14 +436,15 @@ export class MediaBunnyEngine {
   }
 
   getExportDecoder(mediaId: string): ExportFrameDecoder | null {
-    const now = Date.now();
-    if (now - this.lastCursorSweep > 1000) {
-      this.lastCursorSweep = now;
+    const request = ++this.exportRequests;
+    if (request % 30 === 0) {
       for (const d of this.exportDecoders.values()) {
-        d.releaseIdleCursors(now, EXPORT_CURSOR_IDLE_MS);
+        d.releaseIdleCursors(request, EXPORT_CURSOR_IDLE_REQUESTS);
       }
     }
-    return this.exportDecoders.get(mediaId) || null;
+    const decoder = this.exportDecoders.get(mediaId) || null;
+    if (decoder) decoder.request = request;
+    return decoder;
   }
 
   disposeExportDecoder(mediaId: string): void {
