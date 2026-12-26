@@ -208,3 +208,22 @@
   font-size: 0.8em;
   color: var(--page-synopsis);
 }
+
+/* ── Written on a phone ─────────────────────────────────────────────────────
+   Paper at a phone's width is five-pixel type. While it is the page there, the
+   same script is set larger in one narrow column: still a screenplay, and the
+   PDF, which is set elsewhere, is unchanged. */
+@media (max-width: 699px) {
+  voidspace-screenplay[data-focus] .sp-sheet { font-size: 29px !important; --sp-lh: 1.35; }
+  voidspace-screenplay[data-focus] .sp-sheet .cm-editor .cm-content { padding: 2em 1.4em 3em; }
+  voidspace-screenplay[data-focus] .cm-line.sp-character { padding-left: 4em; }
+  voidspace-screenplay[data-focus] .cm-line.sp-parenthetical { padding: 0 1.4em 0 3em; }
+  voidspace-screenplay[data-focus] .cm-line.sp-dialogue { padding: 0 1.4em; }
+  voidspace-screenplay[data-focus] .cm-line.sp-title_field,
+  voidspace-screenplay[data-focus] .cm-line.sp-centered { padding-left: 0; padding-right: 0; }
+  voidspace-screenplay[data-focus] .cm-line.sp-marker::before { display: none; }
+  voidspace-screenplay[data-focus] .sp-pagebreak { margin: 0 -1.4em; }
+  voidspace-screenplay[data-focus] .sp-pagebreak[data-page]::after { right: 1.4em; }
+  /* No room beside the name for the hint: it showed as half a letter. */
+  .vs-focus__title [data-hint] { display: none; }
+}

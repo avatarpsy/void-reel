@@ -132,6 +132,8 @@ export class ScreenplayBlockComponent extends GfxBlockComponent<ScreenplayBlockM
         onBlur: () => this.save(),
         onEscape: () => this.editor?.view.contentDOM.blur(),
       });
+      // Opened by a link (`&open=`): the page was asked for before its editor existed, and stayed read-only.
+      if (this._writing) this.editor.setEditable(true);
       return;
     }
     /**
