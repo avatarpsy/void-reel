@@ -19,6 +19,7 @@ import './theme/screenplay-page.css';
 // that has to be read as one piece to be maintainable, and it is the only place
 // in the app that reasons in inches.
 import './theme/screenplay-focus.css';
+import './theme/shots-page.css';
 // AFTER the screenplay's, and dependent on it: the overlay shell and the whole
 // print unwrapping are shared, and only the typography differs.
 import './theme/document-view.css';
@@ -41,6 +42,7 @@ import { installSharedSync } from './board/shared-sync';
 import { installParentAuth, getParentToken } from './board/parent-auth';
 import { installBoardRpc, getBoardRev } from './agent/rpc';
 import { installScreenplayFocus } from './ui/screenplay-focus';
+import { installShotsPage, shotsPageFits, type ShotsPage } from './ui/shots-page';
 import { installDocumentView } from './ui/document-view';
 import { installDocumentFocus } from './ui/document-focus';
 import { installDocumentDrop } from './document/import-drop';
@@ -292,11 +294,12 @@ async function boot(): Promise<void> {
       // text and nothing a tap could open (18 Dec 2026). The same reader the
       // owner has, view only: Back, Copy link, Download.
       installDocumentFocus(board, root);
+      const viewerShots = installShotsPage(board, root);
       installViewerTapToRead(board);
-      installLinkHandling(board, { sheets: viewerSheets, documents: true });
+      installLinkHandling(board, { sheets: viewerSheets, documents: true, shots: viewerShots });
       // The work, framed, before anything else: not a corner of empty canvas.
       requestAnimationFrame(() => requestAnimationFrame(() => fitBoard({ smooth: false, tight: true })));
-      openDeepLink(board, { sheets: viewerSheets, documents: true });
+      openDeepLink(board, { sheets: viewerSheets, documents: true, shots: viewerShots });
       return;
     }
   }
@@ -577,8 +580,9 @@ async function boot(): Promise<void> {
   }, true);
 
   // `&open=<blockId>` — a shared link that lands in a sheet, document or script.
-  installLinkHandling(board, { sheets, screenplay, documents: true });
-  openDeepLink(board, { sheets, screenplay, documents: true });
+  const shotsPage = installShotsPage(board, chromeHost);
+  installLinkHandling(board, { sheets, screenplay, documents: true, shots: shotsPage });
+  openDeepLink(board, { sheets, screenplay, documents: true, shots: shotsPage });
 
   // How long a board took to open, readable by anyone measuring it.
   try { performance.mark('voidspace:board-ready'); } catch { /* fine */ }
@@ -656,7 +660,7 @@ function installViewerTapToRead(board: MountedBoard): void {
   }, true);
 }
 
-type OpenModes = { sheets: SheetFocus | null; screenplay?: { open(): void } | null; documents?: boolean };
+type OpenModes = { sheets: SheetFocus | null; screenplay?: { open(): void } | null; documents?: boolean; shots?: ShotsPage };
 
 /**
  * Open one block full size: a sheet's focus mode, the screenplay's, or a
@@ -676,6 +680,7 @@ function openBlock(board: MountedBoard, modes: OpenModes, id: string, tab?: stri
     void import('./document/toolbar').then(m => m.requestOpenDocument(id));
     return true;
   }
+  if (block.flavour === 'voidspace:shot' && modes.shots && shotsPageFits()) { modes.shots.open(id); return true; }
   // No focus mode for it here (a viewer, or a block that has none): show it on the canvas.
   try {
     const box = JSON.parse(String((block.model as unknown as { xywh?: string }).xywh ?? '')) as number[];
