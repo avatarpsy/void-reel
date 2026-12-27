@@ -1,6 +1,6 @@
 /* The shots on a phone (ui/shots-page.ts): one shot a screen, swiped. The bar is the documents' own. */
 .vs-shots { touch-action: pan-x pan-y; }
-.vs-shots button:not(.vs-focus__btn) { font: inherit; color: inherit; cursor: pointer; }
+.vs-shots button:where(:not(.vs-focus__btn)) { font: inherit; color: inherit; cursor: pointer; }
 .vs-shots button:focus-visible, .vs-shots__add:focus-within { outline: 2px solid var(--vs-accent-b); outline-offset: 2px; }
 
 .vs-shots__strip { flex: none; display: flex; gap: 8px; padding: 10px 16px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--vs-border); }
