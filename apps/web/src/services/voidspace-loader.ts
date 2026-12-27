@@ -1483,6 +1483,17 @@ const CAPTION_TEXT_STYLE = {
 // so it scales correctly across 16:9 / 9:16 / 1:1 / etc. The Inspector
 // Transform section edits these directly, so users can drag captions
 // anywhere on the canvas after the initial placement.
+/**
+ * How this video's captions look, kept with the video (`video_route`, written by the website when it is agreed): the
+ * avatar's own highlight colour, and "quiet" when its method asks for small, plain ones. Read here so the file a phone
+ * makes, the one a computer makes and the open editor all show the same.
+ */
+export function captionLookOf(sceneList: Record<string, unknown> | null | undefined): { quiet: boolean; color: string } {
+  const route = (sceneList?.video_route ?? {}) as Record<string, unknown>;
+  const color = String(route.caption_color ?? "");
+  return { quiet: route.caption_look === "quiet", color: /^#[0-9A-Fa-f]{6}$/.test(color) ? color : "#FFE600" };
+}
+
 const CAPTION_DEFAULT_TRANSFORM = {
   position: { x: 0.5, y: 0.85 },
   scale: { x: 1, y: 1 },
@@ -2368,13 +2379,15 @@ export async function loadSceneListAsProject(
   // The old fixed 72px looked tiny on a 1080x1920 vertical comp. Outline +
   // shadow scale with the font so legibility holds at any size. This ratio
   // matches the "Kinetic" preset in CaptionStylePanel.
-  const captionFontSize = Math.round(dim.height * 0.072);
+  const captionLook = captionLookOf(slData);
+  const captionFontSize = Math.round(dim.height * (captionLook.quiet ? 0.032 : 0.072));
   const captionStyle = {
     ...CAPTION_TEXT_STYLE,
+    ...(captionLook.quiet ? { fontFamily: "Inter" } : {}),
     fontSize: captionFontSize,
-    strokeWidth: Math.max(4, Math.round(captionFontSize * 0.09)),
+    strokeWidth: captionLook.quiet ? 0 : Math.max(4, Math.round(captionFontSize * 0.09)),
     shadowColor: "rgba(0,0,0,0.9)",
-    shadowBlur: Math.round(captionFontSize * 0.18),
+    shadowBlur: Math.round(captionFontSize * (captionLook.quiet ? 0.3 : 0.18)),
     shadowOffsetX: 0,
     shadowOffsetY: Math.round(captionFontSize * 0.06),
   };
@@ -2407,11 +2420,11 @@ export async function loadSceneListAsProject(
       // Kinetic word-pop: per-word timing (clip-relative) so the spoken word
       // is highlighted in sync. Present for dialogue/narration captions; lyrics
       // segments (no per-word data) stay static.
-      ...(words && words.length > 0
+      ...(words && words.length > 0 && !captionLook.quiet
         ? {
             captionWords: words,
             captionHighlight: true,
-            captionHighlightColor: "#FFE600",
+            captionHighlightColor: captionLook.color,
             captionAnimation: "word-highlight" as const,
           }
         : {}),
@@ -3293,13 +3306,13 @@ export async function loadSceneListAsProject(
         }));
 
       // Group words into phrase segments synced to narration timing.
-      const WORDS_PER_CHUNK = 4;
+      const WORDS_PER_CHUNK = captionLook.quiet ? 6 : 4;
       let chunkIdx = 0;
       for (let i = 0; i < wordTs.length; i += WORDS_PER_CHUNK) {
         const chunk = wordTs
           .slice(i, i + WORDS_PER_CHUNK)
           .map((w) => ({
-            text: w.word.trim().toUpperCase(),
+            text: captionLook.quiet ? w.word.trim() : w.word.trim().toUpperCase(),
             startTime: w.start + currentTime,
             endTime: w.end + currentTime,
           }));

@@ -426,7 +426,10 @@ export class ShotBlockComponent extends GfxBlockComponent<ShotBlockModel> {
       place-items: center;
       cursor: zoom-in;
     }
+    /* Out of the grid: as a grid item its 100% was the picture's own height, so an upright clip was cut to a wide strip. */
     .shot__frame img {
+      position: absolute;
+      inset: 0;
       width: 100%;
       height: 100%;
       object-fit: contain;

@@ -120,6 +120,8 @@ body[data-doc-focus] edgeless-selected-rect { display: none !important; }
   cursor: pointer;
 }
 .vs-focus__back:hover { background: var(--vs-hover); }
+/* Opened beside a chat (ui/beside-chat.ts): the way back is the chat's own bar. */
+html[data-beside-chat] .vs-focus__back { display: none; }
 
 .vs-focus__title {
   flex: 1;

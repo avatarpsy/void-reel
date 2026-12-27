@@ -881,7 +881,7 @@ export const FIELD_SPECS: ReadonlyArray<{
   },
   {
     key: 'camera',
-    label: 'Camera (older shot)',
+    label: 'Movement',
     placeholder: 'Framing and movement. New shots write this into What happens.',
   },
 ] as const;

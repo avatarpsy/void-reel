@@ -52,6 +52,7 @@ import { installBoardUi } from './ui/board-ui';
 import { installMediaStorage } from './ui/media-storage';
 import { installAssetPanel } from './ui/asset-panel';
 import { installMediaInspector } from './ui/media-inspector';
+import { drawn, installBesideChat } from './ui/beside-chat';
 import { installCanvasMenu } from './ui/canvas-menu';
 import { installPendingMedia } from './ui/pending-media';
 import { migrateOldHomes } from './board/homes';
@@ -64,7 +65,7 @@ import { installPen } from './ui/pen';
 import { installSpine } from './ui/spine';
 import { installToasts, toast } from './ui/toast';
 import { installSaveStatus } from './ui/save-status';
-import { installViewportAnchor, installPaneShift, fitBoard } from './ui/viewport';
+import { installViewportAnchor, installPaneShift, fitBoard, focusOnBounds } from './ui/viewport';
 import { installSheetFocus, type SheetFocus } from './sheet/focus';
 import { setSheetPacer, SheetError } from './sheet/ops';
 import { installSheetDrop } from './sheet/drop';
@@ -74,7 +75,6 @@ import { installGrowGuard } from './board/grow-guard';
 import { setShareContext } from './ui/copy-link';
 import { installMovedBanner, openSharedBoard, MOVED_REFUSAL } from './ui/shared-moved';
 import { checkSharedBlocks } from './ui/board-capacity';
-import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
 
 /** Replace the boot overlay with a message the user can act on. Reachable before
  *  any chrome exists, so it writes into the overlay rather than a toast. */
@@ -84,8 +84,10 @@ function showBootError(message: string): void {
     el.removeAttribute('hidden');
     el.textContent = message;
   }
+  drawn();
 }
 
+installBesideChat();
 const params = new URLSearchParams(location.search);
 const sharedId = params.get('shared');
 const boardId = sharedId || params.get('board') || 'scratch';
@@ -681,13 +683,10 @@ function openBlock(board: MountedBoard, modes: OpenModes, id: string, tab?: stri
     return true;
   }
   if (block.flavour === 'voidspace:shot' && modes.shots && shotsPageFits()) { modes.shots.open(id); return true; }
-  // No focus mode for it here (a viewer, or a block that has none): show it on the canvas.
+  // No focus mode for it here (a viewer, or a block that has none): show it on the canvas, clear of the top bar.
   try {
     const box = JSON.parse(String((block.model as unknown as { xywh?: string }).xywh ?? '')) as number[];
-    const vp = board.std.get(GfxControllerIdentifier).viewport as unknown as {
-      setViewportByBound?(b: { x: number; y: number; w: number; h: number }, p?: number[], smooth?: boolean): void;
-    };
-    if (box.length === 4) vp.setViewportByBound?.({ x: box[0]! - 40, y: box[1]! - 40, w: box[2]! + 80, h: box[3]! + 80 }, [0, 0, 0, 0], false);
+    if (box.length === 4) focusOnBounds({ x: box[0]!, y: box[1]!, w: box[2]!, h: box[3]! }, { smooth: false });
   } catch { /* the board still opened */ }
   return true;
 }
@@ -712,11 +711,13 @@ function installLinkHandling(board: MountedBoard, modes: OpenModes): void {
  */
 function openDeepLink(board: MountedBoard, modes: OpenModes): void {
   const id = params.get('open');
-  if (!id) return;
+  if (!id) { drawn(); return; }
   requestAnimationFrame(() => {
     if (!openBlock(board, modes, id, params.get('tab') ?? undefined)) {
       toast('That document is no longer on this board. It may have been deleted.', 'info');
     }
+    // Two frames on: a document opens in the next one.
+    requestAnimationFrame(() => requestAnimationFrame(drawn));
   });
 }
 

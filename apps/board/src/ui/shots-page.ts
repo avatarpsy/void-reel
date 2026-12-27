@@ -74,9 +74,6 @@ export interface ShotsPage { open(id: string): void; close(): void; isOpen(): bo
 
 export const shotsPageFits = (win: { innerWidth: number } = window): boolean => win.innerWidth < NARROW_PANE;
 
-/** In the phone app the page belongs to the chat: there is no canvas to go back to (website nuxt.config sets this). */
-const inApp = (): boolean => { try { return sessionStorage.getItem('vs.in-app') === '1'; } catch { return false; } };
-
 export function installShotsPage(board: MountedBoard, container: HTMLElement): ShotsPage {
   const { std, store } = board;
   const boardId = new URLSearchParams(location.search).get('board') ?? '';
@@ -348,7 +345,7 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
     const s = shots[at];
     render(html`
       <header class="vs-focus__bar">
-        ${inApp() ? nothing : html`<button type="button" class="vs-focus__back" @click=${close}>← Board</button>`}
+        <button type="button" class="vs-focus__back" @click=${close}>← Board</button>
         <div class="vs-focus__title"><strong>${shots.length ? `Shot ${at + 1} of ${shots.length}` : 'No shots yet'}</strong></div>
         <div class="vs-focus__actions"><button type="button" class="vs-focus__btn" @click=${() => void copyBlockLink(current)}>Copy link</button></div>
       </header>
