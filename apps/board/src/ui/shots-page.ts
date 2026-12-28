@@ -70,7 +70,8 @@ export function notesOf(s: ShotView, caps: ModelCaps | null, ratio: number | nul
  */
 export const madeByVideo = (boardId: string, s: ShotView): boolean => boardId.startsWith('bv_') && !readyTakes(s.takes).length;
 
-export interface ShotsPage { open(id: string): void; close(): void; isOpen(): boolean }
+/** `nth` (1 for the first) names the shot by its place: a chat knows its shots by number, not by their ids. */
+export interface ShotsPage { open(id: string, nth?: number): void; close(): void; isOpen(): boolean }
 
 export const shotsPageFits = (win: { innerWidth: number } = window): boolean => win.innerWidth < NARROW_PANE;
 
@@ -85,6 +86,9 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
   const subs: Array<() => void> = [];
   let current = '';
   let sheet = false;
+  /** A picture being looked at full size. */
+  let look = '';
+  const see = (src: string) => { look = show(src); draw(); };
   /** Shots just asked for, until their take appears or the page says why not. */
   const asked = new Set<string>();
   const said = new Map<string, string>();
@@ -203,7 +207,8 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
     const src = take ? show(takeAsMedia(take).src) : '';
     const body = take && take.kind !== 'image'
       ? html`<video class="vs-shots__media" src=${near ? src : nothing} poster=${pic || nothing} controls playsinline preload="none"></video>`
-      : (src || pic) ? html`<img class="vs-shots__media" src=${src || pic} alt="" loading="lazy" decoding="async" />` : nothing;
+      : (src || pic) ? html`<img class="vs-shots__media" src=${src || pic} alt="" loading="lazy" decoding="async"
+          @click=${() => { look = src || pic; draw(); }} />` : nothing;
     const progress = making ? takeProgress(making.id) : null;
     return html`
       ${body === nothing && !making && !failed && !asked.has(s.id) ? html`<div class="vs-shots__none">Nothing made yet</div>` : body}
@@ -246,7 +251,8 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
         ([['frames', 'A picture'], ['refs', 'People and things to keep']] as const).map(([m, label]) =>
           chip(label, mode === m, () => change(s, { inputMode: m })))}</div>` : nothing}
       <div class="vs-shots__pics">
-        ${repeat(pictures, m => m.id, m => html`<figure class=${sent.has(m.id) ? '' : 'is-off'}><img src=${show(m.poster || m.src) || nothing} alt="" loading="lazy" />
+        ${repeat(pictures, m => m.id, m => html`<figure class=${sent.has(m.id) ? '' : 'is-off'}><img src=${show(m.poster || m.src) || nothing} alt="" loading="lazy"
+          @click=${() => see(m.src || m.poster || '')} />
           <figcaption>${name(m)}</figcaption>${store.readonly ? nothing : html`<button type="button" aria-label="Remove this picture"
             @click=${() => removeMedia(std, s.id, m.id)}>✕</button>`}</figure>`)}
         ${adding.has(s.id) ? html`<span class="vs-shots__add">Adding…</span>` : adds}
@@ -357,7 +363,9 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
       <div class="vs-shots__pager" @scroll=${onSwipe}>${repeat(shots, x => x.id, (x, i) => shotPage(x, i, at, shots.length))}</div>
       ${video.bar()}
       ${s ? foot(s) : nothing}
-      ${s ? setup(s) : nothing}`, el);
+      ${s ? setup(s) : nothing}
+      ${look ? html`<div class="vs-shots__look" role="dialog" aria-label="Picture" @click=${() => { look = ''; draw(); }}>
+        <img src=${look} alt="" /><button type="button">Close</button></div>` : nothing}`, el);
     fill(shots);
   }
 
@@ -429,9 +437,10 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
     draw();
   });
 
-  function open(id: string): void {
+  function open(id: string, nth?: number): void {
     const shut = el.hidden;
-    current = id;
+    current = (nth && readShots(std)[nth - 1]?.id) || id;
+    id = current;
     el.hidden = false;
     document.body.setAttribute('data-doc-focus', '');
     draw();
@@ -450,6 +459,7 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
     render(nothing, el);
     el.hidden = true;
     sheet = false;
+    look = '';
     document.body.removeAttribute('data-doc-focus');
     subs.splice(0).forEach(off => off());
   }

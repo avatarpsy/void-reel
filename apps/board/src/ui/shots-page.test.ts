@@ -90,6 +90,20 @@ describe('the shots as one page on a phone', () => {
     expect(areas()[0]!.value).toBe('mine');
   });
   it('a person who may only look cannot type', () => { page(true); expect(areas().every(a => a.readOnly)).toBe(true); });
+  it('opens on the shot a chat named by its number', () => {
+    const p = page(); p.open('shot_1', 2);
+    expect(document.querySelector('.vs-focus__title')?.textContent).toBe('Shot 2 of 2');
+    p.open('shot_1', 9);
+    expect(document.querySelector('.vs-focus__title')?.textContent).toBe('Shot 1 of 2');
+  });
+  it('a tap on a picture the shot starts from shows it full size, and a tap closes it', () => {
+    f.shots[0].media = [{ id: 'm1', kind: 'image', role: 'firstFrame', src: 'https://x/first.jpg', poster: 'https://x/small.jpg' }];
+    page();
+    document.querySelector<HTMLImageElement>('.vs-shots__pics img')!.click();
+    expect(document.querySelector('.vs-shots__look img')?.getAttribute('src')).toBe('https://x/first.jpg');
+    document.querySelector<HTMLElement>('.vs-shots__look')!.click();
+    expect(document.querySelector('.vs-shots__look')).toBeNull();
+  });
 
   const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent!.replace(/\s+/g, ' ').includes(text))!;
   const take = (id: string, more = {}) => ({ id, kind: 'video', status: 'ready', src: `https://x/${id}.mp4`, url: `https://x/${id}.mp4`, createdAt: id, ...more });

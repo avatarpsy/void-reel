@@ -107,6 +107,7 @@ function decorate(state: EditorState): DecorationSet {
     const classes = [`sp-${info.type}`];
     const attributes: Record<string, string> = {};
     if (n === 1) classes.push('sp-first');
+    if (info.repeatsTitle) classes.push('sp-repeats-title');
     if (info.key) attributes['data-key'] = info.key;
     if (info.mark !== undefined) {
       classes.push('sp-marker');
