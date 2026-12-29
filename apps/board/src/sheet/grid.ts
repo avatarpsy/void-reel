@@ -1694,7 +1694,7 @@ export class SheetGrid {
     } else if (a.id === 'episode') {
       const e = st?.episode;
       if (e) {
-        const color = e.status === 'Done' ? 'green' : /fail|stopped/i.test(e.status) ? 'red' : e.status === 'Needs you' ? 'amber' : /making|queued|retrying/i.test(e.status) ? 'blue' : 'grey';
+        const color = e.status === 'Done' ? 'green' : /fail|stopped|could not finish/i.test(e.status) ? 'red' : /needs you|waiting on you|question|your ok|review/i.test(e.status) ? 'amber' : /making|queued|retrying|working|starting|trying again|waiting for your computer/i.test(e.status) ? 'blue' : 'grey';
         inner = html`<span class="vsg-chip" data-c=${color}>${e.episode ? `Ep ${e.episode} · ` : ''}${e.status}</span>${e.editorUrl ? top(e.editorUrl, 'Open editor') : nothing}`;
       }
     } else if (a.id === 'board' && row.link?.kind === 'board') {
