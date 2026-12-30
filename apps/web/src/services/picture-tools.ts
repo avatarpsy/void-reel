@@ -119,9 +119,9 @@ export function toFramePixels(clip: Clip, at: { x: number; y: number }, width: n
 
 /**
  * The next press on the preview, and the line drawn until it is let go, 0..1 of
- * the canvas. Returns a cancel function.
+ * the canvas. `during` gets it at every move. Returns a cancel function.
  */
-export function onNextPreviewStroke(done: (line: Array<{ x: number; y: number }>, canvas: HTMLCanvasElement) => void): () => void {
+export function onNextPreviewStroke(done: (line: Array<{ x: number; y: number }>, canvas: HTMLCanvasElement) => void, during?: (line: Array<{ x: number; y: number }>) => void): () => void {
   let line: Array<{ x: number; y: number }> | null = null;
   const at = (e: PointerEvent, canvas: HTMLCanvasElement) => {
     const r = canvas.getBoundingClientRect();
@@ -138,7 +138,7 @@ export function onNextPreviewStroke(done: (line: Array<{ x: number; y: number }>
     else line.push(p);
     e.preventDefault();
     e.stopPropagation();
-    if (e.type !== "pointerup") return;
+    if (e.type !== "pointerup") return during?.(line);
     stop();
     done(line, canvas);
   };

@@ -138,6 +138,7 @@ import {
   applyEmphasisAnimation,
   CropModeView,
   MotionPathOverlay,
+  TrackingBoxOverlay,
   ParticleRenderer,
 } from "./preview/index";
 import { ProcessingOverlay } from "./ProcessingOverlay";
@@ -4993,6 +4994,10 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
               <MotionPathOverlay clipId={motionPathClipId} currentTime={playheadPosition} disabled={isPlaying || !motionPathMode} />
             </div>
           )}
+
+          <div className="absolute inset-0 pointer-events-none z-30">
+            <TrackingBoxOverlay currentTime={playheadPosition} />
+          </div>
 
           {/* Particle Effects Renderer */}
           {particleEffects.length > 0 && (

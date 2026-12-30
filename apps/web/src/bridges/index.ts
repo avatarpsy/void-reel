@@ -81,13 +81,6 @@ export {
 } from "./photo-bridge";
 
 export {
-  getMotionTrackingBridge,
-  resetMotionTrackingBridge,
-  type MotionTrackingState,
-  type MotionTrackingStateListener,
-} from "./motion-tracking-bridge";
-
-export {
   SilenceCutBridge,
   getSilenceCutBridge,
   disposeSilenceCutBridge,

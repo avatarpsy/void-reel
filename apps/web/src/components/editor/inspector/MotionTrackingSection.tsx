@@ -1,151 +1,153 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Target,
   X,
   Check,
   AlertTriangle,
   Move,
-  RotateCcw,
+  Pen,
   Maximize2,
   ChevronDown,
   ChevronRight,
   Settings2,
   RefreshCw,
 } from "lucide-react";
-import { Slider, Checkbox, Label } from "@openreel/ui";
-import {
-  getMotionTrackingBridge,
-  type MotionTrackingState,
-} from "../../../bridges/motion-tracking-bridge";
-import type { Rectangle } from "@openreel/core";
+import { Slider, Checkbox, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@openreel/ui";
+import { animateTransform, isAdjustmentClip, type Clip } from "@openreel/core";
+import { allGraphicClips } from "../../../services/clip-engine-state";
+import { masksOf, onNextPreviewStroke, toClipFrame } from "../../../services/picture-tools";
+import { TrackingStopped, putOn, stillOn, takeOff, track, trackNotes, useTracking, type Target as Followed, type TrackedBox } from "../../../services/tracking";
+import { useProjectStore } from "../../../stores/project-store";
+import { useTimelineStore } from "../../../stores/timeline-store";
 
 interface MotionTrackingSectionProps {
   clipId: string;
 }
 
-type TrackingAlgorithm = "correlation" | "optical-flow" | "feature";
+/** In pixels of the clip's own picture, from its top left corner. */
+interface Region { x: number; y: number; width: number; height: number }
+const START: Region = { x: 100, y: 100, width: 200, height: 200 };
+const FIELDS = [["x", "X Position"], ["y", "Y Position"], ["width", "Width"], ["height", "Height"]] as const;
 
-const ALGORITHMS: {
-  id: TrackingAlgorithm;
-  name: string;
-  description: string;
-}[] = [
-  {
-    id: "correlation",
-    name: "Correlation",
-    description: "Best for high-contrast objects",
-  },
-  {
-    id: "optical-flow",
-    name: "Optical Flow",
-    description: "Good for smooth motion",
-  },
-  {
-    id: "feature",
-    name: "Feature Match",
-    description: "Works with complex textures",
-  },
-];
+type Follower = Followed & { name: string };
+
+/** What can follow something in this clip: its masks, and all that shows while it does. */
+function followersOf(clip: Clip): Follower[] {
+  const { project, getMediaItem } = useProjectStore.getState();
+  const shows = (c: { startTime: number; duration: number }) => c.startTime < clip.startTime + clip.duration && c.startTime + c.duration > clip.startTime;
+  const GRAPHIC: Record<string, string> = { shape: "Shape", svg: "SVG", sticker: "Sticker", emoji: "Emoji" };
+  return [
+    ...masksOf(clip.id).map((m, i) => ({ kind: "mask" as const, id: m.id, name: `Mask ${i + 1} (${m.drawn ? "freehand" : m.shape})` })),
+    ...(project.textClips ?? []).filter(shows).map((t) => ({ kind: "clip" as const, id: t.id, name: `Title: ${t.text}` })),
+    ...(allGraphicClips() as Array<ReturnType<typeof allGraphicClips>[number] & { startTime: number; duration: number; shapeType?: string }>).filter(shows)
+      .map((g) => ({ kind: "clip" as const, id: g.id, name: `${GRAPHIC[g.type] ?? "Graphic"}${g.shapeType ? `: ${g.shapeType}` : ""}` })),
+    ...project.timeline.tracks.filter((t) => t.type === "video" || t.type === "image").flatMap((t) => t.clips)
+      .filter((c) => c.id !== clip.id && !isAdjustmentClip(c) && shows(c))
+      .map((c) => ({ kind: "clip" as const, id: c.id, name: `Clip: ${getMediaItem(c.mediaId)?.name ?? "video"}` })),
+  ];
+}
 
 export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
   clipId,
 }) => {
-  const [state, setState] = useState<MotionTrackingState>({
-    isTracking: false,
-    progress: 0,
-    currentJob: null,
-    trackingData: null,
-    lostFrames: [],
-    error: null,
-  });
+  const { settings } = useProjectStore((s) => s.project);
+  const clip = useProjectStore((s) => s.getClip(clipId));
+  const media = useProjectStore((s) => (clip ? s.getMediaItem(clip.mediaId)?.metadata : undefined));
+  const job = useTracking((s) => s.jobs[clipId]);
+  const found = useTracking((s) => s.tracks[clipId]);
+  const applied = useTracking((s) => s.applied);
+  const followers = clip ? followersOf(clip) : [];
 
-  const [region, setRegion] = useState<Rectangle>({
-    x: 100,
-    y: 100,
-    width: 200,
-    height: 200,
-  });
-
-  const [algorithm, setAlgorithm] = useState<TrackingAlgorithm>("correlation");
+  const [region, setRegion] = useState(START);
+  /** The box is over the preview from the first change on. */
+  const [marking, setMarking] = useState(false);
+  const [again, setAgain] = useState(false);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const stopDrawing = useRef<(() => void) | null>(null);
   const [confidenceThreshold, setConfidenceThreshold] = useState(70);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [offsetX, setOffsetX] = useState(0);
-  const [offsetY, setOffsetY] = useState(0);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [applyScale, setApplyScale] = useState(true);
-  const [applyRotation, setApplyRotation] = useState(true);
   const [smoothing, setSmoothing] = useState(0);
-  const [isApplied, setIsApplied] = useState(false);
+  const [chosen, setChosen] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
-  const bridge = getMotionTrackingBridge();
+  const hasTrackingData = !!found && !again;
+  const target = followers.find((f) => f.id === chosen) ?? followers.find((f) => stillOn(clipId, applied[f.id])) ?? (followers.length === 1 ? followers[0] : undefined);
+  const isApplied = !!target && stillOn(clipId, applied[target.id]);
+  const pw = media?.width || settings.width, ph = media?.height || settings.height;
+  const box: TrackedBox = { x: (region.x + region.width / 2) / pw, y: (region.y + region.height / 2) / ph, width: region.width / pw, height: region.height / ph };
 
+  useEffect(() => () => stopDrawing.current?.(), [clipId]);
   useEffect(() => {
-    const unsubscribe = bridge.subscribe(setState);
-    const existingData = bridge.getTrackingDataForClip(clipId);
-    if (existingData.length > 0) {
-      setState((prev) => ({
-        ...prev,
-        trackingData: existingData[existingData.length - 1],
-      }));
-    }
-    return unsubscribe;
-  }, [bridge, clipId]);
+    useTracking.setState({ box: hasTrackingData || marking ? { clipId, ...(hasTrackingData ? {} : { marked: box }) } : null });
+  }, [clipId, hasTrackingData, marking, region, pw, ph]);
+  useEffect(() => () => useTracking.setState({ box: null }), []);
 
-  const handleStartTracking = useCallback(async () => {
+  const localTime = () => useTimelineStore.getState().playheadPosition - (clip?.startTime ?? 0);
+
+  const changeRegion = (next: Region) => {
+    setMarking(true);
+    setRegion(next);
+  };
+
+  /** The next box drawn on the preview is the region. */
+  const drawRegion = () => {
+    if (stopDrawing.current) return stopDrawing.current();
+    const toRegion = (line: Array<{ x: number; y: number }>) => {
+      if (!clip) return;
+      const now = { ...clip, transform: animateTransform(clip.transform, clip.keyframes, localTime()) };
+      const [a, b] = [line[0], line[line.length - 1]].map((p) => toClipFrame(now, p, settings.width, settings.height))
+        .map((p) => ({ x: Math.min(1, Math.max(0, p.x)) * pw, y: Math.min(1, Math.max(0, p.y)) * ph }));
+      const next = { x: Math.round(Math.min(a.x, b.x)), y: Math.round(Math.min(a.y, b.y)), width: Math.round(Math.abs(a.x - b.x)), height: Math.round(Math.abs(a.y - b.y)) };
+      if (next.width > 4 && next.height > 4) changeRegion(next);
+    };
+    const cancel = onNextPreviewStroke((line) => {
+      toRegion(line);
+      end();
+    }, toRegion);
+    const end = () => {
+      cancel();
+      stopDrawing.current = null;
+      setIsDrawing(false);
+    };
+    stopDrawing.current = end;
+    setIsDrawing(true);
+  };
+
+  const attempt = (edit: () => void) => {
     try {
-      await bridge.startTracking(clipId, region, {
-        frameRate: 30,
-        startFrame: 0,
-        endFrame: 150,
-        algorithm,
-        confidenceThreshold: confidenceThreshold / 100,
-      });
-    } catch (error) {
-      console.error("Failed to start tracking:", error);
+      edit();
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
-  }, [bridge, clipId, region, algorithm, confidenceThreshold]);
+  };
 
-  const handleCancelTracking = useCallback(() => {
-    if (state.currentJob) {
-      bridge.cancelTracking(state.currentJob.id);
+  const handleStartTracking = async () => {
+    const time = localTime();
+    if (!clip || time < 0 || time >= clip.duration) return setError("Move the playhead onto this clip, to where the box fits.");
+    if (!(region.width > 0 && region.height > 0)) return setError("The box needs a width and a height.");
+    setError(null);
+    try {
+      const goOn = found && found.lostAfter !== null && time > found.to ? found : undefined;
+      await track(clipId, box, { time, strictness: confidenceThreshold / 100, goOn });
+      setAgain(false);
+      setMarking(false);
+    } catch (e) {
+      if (!(e instanceof TrackingStopped)) setError(e instanceof Error ? e.message : String(e));
     }
-  }, [bridge, state.currentJob]);
+  };
 
-  const handleApplyTracking = useCallback(() => {
-    const success = bridge.applyTrackingToClip(clipId, {
-      x: offsetX,
-      y: offsetY,
-    });
-    if (success) {
-      bridge.setApplyScale(clipId, applyScale);
-      bridge.setApplyRotation(clipId, applyRotation);
-      setIsApplied(true);
-    }
-  }, [bridge, clipId, offsetX, offsetY, applyScale, applyRotation]);
+  const apply = (use: { offset?: { x: number; y: number }; followSize?: boolean } = {}) => {
+    if (target) attempt(() => putOn(clipId, target, { offset, followSize: applyScale, smoothing: smoothing / 10, ...use }));
+  };
 
-  const handleRemoveTracking = useCallback(() => {
-    bridge.removeAttachment(clipId);
-    setIsApplied(false);
-  }, [bridge, clipId]);
-
-  const handleOffsetChange = useCallback(
-    (axis: "x" | "y", value: number) => {
-      if (axis === "x") {
-        setOffsetX(value);
-      } else {
-        setOffsetY(value);
-      }
-      if (isApplied) {
-        bridge.setTrackingOffset(clipId, {
-          x: axis === "x" ? value : offsetX,
-          y: axis === "y" ? value : offsetY,
-        });
-      }
-    },
-    [bridge, clipId, isApplied, offsetX, offsetY],
-  );
-
-  const hasTrackingData =
-    state.trackingData !== null || bridge.hasTrackingData(clipId);
+  const handleOffsetChange = (axis: "x" | "y", value: number) => {
+    const next = { ...offset, [axis]: value };
+    setOffset(next);
+    if (isApplied) apply({ offset: next });
+  };
 
   return (
     <div className="space-y-3">
@@ -161,60 +163,42 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
         </div>
       </div>
 
-      {!state.isTracking && !hasTrackingData && (
+      {!job && !hasTrackingData && (
         <>
           <div className="space-y-2">
             <label className="text-[10px] font-medium text-text-secondary">
               Tracking Region
             </label>
             <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-0.5">
-                <label className="text-[9px] text-text-muted">X Position</label>
-                <input
-                  type="number"
-                  value={region.x}
-                  onChange={(e) =>
-                    setRegion({ ...region, x: Number(e.target.value) })
-                  }
-                  className="w-full px-2 py-1.5 text-[10px] bg-background-secondary border border-border rounded focus:border-primary focus:outline-none"
-                />
-              </div>
-              <div className="space-y-0.5">
-                <label className="text-[9px] text-text-muted">Y Position</label>
-                <input
-                  type="number"
-                  value={region.y}
-                  onChange={(e) =>
-                    setRegion({ ...region, y: Number(e.target.value) })
-                  }
-                  className="w-full px-2 py-1.5 text-[10px] bg-background-secondary border border-border rounded focus:border-primary focus:outline-none"
-                />
-              </div>
-              <div className="space-y-0.5">
-                <label className="text-[9px] text-text-muted">Width</label>
-                <input
-                  type="number"
-                  value={region.width}
-                  onChange={(e) =>
-                    setRegion({ ...region, width: Number(e.target.value) })
-                  }
-                  className="w-full px-2 py-1.5 text-[10px] bg-background-secondary border border-border rounded focus:border-primary focus:outline-none"
-                />
-              </div>
-              <div className="space-y-0.5">
-                <label className="text-[9px] text-text-muted">Height</label>
-                <input
-                  type="number"
-                  value={region.height}
-                  onChange={(e) =>
-                    setRegion({ ...region, height: Number(e.target.value) })
-                  }
-                  className="w-full px-2 py-1.5 text-[10px] bg-background-secondary border border-border rounded focus:border-primary focus:outline-none"
-                />
-              </div>
+              {FIELDS.map(([key, name]) => (
+                <div key={key} className="space-y-0.5">
+                  <label htmlFor={`track-${key}`} className="text-[9px] text-text-muted">{name}</label>
+                  <input
+                    id={`track-${key}`}
+                    type="number"
+                    value={region[key]}
+                    onChange={(e) =>
+                      changeRegion({ ...region, [key]: Number(e.target.value) })
+                    }
+                    className="w-full px-2 py-1.5 text-[10px] bg-background-secondary border border-border rounded focus:border-primary focus:outline-none"
+                  />
+                </div>
+              ))}
             </div>
+            <button
+              onClick={drawRegion}
+              aria-pressed={isDrawing}
+              className={`w-full flex items-center justify-center gap-1 py-1.5 text-[9px] rounded transition-colors ${
+                isDrawing
+                  ? "bg-primary/20 text-primary"
+                  : "bg-background-secondary text-text-secondary hover:text-text-primary"
+              }`}
+            >
+              <Pen size={10} />
+              {isDrawing ? "Drag a box on the preview" : "Draw region in preview"}
+            </button>
             <p className="text-[9px] text-text-muted text-center">
-              Draw region in preview or enter coordinates
+              Draw close round the object, or enter coordinates
             </p>
           </div>
 
@@ -233,45 +217,6 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
 
           {showAdvanced && (
             <div className="space-y-3 p-2 bg-background-tertiary rounded-lg">
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-medium text-text-secondary">
-                  Algorithm
-                </label>
-                <div className="space-y-1">
-                  {ALGORITHMS.map((algo) => (
-                    <button
-                      key={algo.id}
-                      onClick={() => setAlgorithm(algo.id)}
-                      className={`w-full flex items-center gap-2 p-2 rounded-lg text-left transition-colors ${
-                        algorithm === algo.id
-                          ? "bg-primary/20 border border-primary"
-                          : "bg-background-secondary border border-transparent hover:border-border"
-                      }`}
-                    >
-                      <div
-                        className={`w-3 h-3 rounded-full border-2 flex items-center justify-center ${
-                          algorithm === algo.id
-                            ? "border-primary"
-                            : "border-border"
-                        }`}
-                      >
-                        {algorithm === algo.id && (
-                          <div className="w-1.5 h-1.5 bg-primary rounded-full" />
-                        )}
-                      </div>
-                      <div className="flex-1">
-                        <span className="text-[10px] font-medium text-text-primary">
-                          {algo.name}
-                        </span>
-                        <p className="text-[8px] text-text-muted">
-                          {algo.description}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="text-[10px] text-text-secondary">
@@ -326,7 +271,7 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
         </>
       )}
 
-      {state.isTracking && (
+      {job && (
         <div className="space-y-3 p-3 bg-background-tertiary rounded-lg">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -336,7 +281,7 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
               </span>
             </div>
             <button
-              onClick={handleCancelTracking}
+              onClick={job.cancel}
               className="p-1.5 text-text-muted hover:text-red-400 hover:bg-red-400/10 rounded transition-colors"
               title="Cancel Tracking"
             >
@@ -348,37 +293,30 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
             <div className="flex items-center justify-between text-[10px]">
               <span className="text-text-muted">Analyzing frames...</span>
               <span className="font-mono text-text-primary">
-                {Math.round(state.progress)}%
+                {Math.round(job.done * 100)}%
               </span>
             </div>
             <div className="w-full h-2 bg-background-secondary rounded-full overflow-hidden">
               <div
                 className="h-full bg-primary transition-all duration-200"
-                style={{ width: `${state.progress}%` }}
+                style={{ width: `${job.done * 100}%` }}
               />
             </div>
           </div>
-
-          {state.lostFrames.length > 0 && (
-            <div className="flex items-center gap-2 p-2 bg-amber-500/10 border border-amber-500/20 rounded text-[10px] text-amber-400">
-              <AlertTriangle size={12} />
-              Lost tracking on {state.lostFrames.length} frame(s)
-            </div>
-          )}
         </div>
       )}
 
-      {state.error && (
+      {error && (
         <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg text-[10px] text-red-400">
           <div className="flex items-center gap-2 font-medium mb-1">
             <AlertTriangle size={12} />
-            Tracking Failed
+            {hasTrackingData ? "Could not apply it" : "Tracking Failed"}
           </div>
-          <p className="text-[9px] text-red-300/80">{state.error}</p>
+          <p className="text-[9px] text-red-300/80">{error}</p>
         </div>
       )}
 
-      {hasTrackingData && !state.isTracking && (
+      {hasTrackingData && !job && (
         <div className="space-y-3">
           <div className="flex items-center gap-2 p-2 bg-green-500/10 border border-green-500/30 rounded-lg">
             <Check size={14} className="text-green-400" />
@@ -386,15 +324,18 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
               <span className="text-[10px] font-medium text-green-400">
                 Tracking Complete
               </span>
-              {state.trackingData && (
-                <p className="text-[9px] text-green-300/70">
-                  {state.trackingData.keyframes.length} keyframes captured
-                  {state.trackingData.lostFrames.length > 0 &&
-                    ` • ${state.trackingData.lostFrames.length} frames lost`}
-                </p>
-              )}
+              <p className="text-[9px] text-green-300/70">
+                {`Followed from ${found.from.toFixed(1)} s to ${found.to.toFixed(1)} s`}
+              </p>
             </div>
           </div>
+
+          {trackNotes(found).map((note) => (
+            <div key={note} className="flex items-start gap-2 p-2 bg-amber-500/10 border border-amber-500/20 rounded text-[10px] text-amber-400">
+              <AlertTriangle size={12} className="shrink-0 mt-0.5" />
+              {note}
+            </div>
+          ))}
 
           <div className="space-y-2">
             <label className="text-[10px] font-medium text-text-secondary flex items-center gap-2">
@@ -406,7 +347,7 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
                 <label className="text-[9px] text-text-muted">X Offset</label>
                 <input
                   type="number"
-                  value={offsetX}
+                  value={offset.x}
                   onChange={(e) =>
                     handleOffsetChange("x", Number(e.target.value))
                   }
@@ -417,7 +358,7 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
                 <label className="text-[9px] text-text-muted">Y Offset</label>
                 <input
                   type="number"
-                  value={offsetY}
+                  value={offset.y}
                   onChange={(e) =>
                     handleOffsetChange("y", Number(e.target.value))
                   }
@@ -439,9 +380,7 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
                   onCheckedChange={(checked) => {
                     const value = checked === true;
                     setApplyScale(value);
-                    if (isApplied) {
-                      bridge.setApplyScale(clipId, value);
-                    }
+                    if (isApplied) apply({ followSize: value });
                   }}
                 />
                 <Label
@@ -452,35 +391,30 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
                   <span className="text-[10px] text-text-secondary">Scale</span>
                 </Label>
               </div>
-              <div className="flex items-center gap-2 p-2 bg-background-tertiary rounded-lg">
-                <Checkbox
-                  id="apply-rotation"
-                  checked={applyRotation}
-                  onCheckedChange={(checked) => {
-                    const value = checked === true;
-                    setApplyRotation(value);
-                    if (isApplied) {
-                      bridge.setApplyRotation(clipId, value);
-                    }
-                  }}
-                />
-                <Label
-                  htmlFor="apply-rotation"
-                  className="flex items-center gap-1 cursor-pointer"
-                >
-                  <RotateCcw size={10} className="text-text-muted" />
-                  <span className="text-[10px] text-text-secondary">
-                    Rotation
-                  </span>
-                </Label>
-              </div>
             </div>
+          </div>
+
+          <div className="space-y-1">
+            <Label className="text-[10px] font-medium text-text-secondary">
+              What should follow
+            </Label>
+            <Select value={target?.id ?? ""} onValueChange={setChosen} disabled={!followers.length}>
+              <SelectTrigger aria-label="What should follow" className="w-full h-8 text-xs min-w-0 [&>span]:truncate">
+                <SelectValue placeholder={followers.length ? "Choose a mask, title or clip..." : "Add a mask, title or graphic first"} />
+              </SelectTrigger>
+              <SelectContent>
+                {followers.map((f) => (
+                  <SelectItem key={f.id} value={f.id}>{f.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           {!isApplied ? (
             <button
-              onClick={handleApplyTracking}
-              className="w-full py-2.5 bg-primary/20 border border-primary/30 rounded-lg text-[11px] font-medium text-primary hover:bg-primary/30 transition-colors"
+              onClick={() => apply()}
+              disabled={!target}
+              className="w-full py-2.5 bg-primary/20 border border-primary/30 rounded-lg text-[11px] font-medium text-primary hover:bg-primary/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Apply Tracking to Clip
             </button>
@@ -493,7 +427,7 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
                 </span>
               </div>
               <button
-                onClick={handleRemoveTracking}
+                onClick={() => attempt(() => target && takeOff(clipId, target))}
                 className="w-full py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-[10px] text-red-400 hover:bg-red-500/20 transition-colors"
               >
                 Remove Tracking
@@ -502,7 +436,7 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
           )}
 
           <button
-            onClick={handleStartTracking}
+            onClick={() => setAgain(true)}
             className="w-full flex items-center justify-center gap-2 py-1.5 text-[9px] text-text-muted hover:text-text-secondary transition-colors"
           >
             <RefreshCw size={10} />

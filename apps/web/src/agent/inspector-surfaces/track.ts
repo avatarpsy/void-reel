@@ -46,7 +46,7 @@ export const surface: InspectorSurface<TrackConfig> = {
       followSize: { type: "boolean", description: "It grows and shrinks with the thing. Default true." },
       smoothing: n(0, 1, "Evens out the way. 0 is exact, the default. 0.3 for a shaky thing."),
       strictness: n(0.3, 0.95, "How sure it has to be. Default 0.7. Lower goes on longer and may wander off."),
-      continue: { type: "boolean", description: "With maskId: keep the mask's path before `time` and go on from there. For after it was lost: give the box at a `time` where the thing shows again." },
+      continue: { type: "boolean", description: "After it was lost: true adds to the last track of this clip. Give the box at a `time` where the thing shows again, and the same maskId or pinClipId. Works until the project is closed." },
     },
     additionalProperties: false,
     examples: [{ box: { x: 0.45, y: 0.4, width: 0.12, height: 0.08 }, time: 1.5, pinClipId: "the title's id" }],
@@ -62,7 +62,9 @@ export const surface: InspectorSurface<TrackConfig> = {
     }
     if (time >= clip.duration) return fail(`time: ${time} is past the end of the clip (${clip.duration.toFixed(2)}s long). It counts from the start of the clip.`);
     if (maskId && pinClipId) return fail("maskId: give maskId or pinClipId, not both. Run it once for each");
-    if (goOn && !maskId) return fail("continue: only with maskId");
+    const last = useTracking.getState().tracks[clip.id];
+    if (goOn && !last) return fail("continue: nothing was tracked on this clip since the project was opened. Track it from the start");
+    if (goOn && time <= last.to) return fail(`continue: time has to be after ${last.to.toFixed(1)} s, where the last track ends`);
     const masks = masksOf(clip.id), mask = masks.find((m) => m.id === maskId);
     if (maskId && !mask) return fail(`maskId: no mask "${maskId}" on this clip. There are: ${masks.map((m) => `${m.id} (${m.shape})`).join(", ") || "none"}`);
     if (pinClipId) {
@@ -75,8 +77,8 @@ export const surface: InspectorSurface<TrackConfig> = {
     const where = box ?? (place && { x: place.x, y: place.y, width: place.width, height: place.height });
     if (!where) return fail("box: required, like {x:0.5,y:0.4,width:0.2,height:0.15}, close round the thing at `time`");
 
-    const run = track(clip.id, where, { time, strictness, goOnWith: goOn ? maskId : undefined }).then((found) => {
-      const use = { followSize, smoothing, goOn };
+    const run = track(clip.id, where, { time, strictness, goOn: goOn ? last : undefined }).then((found) => {
+      const use = { followSize, smoothing };
       const points = maskId ? maskFollows(found, maskId, use) : pinClipId ? clipFollows(found, pinClipId, use) : 0;
       const { settings } = useProjectStore.getState().project;
       const at = toFramePixels({ ...clip, transform: animateTransform(clip.transform, clip.keyframes, time) }, where, settings.width, settings.height);

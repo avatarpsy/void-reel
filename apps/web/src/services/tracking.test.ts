@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { MASK_DEFAULTS, animateTransform, maskAt, type Clip, type MaskParams } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
-import { clipFollows, maskFollows, smoothed, thinned, trackNotes, type Track } from "./tracking";
+import { clipFollows, maskFollows, putOn, smoothed, stillOn, takeOff, thinned, trackNotes, useTracking, type Track } from "./tracking";
 
 const initial = useProjectStore.getState();
 const transform = { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 };
@@ -10,7 +10,7 @@ const footage = (id: string, extra = {}): Clip => ({ id, mediaId: "m", trackId: 
 /** A thing that goes right by a tenth of the picture a second and doubles in size over four. */
 const points = Array.from({ length: 121 }, (_, i) => ({ t: i / 30, x: 0.2 + i / 300, y: 0.5, width: 0.1 + i / 1200, height: 0.1 + i / 1200 }));
 const track = (extra: Partial<Track> = {}): Track =>
-  ({ clipId: "a", points, marked: 0, from: 0, to: 4, lostAfter: null, lostBefore: null, checkFrom: null, checkBefore: null, ...extra });
+  ({ clipId: "a", points, marked: 0, from: 0, to: 4, lostAfter: null, lostBefore: null, gaps: [], checkFrom: null, checkBefore: null, ...extra });
 
 function project(clips: Clip[], mask?: Partial<MaskParams>) {
   let effects = mask ? [{ id: "k", type: "mask", enabled: true, params: mask }] : [];
@@ -34,13 +34,18 @@ describe("what follows a tracked thing", () => {
     expect(maskAt(mask(), 0).x).toBeCloseTo(0.25, 3);
   });
 
-  it("goes on after it was lost, with what came before untouched", () => {
-    const mask = project([footage("a")], { x: 0.9, y: 0.5, width: 0.1, height: 0.1, motion: [{ t: 0, x: 0.1, y: 0.1, width: 0.1, height: 0.1, rotation: 0 }, { t: 1, x: 0.3, y: 0.1, width: 0.1, height: 0.1, rotation: 0 }] });
-    maskFollows(track({ points: points.filter((p) => p.t >= 0.9), marked: 2 }), "k", { goOn: true });
-    expect(maskAt(mask(), 0.5).x).toBeCloseTo(0.2, 3);
-    expect(mask().motion!.filter((p) => p.t <= 1)).toHaveLength(2);
-    expect(mask().motion!.map((p) => p.t)).toEqual(mask().motion!.map((p) => p.t).sort((a, b) => a - b));
-    expect(maskAt(mask(), 4).x).toBeGreaterThan(maskAt(mask(), 2).x + 0.1);
+  it("put on again with another offset it starts over, comes off cleanly, and an undone one counts as off", () => {
+    project([footage("a"), footage("b")]);
+    useTracking.setState({ tracks: { a: track() }, applied: {} });
+    const target = { kind: "clip", id: "b" } as const, x = () => animateTransform(clipNow("b").transform, clipNow("b").keyframes, 0).position.x;
+    putOn("a", target, {});
+    putOn("a", target, { offset: { x: 30, y: 0 } });
+    putOn("a", target, { offset: { x: 40, y: 0 } });
+    expect(x()).toBeCloseTo(40, 3);
+    expect(stillOn("a", useTracking.getState().applied.b)).toBe(true);
+    takeOff("a", target);
+    expect(clipNow("b").keyframes).toEqual([]);
+    expect(stillOn("a", useTracking.getState().applied.b)).toBe(false);
   });
 
   it("a clip keeps its distance from it, in the frame, where the footage itself is zoomed and moved", () => {

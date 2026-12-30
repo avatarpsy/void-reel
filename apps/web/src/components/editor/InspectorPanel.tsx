@@ -1238,7 +1238,7 @@ export const InspectorPanel: React.FC = () => {
               </Section>
             )}
 
-            {/* Motion Tracking - Using MotionTrackingEngine - Only for video/image */}
+            {/* Motion Tracking - Only for video/image */}
             {showVideoControls && (
               <Section title="Motion Tracking" sectionId="motion-tracking">
                 <MotionTrackingSection clipId={clipId} />

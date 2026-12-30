@@ -5,7 +5,7 @@
  * points, or position and size keyframes.
  */
 import { create } from "zustand";
-import { PatchTracker, animateTransform, clipSourceTime, isAdjustmentClip, maskAt, withPath, type Clip, type GrayFrame, type Keyframe, type MaskPlace, type PathPoint } from "@openreel/core";
+import { PatchTracker, animateTransform, clipSourceTime, isAdjustmentClip, maskAt, withPath, type Clip, type GrayFrame, type Keyframe, type MaskParams, type MaskPlace, type PathPoint } from "@openreel/core";
 import type { CanvasSink } from "mediabunny";
 import { saidPath, storedPath } from "../agent/inspector-surfaces/position";
 import { useProjectStore } from "../stores/project-store";
@@ -32,6 +32,8 @@ export interface Track {
   /** It was followed to only here, after or before the mark. Null: as far as the clip goes. */
   lostAfter: number | null;
   lostBefore: number | null;
+  /** Stretches of the clip where it was not seen, between two parts of the way. */
+  gaps: Array<[number, number]>;
   /** Clip seconds from which on, or before which, it looks quite unlike what was marked. It may sit beside the thing there. */
   checkFrom: number | null;
   checkBefore: number | null;
@@ -51,8 +53,8 @@ export interface TrackOptions {
   time?: number;
   /** 0-1, how sure it has to be. */
   strictness?: number;
-  /** Go on with the path this mask has: back from `time` it is followed only to where that path ends. */
-  goOnWith?: string;
+  /** An earlier track that lost it before `time`: the new part is added to it. */
+  goOn?: Track;
   signal?: AbortSignal;
   onProgress?: (done: number) => void;
 }
@@ -64,7 +66,7 @@ function gray({ data, width, height }: ImageData): GrayFrame {
 }
 
 /** Follows what is in the box through the footage the clip shows. Throws in plain words. */
-export async function follow(clip: Clip, box: TrackedBox, { time = 0, strictness, goOnWith, signal, onProgress }: TrackOptions = {}): Promise<Track> {
+export async function follow(clip: Clip, box: TrackedBox, { time = 0, strictness, goOn, signal, onProgress }: TrackOptions = {}): Promise<Track> {
   const item = store().getMediaItem(clip.mediaId);
   if (isAdjustmentClip(clip) || item?.type !== "video") throw new Error("Only a video clip can be tracked.");
   const bytes = await fetchMediaBytes(item);
@@ -110,30 +112,32 @@ export async function follow(clip: Clip, box: TrackedBox, { time = 0, strictness
       return { points, lost: missing && Math.abs(last - goal) > 0.1 ? last : null, unlike };
     };
     // Seen as footage the clip is one stretch, whichever way it plays.
-    const had = goOnWith ? pathBefore(clip, goOnWith, marked) : [], ends = had.map((p) => p.t);
-    const low = clip.reversed || !ends.length ? clip.inPoint : Math.max(...ends);
-    const high = clip.reversed && ends.length ? Math.min(...ends) : clip.outPoint;
+    const had = (goOn?.points ?? []).filter((p) => (clip.reversed ? p.t > marked + 1e-3 : p.t < marked - 1e-3));
+    const low = clip.reversed || !had.length ? clip.inPoint : had[had.length - 1].t;
+    const high = clip.reversed && had.length ? had[0].t : clip.outPoint;
     const total = Math.max(1, (high - low) * ((await video.computePacketStats(60)).averagePacketRate || 30));
     let seen = 0;
     const later = await go(onward(sink, marked, high, grayOf), high);
     const earlier = await go(backward(sink, marked, low, grayOf), low);
 
-    const points = [...earlier.points.reverse(), { t: marked, ...box }, ...later.points];
+    const added = [...earlier.points.reverse(), { t: marked, ...box }, ...later.points].filter((p) => !had.length || (clip.reversed ? p.t < high : p.t > low));
+    const points = clip.reversed ? [...added, ...had] : [...had, ...added];
     const said = (t: number | null) => (t === null ? null : clipTimeOf(clip, t));
     const [after, before] = clip.reversed ? [earlier, later] : [later, earlier];
     const reach = [clipTimeOf(clip, points[0].t), clipTimeOf(clip, points[points.length - 1].t)];
+    const on = had.length ? goOn : undefined;
+    const lostBefore = said(before.lost), checkFrom = said(after.unlike), checkBefore = said(before.unlike);
     return {
-      clipId: clip.id, points, marked, from: Math.min(...reach), to: Math.max(...reach),
-      lostAfter: said(after.lost), lostBefore: said(before.lost), checkFrom: said(after.unlike), checkBefore: said(before.unlike),
+      clipId: clip.id, points, marked: on?.marked ?? marked, from: Math.min(...reach), to: Math.max(...reach), lostAfter: said(after.lost),
+      lostBefore: on ? on.lostBefore : lostBefore,
+      gaps: [...(on?.gaps ?? []), ...(on && lostBefore !== null ? [[on.to, lostBefore] as [number, number]] : [])],
+      checkFrom: on?.checkFrom ?? (on && checkBefore !== null ? on.to : checkFrom),
+      checkBefore: on ? on.checkBefore : checkBefore,
     };
   } finally {
     input.dispose();
   }
 }
-
-/** The part of a mask's path that comes before this moment, the way the clip plays. */
-const pathBefore = (clip: Clip, maskId: string, marked: number) =>
-  (masksOf(clip.id).find((m) => m.id === maskId)?.motion ?? []).filter((p) => (clip.reversed ? p.t > marked + 1e-3 : p.t < marked - 1e-3));
 
 type GrayOf = (canvas: HTMLCanvasElement | OffscreenCanvas) => GrayFrame;
 
@@ -199,7 +203,8 @@ export function thinned<T extends object>(points: T[], time: (p: T) => number, w
   return points.filter((_, i) => keep.has(i));
 }
 
-const placeAt = (points: Seen[], t: number): Seen => {
+/** Where the thing is at a source second; at an end it waits. */
+export const placeAt = (points: Seen[], t: number): Seen => {
   const after = points.findIndex((p) => p.t >= t);
   if (after <= 0) return points[after === 0 ? 0 : points.length - 1];
   const a = points[after - 1], b = points[after], f = (t - a.t) / (b.t - a.t);
@@ -214,15 +219,13 @@ export interface Use {
   followSize?: boolean;
   /** 0-1, how much to even out the way. */
   smoothing?: number;
-  /** Keep the way a mask already has before the mark: goes on after it was lost. */
-  goOn?: boolean;
 }
 
 /** Up to a fifth of a second to each side. */
 const evenOut = (track: Track, smoothing = 0) => smoothed(track.points, smoothing * 0.2, track.marked);
 
 /** The mask keeps its place on the thing. One undo step. How many points it took. */
-export function maskFollows(track: Track, maskId: string, { offset, followSize = true, smoothing, goOn }: Use = {}): number {
+export function maskFollows(track: Track, maskId: string, { offset, followSize = true, smoothing }: Use = {}): number {
   const clip = store().getClip(track.clipId);
   const mask = masksOf(track.clipId).find((m) => m.id === maskId);
   if (!clip || !mask) throw new Error("The mask is gone.");
@@ -240,11 +243,7 @@ export function maskFollows(track: Track, maskId: string, { offset, followSize =
       width: own.width * s, height: own.height * s, rotation: own.rotation,
     } satisfies MaskPlace & { t: number };
   });
-  const kept = goOn ? pathBefore(clip, maskId, track.marked) : [];
-  const fine = thinned(way, (p) => p.t, { x: 0.0005, y: 0.0005, width: 0.001, height: 0.001 });
-  // Where the two meet, the old path goes first.
-  const added = clip.reversed ? fine.filter((p) => !kept.length || p.t < kept[0].t) : fine.filter((p) => !kept.length || p.t > kept[kept.length - 1].t);
-  const motion = clip.reversed ? [...added, ...kept] : [...kept, ...added];
+  const motion = thinned(way, (p) => p.t, { x: 0.0005, y: 0.0005, width: 0.001, height: 0.001 });
   asUndoStep(track.clipId, "Track mask", () => updateMask(track.clipId, maskId, { motion }), true);
   return motion.length;
 }
@@ -287,15 +286,66 @@ export function clipFollows(track: Track, clipId: string, { offset = { x: 0, y: 
   return fine.length;
 }
 
+// ── Putting it on something, and taking it off again ───────────────────────
+
+/** A mask of the tracked clip, or another clip. */
+export interface Target { kind: "mask" | "clip"; id: string }
+
+type Way = Partial<MaskParams> | Keyframe[];
+const isWay = (k: Keyframe) => /^(position|scale)\./.test(k.property);
+
+/** The part of a target that tracking writes. */
+function wayOf(clipId: string, target: Target): Way | null {
+  if (target.kind === "clip") return findClip(target.id)?.clip.keyframes.filter(isWay) ?? null;
+  const mask = masksOf(clipId).find((m) => m.id === target.id);
+  return mask ? { x: mask.x, y: mask.y, width: mask.width, height: mask.height, motion: mask.motion } : null;
+}
+
+function giveBack(clipId: string, target: Target, way: Way): void {
+  if (!Array.isArray(way)) return void updateMask(clipId, target.id, { ...way, motion: way.motion });
+  const now = findClip(target.id)?.clip.keyframes ?? [];
+  store().updateClipKeyframes(target.id, [...now.filter((k) => !isWay(k)), ...way]);
+}
+
+export interface Applied { target: Target; before: Way; after: string }
+
+/** Is what was put on still there? An undo takes it off too. */
+export const stillOn = (clipId: string, applied: Applied | undefined): applied is Applied =>
+  !!applied && JSON.stringify(wayOf(clipId, applied.target)) === applied.after;
+
+const stepFor = (clipId: string, target: Target) => (target.kind === "mask" ? clipId : target.id);
+
+/** Puts the last track of a clip on a target. Again with other settings it starts over, never on top of itself. */
+export function putOn(clipId: string, target: Target, use: Use): void {
+  const { tracks: { [clipId]: found }, applied: { [target.id]: old } } = useTracking.getState();
+  if (!found) throw new Error("Nothing was tracked yet.");
+  asUndoStep(stepFor(clipId, target), "Apply tracking", () => {
+    const again = stillOn(clipId, old);
+    if (again) giveBack(clipId, target, old.before);
+    const before = again ? old.before : structuredClone(wayOf(clipId, target));
+    if (!before) throw new Error("It is gone.");
+    if (target.kind === "mask") maskFollows(found, target.id, use);
+    else clipFollows(found, target.id, use);
+    const applied: Applied = { target, before, after: JSON.stringify(wayOf(clipId, target)) };
+    useTracking.setState((s) => ({ applied: { ...s.applied, [target.id]: applied } }));
+  });
+}
+
+export function takeOff(clipId: string, target: Target): void {
+  const old = useTracking.getState().applied[target.id];
+  if (stillOn(clipId, old)) asUndoStep(stepFor(clipId, old.target), "Remove tracking", () => giveBack(clipId, old.target, old.before));
+}
+
 // ── In words ───────────────────────────────────────────────────────────────
 
 const s = (t: number) => `${t.toFixed(1)} s`;
 
 /** What a person has to know about it, or nothing when it was followed all the way. Clip seconds. */
-export function trackNotes({ lostAfter, lostBefore, checkFrom, checkBefore }: Track): string[] {
+export function trackNotes({ lostAfter, lostBefore, gaps, checkFrom, checkBefore }: Track): string[] {
   return [
     lostAfter === null ? "" : `Lost at ${s(lostAfter)}: from there on it stays where it last was. Mark it again where it shows next to go on.`,
     lostBefore === null ? "" : `Before ${s(lostBefore)} it could not be found.`,
+    ...gaps.map(([a, b]) => `From ${s(a)} to ${s(b)} it was not seen: there it goes straight across.`),
     checkFrom === null ? "" : `Check from ${s(checkFrom)}: it looks unlike what was marked there, so the place may be wrong.`,
     checkBefore === null ? "" : `Check everything before ${s(checkBefore)}: it looks unlike what was marked there, so the place may be wrong.`,
   ].filter(Boolean);
@@ -305,7 +355,14 @@ export function trackNotes({ lostAfter, lostBefore, checkFrom, checkBefore }: Tr
 
 export interface TrackJob { done: number; cancel: () => void }
 /** What is being tracked now and what the last run of each clip found, for this sitting. */
-export const useTracking = create<{ jobs: Record<string, TrackJob>; tracks: Record<string, Track> }>(() => ({ jobs: {}, tracks: {} }));
+export const useTracking = create<{
+  jobs: Record<string, TrackJob>;
+  tracks: Record<string, Track>;
+  /** By target. */
+  applied: Record<string, Applied>;
+  /** What the panel shows over the preview: the box being marked, or else the way that was found. */
+  box: { clipId: string; marked?: TrackedBox } | null;
+}>(() => ({ jobs: {}, tracks: {}, applied: {}, box: null }));
 
 export async function track(clipId: string, box: TrackedBox, options: Omit<TrackOptions, "signal" | "onProgress"> = {}): Promise<Track> {
   const clip = store().getClip(clipId);
