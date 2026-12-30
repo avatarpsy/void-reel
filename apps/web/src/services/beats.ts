@@ -15,7 +15,7 @@ export const beatGrid = (): TimelineBeatMarker[] => st().project.timeline.beatMa
 
 /** Listen to a clip and put its beats on the timeline. */
 /** Seconds of the song listened to on each side of a trimmed clip. */
-const AROUND_SEC = 60;
+const AROUND_SEC = 150;
 
 /** The clip with the song around it, placed so that nothing moves in time. */
 function withSongAround(clip: Clip): Clip {
