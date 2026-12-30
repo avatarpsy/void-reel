@@ -5144,3 +5144,10 @@ export function projectSnapshotForSave(): Project {
               ...(speedState ? { speedState } : {}),
             } as Project;
           }
+
+// A slider, fader or clip dragged slowly is still one undo step.
+if (typeof window !== "undefined") {
+  const held = (down: boolean) => useProjectStore.getState().actionHistory.setPointerHeld(down);
+  window.addEventListener("pointerdown", () => held(true), true);
+  for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, () => setTimeout(() => held(false)), true);
+}
