@@ -266,10 +266,12 @@ export function trackBeats(
   const reach = Math.max(2, Math.round(fps * 0.06));
   let envMax = 0;
   for (let i = 0; i < env.length; i++) envMax = Math.max(envMax, env[i]);
+  const beatTimes = toAttacks(samples, sampleRate, frames.map((f) => f / fps + centre), period / fps);
   return {
-    bpm: (60 * fps) / period,
+    // Of the beats themselves: the tempo first guessed can be a percent off.
+    bpm: (60 * (beatTimes.length - 1)) / (beatTimes[beatTimes.length - 1] - beatTimes[0]),
     confidence,
-    beatTimes: toAttacks(samples, sampleRate, frames.map((f) => f / fps + centre), period / fps),
+    beatTimes,
     strengths: frames.map((f) => (envMax > 0 ? env[f] / envMax : 0)),
     bass: frames.map((f) => Math.max(...bass.subarray(f, f + reach)) - Math.min(...bass.subarray(Math.max(0, f - reach), f + 1))),
   };
