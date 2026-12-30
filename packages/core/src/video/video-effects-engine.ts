@@ -1,4 +1,5 @@
-import { fitPicture } from "./picture-draw";
+import { castShadow, fitPicture } from "./picture-draw";
+import { blurred, fringe, glowing, grained, isCurrentLook, motionBlurred, radialBlurred, sharpened } from "./picture-looks";
 import type { Effect } from "../types/timeline";
 import { applyChromaKey, applyMasks, type ChromaKeyParams, type MaskParams } from "./picture-effects";
 import {
@@ -334,6 +335,23 @@ export type FilterType =
   | "temperature"
   | "tint"
   | "tonal";
+
+/** How far a colour cast reaches a pixel this bright: black stays black. */
+const lit = (luma: number): number => Math.min(1, luma * 2.5);
+
+/** Looks that spread light. They are drawn on canvases, not pixel by pixel. */
+const LIGHT: Record<string, (from: OffscreenCanvas, p: Record<string, number>, pixel: number) => ImageBitmap | OffscreenCanvas> = {
+  glow: (from, p, pixel) => glowing(from, (p.radius ?? 10) * pixel, p.intensity ?? 1),
+  "motion-blur": (from, p, pixel) => motionBlurred(from, (p.distance ?? 20) * pixel, p.angle ?? 0),
+  "radial-blur": (from, p) => radialBlurred(from, p.amount ?? 20, p.centerX ?? 50, p.centerY ?? 50),
+  "chromatic-aberration": (from, p, pixel) => {
+    const ctx = from.getContext("2d")!;
+    const picture = ctx.getImageData(0, 0, from.width, from.height);
+    fringe(picture.data, from.width, from.height, (p.amount ?? 5) * pixel, p.angle ?? 0);
+    ctx.putImageData(picture, 0, 0);
+    return from;
+  },
+};
 
 export class VideoEffectsEngine {
   private canvas: OffscreenCanvas | null = null;
@@ -942,6 +960,12 @@ export class VideoEffectsEngine {
     // Categorize effects: CSS-compatible vs pixel-level
     for (const effect of effects) {
       if (effect.type === "chromaKey" || effect.type === "mask") continue;
+      const params = effect.params as Record<string, number>;
+      const spreads = isCurrentLook(params) && (effect.type === "blur" || effect.type in LIGHT);
+      if (spreads) {
+        pixelEffects.push(effect);
+        continue;
+      }
       const filterString = this.buildCSSFilter(effect, pixel);
       if (filterString) {
         // Simple effects that canvas.ctx.filter supports natively
@@ -967,11 +991,22 @@ export class VideoEffectsEngine {
 
     // Apply pixel-level effects sequentially (each modifies getImageData/putImageData)
     for (const effect of pixelEffects) {
+      const params = effect.params as Record<string, number>;
+      if (isCurrentLook(params) && (effect.type === "blur" || effect.type in LIGHT)) {
+        const drawn = LIGHT[effect.type]?.(canvas, params, pixel) ?? blurred(canvas, (params.radius ?? 0) * pixel);
+        if (drawn !== canvas) {
+          ctx.globalCompositeOperation = "copy";
+          ctx.drawImage(drawn, 0, 0);
+          ctx.globalCompositeOperation = "source-over";
+        }
+        continue;
+      }
       await this.applyEffectPixelLevel(
         ctx,
         effect,
         canvas.width,
         canvas.height,
+        pixel,
       );
     }
 
@@ -979,7 +1014,10 @@ export class VideoEffectsEngine {
       applyMasks(ctx, canvas.width, canvas.height, masks.map((e) => e.params as unknown as MaskParams));
     }
 
-    return createImageBitmap(canvas);
+    const result = await createImageBitmap(canvas);
+    const shadow = effects.find((e) => (e.type as string) === "shadow" && isCurrentLook(e.params));
+    if (shadow) castShadow(result, shadow.params as never);
+    return result;
   }
 
   private cutOut(image: ImageBitmap, keys: Effect[]): ImageBitmap | OffscreenCanvas {
@@ -997,38 +1035,44 @@ export class VideoEffectsEngine {
     effect: Effect,
     width: number,
     height: number,
+    pixel: number,
   ): Promise<void> {
+    const own = effect.params as Record<string, number>;
+    if (isCurrentLook(own)) {
+      if (effect.type === "grain") return grained(ctx, (own.amount ?? 0) / 100, Math.max(1, (own.size || 1) * pixel));
+      if (effect.type === "sharpen" && own.radius > 1) return sharpened(ctx, (own.amount ?? 0) / 100, own.radius * pixel);
+    }
     const imageData = ctx.getImageData(0, 0, width, height);
     const data = imageData.data;
     const params = effect.params as Record<string, unknown>;
 
     switch (effect.type) {
       case "sharpen": {
-        const amount = (params.amount as number) || 0.5;
+        const amount = (params.amount as number) ?? 0.5;
         this.applySharpenKernel(data, width, height, amount);
         break;
       }
       case "vignette": {
-        const vigAmount = (params.amount as number) || 0.5;
+        const vigAmount = (params.amount as number) ?? 0.5;
         const midpoint = (params.midpoint as number) || 0.5;
         const feather = (params.feather as number) || 0.3;
         this.applyVignette(data, width, height, vigAmount, midpoint, feather);
         break;
       }
       case "grain": {
-        const grainAmount = (params.amount as number) || 0.1;
+        const grainAmount = (params.amount as number) ?? 0.1;
         this.applyGrain(data, grainAmount);
         break;
       }
       // Color grading filters
       case "temperature": {
         const temperature = (params.value as number) || 0;
-        this.applyTemperature(data, temperature);
+        this.applyTemperature(data, temperature, (params.shadows as number | undefined) ?? temperature, isCurrentLook(params));
         break;
       }
       case "tint": {
         const tint = (params.value as number) || 0;
-        this.applyTint(data, tint);
+        this.applyTint(data, tint, isCurrentLook(params));
         break;
       }
       case "tonal": {
@@ -1106,13 +1150,14 @@ export class VideoEffectsEngine {
     }
   }
 
-  private applyTemperature(data: Uint8ClampedArray, temperature: number): void {
-    const normalizedTemp = temperature / 100;
-
+  /** `shadows` is the warmth of the darkest parts; the rest of the picture goes over to `temperature`. */
+  private applyTemperature(data: Uint8ClampedArray, temperature: number, shadows: number, keepBlack: boolean): void {
     for (let i = 0; i < data.length; i += 4) {
       let r = data[i];
       let g = data[i + 1];
       let b = data[i + 2];
+      const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const normalizedTemp = ((shadows + (temperature - shadows) * luma) / 100) * (keepBlack ? lit(luma) : 1);
 
       if (normalizedTemp > 0) {
         r = Math.min(255, r + normalizedTemp * 51);
@@ -1130,13 +1175,13 @@ export class VideoEffectsEngine {
     }
   }
 
-  private applyTint(data: Uint8ClampedArray, tint: number): void {
-    const normalizedTint = tint / 100;
+  private applyTint(data: Uint8ClampedArray, tint: number, keepBlack: boolean): void {
 
     for (let i = 0; i < data.length; i += 4) {
       let r = data[i];
       let g = data[i + 1];
       let b = data[i + 2];
+      const normalizedTint = (tint / 100) * (keepBlack ? lit((0.299 * r + 0.587 * g + 0.114 * b) / 255) : 1);
 
       r = Math.max(0, Math.min(255, r + normalizedTint * 25.5));
       g = Math.max(0, Math.min(255, g - normalizedTint * 51));

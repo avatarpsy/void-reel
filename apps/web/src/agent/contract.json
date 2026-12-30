@@ -14,7 +14,7 @@
   "color-grading": {"required":[],"fields":["contrast","exposure","grain","highlights","midtones","reset","saturation","shadows","temperature","tint","vignette"]},
   "emphasis-animation": {"required":["type"],"fields":["animationDuration","intensity","loop","speed","startTime","type"]},
   "entry-exit-transitions": {"required":[],"fields":["entry","exit"]},
-  "filter-preset": {"required":["preset"],"fields":["preset"]},
+  "filter-preset": {"required":["preset"],"fields":["preset", "strength"]},
   "graphics": {"required":["op"],"fields":["clipId","cornerRadius","duration","emoji","entry","exit","fill","innerRadius","op","opacity","points","position","rotation","scale","shape","startTime","stroke","svg","tint"]},
   "keyframes": {"required":[],"fields":["keyframes","opacity","position","rotation","scale"]},
   "markers": {"required":["op"],"fields":["color","label","markerId","op","time"]},

@@ -85,6 +85,38 @@ export function isTilted(t: PictureTransform | undefined): boolean {
   return !!t?.rotate3d && (t.rotate3d.x !== 0 || t.rotate3d.y !== 0 || t.rotate3d.z !== 0);
 }
 
+export interface Shadow { offsetX?: number; offsetY?: number; blur?: number; opacity?: number; color?: string }
+
+/**
+ * The shadow falls outside the picture, on whatever is under it, so it can only
+ * be drawn here. The effects pass leaves it with the picture it made.
+ */
+const shadows = new WeakMap<object, Shadow>();
+export const castShadow = (picture: object, shadow: Shadow): void => void shadows.set(picture, shadow);
+/** For a pass that answers with a new picture. */
+export const carryShadow = (from: object, to: object): void => {
+  const shadow = shadows.get(from);
+  if (shadow) shadows.set(to, shadow);
+};
+
+function underShadow(ctx: Ctx, { offsetX = 5, offsetY = 5, blur = 10, opacity = 0.8, color = "#000000" }: Shadow, paint: (to: Ctx) => void): void {
+  const m = ctx.getTransform();
+  const density = Math.hypot(m.a, m.b);
+  const layer = new OffscreenCanvas(ctx.canvas.width, ctx.canvas.height);
+  const on = layer.getContext("2d")!;
+  on.setTransform(m);
+  paint(on);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // Canvas shadows ignore the transform.
+  ctx.shadowOffsetX = offsetX * density;
+  ctx.shadowOffsetY = offsetY * density;
+  ctx.shadowBlur = blur * density;
+  ctx.shadowColor = color + Math.round(Math.min(1, Math.max(0, opacity)) * 255).toString(16).padStart(2, "0");
+  ctx.drawImage(layer, 0, 0);
+  ctx.restore();
+}
+
 export function drawPicture(
   ctx: Ctx, picture: Picture, transform: PictureTransform | undefined,
   frameWidth: number, frameHeight: number, blend: GlobalCompositeOperation = "source-over",
@@ -98,7 +130,7 @@ export function drawPicture(
   const anchor = t.anchor ?? { x: 0.5, y: 0.5 };
   const left = -box.width * anchor.x, top = -box.height * anchor.y;
 
-  const paint = (to: Ctx) => {
+  const flat = (to: Ctx) => {
     const radius = Math.min(t.borderRadius ?? 0, box.width / 2, box.height / 2);
     if (radius > 0) {
       to.beginPath();
@@ -112,13 +144,18 @@ export function drawPicture(
   ctx.globalAlpha = t.opacity ?? 1;
   ctx.globalCompositeOperation = blend;
   ctx.translate(frameWidth / 2 + (t.position?.x ?? 0), frameHeight / 2 + (t.position?.y ?? 0));
-  ctx.rotate((t.rotation ?? 0) * RAD);
   const scale = t.scale ?? { x: 1, y: 1 };
-  if (isTilted(t)) drawTilted(ctx, t, { left, top, ...box }, scale, paint);
-  else {
-    ctx.scale(scale.x, scale.y);
-    paint(ctx);
-  }
+  const pose = (to: Ctx) => {
+    to.rotate((t.rotation ?? 0) * RAD);
+    if (isTilted(t)) drawTilted(to, t, { left, top, ...box }, scale, flat);
+    else {
+      to.scale(scale.x, scale.y);
+      flat(to);
+    }
+  };
+  const shadow = shadows.get(picture);
+  if (shadow) underShadow(ctx, shadow, pose);
+  else pose(ctx);
   ctx.restore();
 }
 

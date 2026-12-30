@@ -193,7 +193,7 @@ export const EffectItem: React.FC<{
           <>
             <EffectSlider
               label="Offset X"
-              value={(effect.params.offsetX as number) || 5}
+              value={(effect.params.offsetX as number) ?? 5}
               onChange={(v) => onUpdate(effect.id, { offsetX: v })}
               min={-100}
               max={100}
@@ -201,7 +201,7 @@ export const EffectItem: React.FC<{
             />
             <EffectSlider
               label="Offset Y"
-              value={(effect.params.offsetY as number) || 5}
+              value={(effect.params.offsetY as number) ?? 5}
               onChange={(v) => onUpdate(effect.id, { offsetY: v })}
               min={-100}
               max={100}
@@ -209,7 +209,7 @@ export const EffectItem: React.FC<{
             />
             <EffectSlider
               label="Blur"
-              value={(effect.params.blur as number) || 10}
+              value={(effect.params.blur as number) ?? 10}
               onChange={(v) => onUpdate(effect.id, { blur: v })}
               min={0}
               max={100}
@@ -217,7 +217,7 @@ export const EffectItem: React.FC<{
             />
             <EffectSlider
               label="Opacity"
-              value={((effect.params.opacity as number) || 0.8) * 100}
+              value={((effect.params.opacity as number) ?? 0.8) * 100}
               onChange={(v) => onUpdate(effect.id, { opacity: v / 100 })}
               min={0}
               max={100}
@@ -230,7 +230,7 @@ export const EffectItem: React.FC<{
           <>
             <EffectSlider
               label="Radius"
-              value={(effect.params.radius as number) || 10}
+              value={(effect.params.radius as number) ?? 10}
               onChange={(v) => onUpdate(effect.id, { radius: v })}
               min={0}
               max={100}
@@ -238,7 +238,7 @@ export const EffectItem: React.FC<{
             />
             <EffectSlider
               label="Intensity"
-              value={((effect.params.intensity as number) || 1) * 100}
+              value={((effect.params.intensity as number) ?? 1) * 100}
               onChange={(v) => onUpdate(effect.id, { intensity: v / 100 })}
               min={0}
               max={300}
@@ -259,7 +259,7 @@ export const EffectItem: React.FC<{
             />
             <EffectSlider
               label="Distance"
-              value={(effect.params.distance as number) || 20}
+              value={(effect.params.distance as number) ?? 20}
               onChange={(v) => onUpdate(effect.id, { distance: v })}
               min={0}
               max={100}
@@ -272,14 +272,14 @@ export const EffectItem: React.FC<{
           <>
             <EffectSlider
               label="Amount"
-              value={(effect.params.amount as number) || 20}
+              value={(effect.params.amount as number) ?? 20}
               onChange={(v) => onUpdate(effect.id, { amount: v })}
               min={0}
               max={100}
             />
             <EffectSlider
               label="Center X"
-              value={(effect.params.centerX as number) || 50}
+              value={(effect.params.centerX as number) ?? 50}
               onChange={(v) => onUpdate(effect.id, { centerX: v })}
               min={0}
               max={100}
@@ -287,7 +287,7 @@ export const EffectItem: React.FC<{
             />
             <EffectSlider
               label="Center Y"
-              value={(effect.params.centerY as number) || 50}
+              value={(effect.params.centerY as number) ?? 50}
               onChange={(v) => onUpdate(effect.id, { centerY: v })}
               min={0}
               max={100}
@@ -300,7 +300,7 @@ export const EffectItem: React.FC<{
           <>
             <EffectSlider
               label="Amount"
-              value={(effect.params.amount as number) || 5}
+              value={(effect.params.amount as number) ?? 5}
               onChange={(v) => onUpdate(effect.id, { amount: v })}
               min={0}
               max={50}

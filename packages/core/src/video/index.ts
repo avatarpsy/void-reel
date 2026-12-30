@@ -12,6 +12,7 @@ export * from "./composite-engine";
 export * from "./speed-engine";
 export * from "./keyframe-engine";
 export * from "./picture-draw";
+export * from "./picture-looks";
 export * from "./picture-effects";
 export * from "./motion-tracking-engine";
 export * from "./playback-engine";
