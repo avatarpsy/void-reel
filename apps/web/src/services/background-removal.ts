@@ -33,8 +33,12 @@ const maskKey = (clipId: string) =>
 
 export type BackgroundRemoval = CutoutParams & {
   enabled: boolean;
-  /** Clip seconds. */
+  /** Everything found, for the agent. Clip seconds. */
   notes: string[];
+  /** The first thing a person should check, in at most two short sentences. Empty when all is well. */
+  advice: string;
+  /** The cutout is missing or no longer fits the clip or its masks. */
+  again: boolean;
   kept: number;
   /** The kept parts by place and clip second, a line for each time their number changes. */
   parts: string;
@@ -50,6 +54,9 @@ const seconds = (times: readonly number[]) => {
   const say = groups.slice(0, 6).map(([a, b]) => (b - a < 0.15 ? `${a.toFixed(1)} s` : `${a.toFixed(1)} to ${b.toFixed(1)} s`));
   return say.join(", ") + (groups.length > 6 ? ` and ${groups.length - 6} more` : "");
 };
+
+/** "Check 2.8 s", at most two moments of them. */
+const check = (times: readonly number[]) => `Check ${seconds(times).split(", ").slice(0, 2).map((t) => t.replace(/( s)? (to|and) .*/, " s")).join(" and ")}`;
 
 /** When, on the clip, a moment of its footage shows. Null when it is trimmed away. */
 const onClip = (clip: Clip, t: number) => {
@@ -67,13 +74,22 @@ export function backgroundRemovalOf(clipId: string): BackgroundRemoval | null {
   const item = media(params.matteId);
   const record = item?.metadata.cutout;
   const notes: string[] = [];
+  const advice: string[] = [];
+  let again = true;
   let parts = "";
-  if (!record) notes.push("The saved cutout is missing on this device, so the background shows. Run it again.");
+  if (!record) notes.push("The saved cutout is missing on this device, so the background shows. Run it again."), advice.push("The cutout is not on this device, so the background shows. Run it again.");
   else {
     const shown = (times: readonly number[]) => times.map((t) => onClip(clip, t)).filter((t): t is number => t !== null);
+    const covered = item!.type !== "video" || (coversMoment(record, clip.inPoint) && coversMoment(record, clip.outPoint));
+    const follows = record.masks === maskKey(clipId);
+    again = !covered || !follows;
+    if (!covered) advice.push("Part of this clip is not cut out yet, so its background shows there. Run it again.");
+    if (!follows) advice.push("The masks changed after the background was removed. Run it again.");
     const jumps = shown(record.jumps), empty = shown(record.empty);
     if (jumps.length) notes.push(`A part of the subject comes or goes at once at ${seconds(jumps)}. Look at these moments; a mask around the subject usually helps.`);
     if (empty.length) notes.push(`No subject was found at ${seconds(empty)}. The clip is empty there.`);
+    if (empty.length) advice.push(`${check(empty)}: nothing was found to keep, so the clip is empty there. Drawing a mask around the person or product usually fixes it.`);
+    if (jumps.length) advice.push(`${check(jumps)}: part of the person or product disappears for a moment. Drawing a mask around them usually fixes it.`);
     const sights = (record.seen ?? []).flatMap((s) => {
       const time = item!.type === "image" ? 0 : onClip(clip, s.time);
       return time === null ? [] : [{ ...s, at: time }];
@@ -87,11 +103,12 @@ export function backgroundRemovalOf(clipId: string): BackgroundRemoval | null {
         return Math.abs(h.x - k.x) < k.width / 2 && Math.abs(h.y - k.y) < k.height / 2;
       })),
     })).filter((s) => s.hole);
+    if (open.length) advice.push(`${item!.type === "video" ? `${check(open.map((s) => s.at))}: there` : "There"} is a see-through gap inside the person or product. If it should be solid, put a mask on it and turn on Keep area.`);
     if (open.length) notes.push(`${holeInWords(open[0].hole!)} Seen at ${seconds(open.map((s) => s.at))}.`);
-    if (item!.type === "video" && !(coversMoment(record, clip.inPoint) && coversMoment(record, clip.outPoint))) notes.push("The clip now shows footage that was not cut out yet. Its background shows there until you run it again.");
-    if (record.masks !== maskKey(clipId)) notes.push("The masks changed after the cutout was made. Run it again so it follows them.");
+    if (!covered) notes.push("The clip now shows footage that was not cut out yet. Its background shows there until you run it again.");
+    if (!follows) notes.push("The masks changed after the cutout was made. Run it again so it follows them.");
   }
-  return { ...params, enabled: effect.enabled !== false, notes, kept: record?.kept ?? 0, parts };
+  return { ...params, enabled: effect.enabled !== false, notes, advice: advice[0] ?? "", again, kept: record?.kept ?? 0, parts };
 }
 
 export type CutoutLook = Partial<Omit<CutoutParams, "matteId">> & { enabled?: boolean };

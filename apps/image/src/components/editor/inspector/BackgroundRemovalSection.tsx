@@ -18,7 +18,7 @@ export function BackgroundRemovalSection({ layer, areasOnly }: Props) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
-  const [found, setFound] = useState({ assetId: '', text: '' });
+  const [advice, setAdvice] = useState({ assetId: '', text: '' });
   const [first, setFirst] = useState('');
   const selection = useSelectionStore((s) => s.active);
   const [mode, setMode] = useState<BackgroundMode>('transparent');
@@ -52,7 +52,7 @@ export function BackgroundRemovalSection({ layer, areasOnly }: Props) {
         onProgress: setProgress,
       });
       if (!r.ok) setError(r.message ?? 'Background removal failed.');
-      else setFound({ assetId: r.assetId!, text: r.found! });
+      else setAdvice({ assetId: r.assetId!, text: r.advice! });
     } finally {
       setIsProcessing(false);
       setProgress(0);
@@ -174,7 +174,7 @@ export function BackgroundRemovalSection({ layer, areasOnly }: Props) {
           </div>
         )}
 
-        {found.assetId === layer.sourceId && <p className="text-[9px] text-muted-foreground">{found.text}</p>}
+        {advice.text && advice.assetId === layer.sourceId && <p className="text-[9px] text-muted-foreground">{advice.text}</p>}
 
         {!areasOnly && <p className="text-[9px] text-muted-foreground text-center">
           {first || 'AI-powered background removal for any image'}

@@ -144,14 +144,15 @@ describe("background removal", () => {
     const found = backgroundRemovalOf("a")!;
     expect(found.parts).toMatch(/^at 0\.0 s 2 separate parts at x 0\.30, .*; at 2\.0 s one part/);
     expect(found.notes).toEqual([expect.stringMatching(/closed hole .* x 0\.30, y 0\.50, .* Seen at 0\.0 s, 1\.0 s/)]);
+    expect(found.advice).toBe("Check 0.0 s and 1.0 s: there is a see-through gap inside the person or product. If it should be solid, put a mask on it and turn on Keep area.");
 
     expect((await mask({ keep: true, inverted: true, width: 0.3 })).error).toMatch(/^keep: not together/);
     expect((await mask({ keep: true, x: 0.3, width: 0.3, height: 0.4 })).ok).toBe(true);
     // Neither the hole nor "run it again": the matte does not depend on this mask.
-    expect(backgroundRemovalOf("a")!.notes).toEqual([]);
+    expect(backgroundRemovalOf("a")).toMatchObject({ notes: [], advice: "", again: false });
     expect((await mask({ op: "update", inverted: true })).ok).toBe(true);
     expect(masksOf("a")[0]).toMatchObject({ inverted: true, keep: false });
-    expect(backgroundRemovalOf("a")!.notes.join()).toMatch(/masks changed/);
+    expect(backgroundRemovalOf("a")).toMatchObject({ notes: expect.arrayContaining([expect.stringMatching(/masks changed/)]), again: true, advice: "The masks changed after the background was removed. Run it again." });
   });
 
   it("puts the subject in front of titles in one undo step, and reads it back", async () => {

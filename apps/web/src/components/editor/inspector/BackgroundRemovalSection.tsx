@@ -46,10 +46,9 @@ const PRESET_COLORS = [
 export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> = ({ clipId }) => {
   useProjectStore((s) => s.project);
   const job = useCutoutJobs((s) => s.jobs[clipId]);
-  const settings = { ...CUTOUT_DEFAULTS, enabled: false, backgroundImageId: undefined, inFront: false as boolean | string, notes: [] as string[], kept: 0, parts: "", ...backgroundRemovalOf(clipId) };
+  const settings = { ...CUTOUT_DEFAULTS, enabled: false, backgroundImageId: undefined, inFront: false as boolean | string, advice: "", again: false, ...backgroundRemovalOf(clipId) };
   const [first, setFirst] = useState("");
   useEffect(() => { void firstUse().then(setFirst); }, [job]);
-  const again = settings.notes.some((n) => /again/i.test(n));
 
   const updateSettings = (updates: CutoutLook) =>
     asUndoStep(clipId, "Background removal", () => setBackgroundRemoval(clipId, updates));
@@ -62,7 +61,7 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
 
   const handleToggleEnabled = () => {
     if (settings.enabled) updateSettings({ enabled: false });
-    else if (backgroundRemovalOf(clipId) && !again) updateSettings({ enabled: true });
+    else if (backgroundRemovalOf(clipId) && !settings.again) updateSettings({ enabled: true });
     else run();
   };
 
@@ -271,17 +270,17 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
             />
           </div>
 
-          <div className="flex items-start gap-2 p-2 bg-primary/10 rounded border border-primary/20">
+          {settings.advice && <div className="flex items-start gap-2 p-2 bg-primary/10 rounded border border-primary/20">
             <Info size={14} className="text-primary flex-shrink-0 mt-0.5" />
             <p className="text-[9px] text-text-muted">
-              {[`${Math.round(settings.kept * 100)}% of the picture is kept.`, ...settings.notes].join(" ")}
+              {settings.advice}
             </p>
-            {again && !job && (
+            {settings.again && !job && (
               <button className={small} onClick={run}>
                 Run again
               </button>
             )}
-          </div>
+          </div>}
         </div>
       )}
     </div>

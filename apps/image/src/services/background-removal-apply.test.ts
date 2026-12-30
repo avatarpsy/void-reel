@@ -5,7 +5,7 @@ import type { Selection } from '../types/selection';
 import { removeBackground } from './background-removal-service';
 import { areaOf, removeLayerBackground } from './background-removal-apply';
 
-vi.mock('./background-removal-service', () => ({ removeBackground: vi.fn(async () => ({ png: 'data:cut', found: 'Kept: 40%' })) }));
+vi.mock('./background-removal-service', () => ({ removeBackground: vi.fn(async () => ({ png: 'data:cut', found: 'Kept: 40%', advice: '' })) }));
 
 const s = () => useProjectStore.getState();
 const pick = (path: Array<{ x: number; y: number }>, extra: Partial<Selection> = {}) =>

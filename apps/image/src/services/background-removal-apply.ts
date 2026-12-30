@@ -32,6 +32,8 @@ export interface RemoveBackgroundResult {
   assetId?: string;
   /** What was kept, and what to look at. */
   found?: string;
+  /** What a person should check, in their words; empty when all is well. */
+  advice?: string;
 }
 
 /** A selection as an area of the layer's own picture, or null when it has none or is inverted. */
@@ -96,12 +98,12 @@ export async function removeLayerBackground(
     return { ok: false, reason: 'no_pixels', message: 'That layer has no image data to process.' };
   }
 
-  let resultDataUrl: string, found: string;
+  let resultDataUrl: string, found: string, advice: string;
   try {
     // The heavy part, deliberately OUTSIDE the transaction: a transaction must
     // stay synchronous to commit as one atomic step, and model inference has no
     // business inside an undo entry.
-    ({ png: resultDataUrl, found } = await removeBackground(source, look, opts.onProgress));
+    ({ png: resultDataUrl, found, advice } = await removeBackground(source, look, opts.onProgress));
   } catch (e: any) {
     return {
       ok: false,
@@ -127,5 +129,5 @@ export async function removeLayerBackground(
     useProjectStore.getState().updateLayer<ImageLayer>(layerId, { sourceId: newAssetId });
   });
 
-  return { ok: true, layerId, assetId: newAssetId, found };
+  return { ok: true, layerId, assetId: newAssetId, found, advice };
 }

@@ -100,8 +100,7 @@ export const surface: InspectorSurface<BackgroundRemovalConfig> = {
     const confirm = (seconds: number) => { time = seconds; return op !== "estimate"; };
     try {
       const now = backgroundRemovalOf(clip.id);
-      const again = now?.notes.some((n) => /again/i.test(n));
-      if (now && !again && op === "on") {
+      if (now && !now.again && op === "on") {
         setBackgroundRemoval(clip.id, { ...look, enabled: true });
         return { ok: true, note: result(clip.id) };
       }
