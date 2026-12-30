@@ -120,6 +120,9 @@ export type TextAnimationPreset =
   | "rainbow";
 
 export interface TextAnimationParams {
+  /** Which drawing of the animations this one was made with. */
+  readonly v?: number;
+
   // Fade parameters
   readonly fadeOpacity?: { start: number; end: number };
 

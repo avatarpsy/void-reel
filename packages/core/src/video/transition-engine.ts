@@ -1,5 +1,6 @@
 import type { TransitionType, TransitionParams } from "../types/effects";
 import type { Transition, Clip, Track, TransitionEdge } from "../types/timeline";
+import { drawTransition, isCurrentTransition } from "./transition-looks";
 
 export interface TransitionRenderResult {
   frame: ImageBitmap;
@@ -21,6 +22,65 @@ export interface TransitionEngineConfig {
 }
 
 type EasingFunction = (t: number) => number;
+
+/** Transitions that carry the picture somewhere: they start and stop softly. */
+const MOVES = new Set(["slide", "push", "zoom", "whipPan", "spin", "flip", "pageTurn"]);
+
+/** The settings a kind of transition takes, as they are when nobody sets them. */
+export function transitionSettings(type: TransitionType): Record<string, unknown> {
+  switch (type) {
+    case "crossfade":
+      return { curve: "ease" };
+    case "dipToBlack":
+      return { holdDuration: 0.1 };
+    case "dipToWhite":
+      return { holdDuration: 0.1 };
+    case "wipe":
+      return { direction: "left", softness: 0 };
+    case "slide":
+      return { direction: "left", pushOut: false };
+    case "zoom":
+      return { scale: 2, center: { x: 0.5, y: 0.5 } };
+    case "push":
+      return { direction: "left" };
+    case "circleReveal":
+      return { center: { x: 0.5, y: 0.5 } };
+    case "blur":
+      return { intensity: 1 };
+    case "whipPan":
+      return { direction: "left", blurIntensity: 1 };
+    case "radialWipe":
+      return { startAngle: -90, clockwise: true };
+    case "pixelate":
+      return { maxPixelSize: 48 };
+    case "glitch":
+      return { intensity: 0.08, slices: 12 };
+    case "blinds":
+      return { count: 8, direction: "vertical" };
+    case "diamondReveal":
+      return { center: { x: 0.5, y: 0.5 } };
+    case "spin":
+      return { rotations: 1 };
+    case "flip":
+      return { axis: "horizontal" };
+    case "splitReveal":
+      return { orientation: "horizontal" };
+    case "flash":
+      return { intensity: 1 };
+    case "filmBurn":
+      return { intensity: 1, warmth: 0.75 };
+    case "mosaic":
+      return { tiles: 8, randomness: 0.85 };
+    case "ripple":
+      return { amplitude: 0.04, waves: 3 };
+    case "pageTurn":
+      return { direction: "left", shadow: 0.55 };
+    case "colorSplit":
+      return { maxOffset: 18, angle: 0 };
+    default:
+      return {};
+  }
+}
 
 export class TransitionEngine {
   private canvas: OffscreenCanvas | null = null;
@@ -175,9 +235,17 @@ export class TransitionEngine {
       );
     }
     const clampedProgress = Math.max(0, Math.min(1, progress));
+    const current = isCurrentTransition(transition.params);
+    if (current) {
+      transition = {
+        ...transition,
+        params: { ...transitionSettings(transition.type), ...transition.params },
+      };
+    }
     const easedProgress = this.applyEasing(
       clampedProgress,
-      transition.params.curve as string,
+      (transition.params.curve as string) ??
+        (current && MOVES.has(transition.type) ? "ease" : undefined),
     );
 
     // Letterbox both inputs to the engine canvas first so a clip whose aspect
@@ -189,6 +257,9 @@ export class TransitionEngine {
     const incoming = this.fitToCanvas(incomingFrame, "B");
 
     this.ctx.clearRect(0, 0, this.width, this.height);
+    if (current && drawTransition(this.ctx, outgoing, incoming, transition, easedProgress)) {
+      return this.canvas;
+    }
     switch (transition.type) {
       case "crossfade":
         await this.renderCrossfade(outgoing, incoming, easedProgress);
@@ -301,6 +372,7 @@ export class TransitionEngine {
           easedProgress,
           (transition.params.intensity as number) || 0.08,
           (transition.params.slices as number) || 12,
+          current,
         );
         break;
       case "blinds":
@@ -353,6 +425,7 @@ export class TransitionEngine {
           incoming,
           easedProgress,
           (transition.params.intensity as number) ?? 1,
+          current,
         );
         break;
       case "filmBurn":
@@ -362,6 +435,7 @@ export class TransitionEngine {
           easedProgress,
           (transition.params.intensity as number) ?? 1,
           (transition.params.warmth as number) ?? 0.75,
+          current,
         );
         break;
       case "mosaic":
@@ -411,8 +485,10 @@ export class TransitionEngine {
     outgoing: CanvasImageSource,
     incoming: CanvasImageSource,
     progress: number,
+    even = false,
   ): Promise<void> {
     const ctx = this.getContext();
+    if (even) ctx.globalCompositeOperation = "lighter";
     // Draw outgoing frame with decreasing opacity
     ctx.globalAlpha = 1 - progress;
     ctx.drawImage(outgoing, 0, 0, this.width, this.height);
@@ -421,6 +497,7 @@ export class TransitionEngine {
     ctx.globalAlpha = progress;
     ctx.drawImage(incoming, 0, 0, this.width, this.height);
     ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
   }
 
   private async renderDipToColor(
@@ -827,11 +904,12 @@ export class TransitionEngine {
     progress: number,
     intensity: number,
     slices: number,
+    even: boolean,
   ): Promise<void> {
     const ctx = this.getContext();
     const w = this.width;
     const h = this.height;
-    await this.renderCrossfade(outgoing, incoming, progress);
+    await this.renderCrossfade(outgoing, incoming, progress, even);
     const strength = Math.sin(progress * Math.PI) * Math.max(0, intensity) * w;
     const sliceCount = Math.max(4, Math.min(40, Math.round(slices)));
     ctx.globalAlpha = Math.min(0.8, 0.25 + Math.sin(progress * Math.PI) * 0.45);
@@ -990,8 +1068,9 @@ export class TransitionEngine {
     incoming: CanvasImageSource,
     progress: number,
     intensity: number,
+    even: boolean,
   ): Promise<void> {
-    await this.renderCrossfade(outgoing, incoming, progress);
+    await this.renderCrossfade(outgoing, incoming, progress, even);
     const ctx = this.getContext();
     ctx.save();
     ctx.fillStyle = "white";
@@ -1006,8 +1085,9 @@ export class TransitionEngine {
     progress: number,
     intensity: number,
     warmth: number,
+    even: boolean,
   ): Promise<void> {
-    await this.renderCrossfade(outgoing, incoming, progress);
+    await this.renderCrossfade(outgoing, incoming, progress, even);
     const ctx = this.getContext();
     const peak = Math.sin(progress * Math.PI);
     const clampedIntensity = Math.max(0, Math.min(2, intensity));
@@ -1395,58 +1475,7 @@ export class TransitionEngine {
   }
 
   getDefaultParams(type: TransitionType): Record<string, unknown> {
-    switch (type) {
-      case "crossfade":
-        return { curve: "ease" };
-      case "dipToBlack":
-        return { holdDuration: 0.1 };
-      case "dipToWhite":
-        return { holdDuration: 0.1 };
-      case "wipe":
-        return { direction: "left", softness: 0 };
-      case "slide":
-        return { direction: "left", pushOut: false };
-      case "zoom":
-        return { scale: 2, center: { x: 0.5, y: 0.5 } };
-      case "push":
-        return { direction: "left" };
-      case "circleReveal":
-        return { center: { x: 0.5, y: 0.5 } };
-      case "blur":
-        return { intensity: 1 };
-      case "whipPan":
-        return { direction: "left", blurIntensity: 1 };
-      case "radialWipe":
-        return { startAngle: -90, clockwise: true };
-      case "pixelate":
-        return { maxPixelSize: 48 };
-      case "glitch":
-        return { intensity: 0.08, slices: 12 };
-      case "blinds":
-        return { count: 8, direction: "vertical" };
-      case "diamondReveal":
-        return { center: { x: 0.5, y: 0.5 } };
-      case "spin":
-        return { rotations: 1 };
-      case "flip":
-        return { axis: "horizontal" };
-      case "splitReveal":
-        return { orientation: "horizontal" };
-      case "flash":
-        return { intensity: 1 };
-      case "filmBurn":
-        return { intensity: 1, warmth: 0.75 };
-      case "mosaic":
-        return { tiles: 8, randomness: 0.85 };
-      case "ripple":
-        return { amplitude: 0.04, waves: 3 };
-      case "pageTurn":
-        return { direction: "left", shadow: 0.55 };
-      case "colorSplit":
-        return { maxOffset: 18, angle: 0 };
-      default:
-        return {};
-    }
+    return transitionSettings(type);
   }
 
   updateTransitionDuration(

@@ -61,6 +61,32 @@ describe("clip-edits", () => {
     expect((await run("clip-edits", { op: "roll", seconds: 1 }, "b")).error).toMatch(/no clip starts where/);
   });
 
+  it("slides a clip between its neighbours", async () => {
+    const { project } = st();
+    const [t] = project.timeline.tracks;
+    useProjectStore.setState({ project: { ...project, timeline: { ...project.timeline, tracks: [{ ...t, clips: [...t.clips, clipOf("c", 8)] }] } } });
+    for (const seconds of [1.5, -1]) expect((await run("clip-edits", { op: "slide", seconds }, "b")).ok).toBe(true);
+    expect(["a", "b", "c"].map((id) => clips().find((c) => c.id === id)!).map((c) => [c.startTime, c.duration, c.inPoint, c.outPoint])).toEqual([
+      [0, 4.5, 2, 6.5], [4.5, 4, 2, 6], [8.5, 3.5, 2.5, 6],
+    ]);
+    expect((await run("clip-edits", { op: "slide", seconds: 9 }, "b")).error).toMatch(/Allowed: -2.5 to 3.4/);
+    expect((await run("clip-edits", { op: "slide", seconds: 1 }, "a")).error).toMatch(/right before and right after/);
+  });
+
+  it("keeps the settings of a transition, and refuses one it does not know", async () => {
+    expect((await run("clip-transitions", { type: "slide", durationSec: 0.5, params: { direction: "up" } })).ok).toBe(true);
+    expect(st().project.timeline.tracks[0].transitions[0].params).toMatchObject({ direction: "up", v: 2 });
+    expect((await run("clip-transitions", { type: "slide", params: { speed: 3 } })).error).toMatch(/speed/);
+  });
+
+  it("puts an SRT in as real captions, styles them and gives them back", async () => {
+    const srt = "1\n00:00:00,500 --> 00:00:02,000\nHello there";
+    expect((await st().importSRT(srt)).success).toBe(true);
+    expect(await st().applySubtitleStylePreset("bold")).toBe(true);
+    expect(st().getAllTextClips()[0]).toMatchObject({ text: "Hello there", startTime: 0.5, style: { fontFamily: "Impact", color: "#ffff00" } });
+    expect((await st().exportSRT()).trim()).toBe(srt);
+  });
+
   it("duplicates with trim and speed, in one undo step", async () => {
     getSpeedEngine().setClipSpeed("a", 2, 4);
     const depth = st().actionHistory;

@@ -45,10 +45,14 @@ export function drawGraphic(
   ctx: Ctx, clip: AnyGraphic, transform: Transform, localTime: number,
   width: number, height: number, image?: HTMLImageElement,
 ): void {
+  ctx.save();
+  if (transform.blur) ctx.filter = `blur(${transform.blur * Math.hypot(ctx.getTransform().a, ctx.getTransform().b)}px)`;
   if (clip.type === "shape") drawShape(ctx, clip as ShapeClip, transform, width, height);
-  else if (!image?.complete || !image.naturalWidth) return;
-  else if (clip.type === "svg") drawSVG(ctx, clip as SVGClip, transform, localTime, width, height, image);
-  else drawSticker(ctx, transform, width, height, image);
+  else if (image?.complete && image.naturalWidth) {
+    if (clip.type === "svg") drawSVG(ctx, clip as SVGClip, transform, localTime, width, height, image);
+    else drawSticker(ctx, transform, width, height, image);
+  }
+  ctx.restore();
 }
 
 function drawSticker(ctx: Ctx, transform: Transform, width: number, height: number, image: HTMLImageElement): void {

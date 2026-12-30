@@ -41,7 +41,7 @@ const EASING_ENUM = ["linear", "ease-in", "ease-out", "ease-in-out"] as const;
 export const surface: InspectorSurface<TransitionsConfig> = {
   name: "entry-exit-transitions",
   description:
-    "Per-clip entry and exit animations (fade, slide, zoom, blur, iris, rotate). Each clip animates independently; no inter-clip overlap or bridge state.",
+    "How ONE clip comes in and leaves: fade, slide, zoom, blur, rotate, or an iris that opens over footage. slide-left comes in from the left edge and leaves by it. A side that touches another clip is skipped: use clip-transitions for that join.",
   appliesTo: ["video", "image", "text", "graphics", "shape", "sticker", "svg"],
   schema: {
     type: "object",
@@ -168,7 +168,7 @@ export const surface: InspectorSurface<TransitionsConfig> = {
       },
       entryCfg,
       exitCfg,
-      clip.kind === "text" ? "text" : "regular",
+      clip.kind === "video" || clip.kind === "image" ? "regular" : "text",
       canvas,
     );
 
@@ -187,9 +187,9 @@ export const surface: InspectorSurface<TransitionsConfig> = {
     if (exitCfg.preset !== "none")
       parts.push(`exit ${exitCfg.preset} ${exitCfg.duration.toFixed(2)}s`);
     if (hasPredecessor && config?.entry?.preset && config.entry.preset !== "none")
-      parts.push("(entry skipped — adjacent clip)");
+      parts.push("entry skipped: another clip ends right there, use clip-transitions for that join");
     if (hasSuccessor && config?.exit?.preset && config.exit.preset !== "none")
-      parts.push("(exit skipped — adjacent clip)");
+      parts.push("exit skipped: another clip starts right there, use clip-transitions for that join");
     return { ok: true, note: parts.length ? parts.join(", ") : "cleared" };
   },
   /**
