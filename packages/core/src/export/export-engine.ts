@@ -506,14 +506,16 @@ export class ExportEngine {
             videoMediaIds.push(mediaItem.id);
             if (track.type === "video") {
               try {
-                // At the PROJECT's width, not the output's: renderFrame scales
-                // every frame by output/project itself, so a decoder already at
-                // output size was scaled twice — a 4K export of a 1080p project
-                // came out as a 2x crop of the middle of every frame.
+                // At the bigger of project and output, so a 4K export of a
+                // 1080p project keeps the detail the file has. Any size draws
+                // the same (drawPicture fits it).
                 await mediaEngine.createExportDecoder(
                   mediaItem.id,
                   blob,
-                  project.settings.width,
+                  {
+                    width: Math.max(project.settings.width, fullSettings.width),
+                    height: Math.max(project.settings.height, fullSettings.height),
+                  },
                 );
               } catch {}
             }

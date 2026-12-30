@@ -12,9 +12,7 @@ import {
   SpeechToTextEngine,
   TemplateEngine,
   SoundLibraryEngine,
-  ChromaKeyEngine,
   MultiCamEngine,
-  MaskEngine,
   NestedSequenceEngine,
   AdjustmentLayerEngine,
   getVideoEngine,
@@ -74,9 +72,7 @@ export interface EngineState {
   speechToTextEngine: SpeechToTextEngine | null;
   templateEngine: TemplateEngine | null;
   soundLibraryEngine: SoundLibraryEngine | null;
-  chromaKeyEngine: ChromaKeyEngine | null;
   multiCamEngine: MultiCamEngine | null;
-  maskEngine: MaskEngine | null;
   nestedSequenceEngine: NestedSequenceEngine | null;
   adjustmentLayerEngine: AdjustmentLayerEngine | null;
   currentFrame: RenderedFrame | null;
@@ -112,9 +108,7 @@ export interface EngineState {
   getSpeechToTextEngine: () => Promise<SpeechToTextEngine>;
   getTemplateEngine: () => Promise<TemplateEngine>;
   getSoundLibraryEngine: () => Promise<SoundLibraryEngine>;
-  getChromaKeyEngine: () => Promise<ChromaKeyEngine>;
   getMultiCamEngine: () => Promise<MultiCamEngine>;
-  getMaskEngine: () => Promise<MaskEngine>;
   getNestedSequenceEngine: () => Promise<NestedSequenceEngine>;
   getAdjustmentLayerEngine: () => Promise<AdjustmentLayerEngine>;
 }
@@ -213,9 +207,7 @@ export const useEngineStore = create<EngineState>()(
     speechToTextEngine: null,
     templateEngine: null,
     soundLibraryEngine: null,
-    chromaKeyEngine: null,
     multiCamEngine: null,
-    maskEngine: null,
     nestedSequenceEngine: null,
     adjustmentLayerEngine: null,
 
@@ -312,9 +304,7 @@ export const useEngineStore = create<EngineState>()(
         exportEngine: null,
         speechToTextEngine: null,
         soundLibraryEngine: null,
-        chromaKeyEngine: null,
         multiCamEngine: null,
-        maskEngine: null,
         nestedSequenceEngine: null,
         adjustmentLayerEngine: null,
         currentFrame: null,
@@ -404,18 +394,8 @@ export const useEngineStore = create<EngineState>()(
       getOrCreateEngine("template", () => new TemplateEngine()),
     getSoundLibraryEngine: () =>
       getOrCreateEngine("soundLibrary", () => new SoundLibraryEngine()),
-    getChromaKeyEngine: () =>
-      getOrCreateEngine(
-        "chromaKey",
-        () => new ChromaKeyEngine({ width: 1920, height: 1080 })
-      ),
     getMultiCamEngine: () =>
       getOrCreateEngine("multiCam", () => new MultiCamEngine()),
-    getMaskEngine: () =>
-      getOrCreateEngine(
-        "mask",
-        () => new MaskEngine({ width: 1920, height: 1080 })
-      ),
     getNestedSequenceEngine: () =>
       getOrCreateEngine("nestedSequence", () => new NestedSequenceEngine()),
     getAdjustmentLayerEngine: () =>

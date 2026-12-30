@@ -2,6 +2,8 @@ export type HandlePosition = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 
 export type InteractionMode = "none" | "move" | "resize";
 
+import type { Transform } from "@openreel/core";
+
 export interface ClipTransform {
   position: { x: number; y: number };
   scale: { x: number; y: number };
@@ -9,6 +11,9 @@ export interface ClipTransform {
   opacity: number;
   anchor: { x: number; y: number };
   borderRadius?: number;
+  fitMode?: Transform["fitMode"];
+  rotate3d?: Transform["rotate3d"];
+  perspective?: number;
   crop?: {
     x: number;
     y: number;

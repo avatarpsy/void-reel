@@ -130,3 +130,21 @@ export function watchCreations(label: string): { join: () => void; discard: () =
     },
   };
 }
+
+/**
+ * A panel's edit of one clip as an undo step, like an agent's edit. The steps
+ * of one slider drag arrive close together and the history joins them.
+ */
+export function asUndoStep<T>(clipId: string, label: string, edit: () => T): T {
+  const snap = () => ({ clip: structuredClone(useProjectStore.getState().getClip(clipId)), engine: captureClipEngineState(clipId) });
+  const before = snap();
+  const result = edit();
+  const after = snap();
+  if (JSON.stringify(before) === JSON.stringify(after)) return result;
+  const entry = (id: string, { clip, engine }: typeof before) => ({
+    id: `${id}-${Date.now().toString(36)}`, type: "clip/applyState", timestamp: Date.now(),
+    params: { label, clips: clip ? [{ clipId, state: clip }] : [], engines: [{ clipId, state: engine }] },
+  });
+  useProjectStore.getState().actionHistory.push(entry("panel", after) as never, entry("panel-inv", before) as never);
+  return result;
+}

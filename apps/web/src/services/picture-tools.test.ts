@@ -1,0 +1,103 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { TitleEngine, GraphicsEngine, getSpeedEngine, type Clip, type Project } from "@openreel/core";
+import { getEffectsBridge } from "../bridges/effects-bridge";
+import { getSurface, resolveTargetClips } from "../agent/inspector-surfaces";
+import { validateSurfaceConfig } from "../agent/inspector-surfaces/validate-config";
+import { useEngineStore } from "../stores/engine-store";
+import { projectSnapshotForSave, useProjectStore } from "../stores/project-store";
+import { asUndoStep } from "./clip-engine-state";
+import { greenScreenOf, masksOf, setGreenScreen, toClipFrame } from "./picture-tools";
+
+const st = () => useProjectStore.getState();
+const clipOf = (id: string, startTime: number): Clip => ({
+  id, mediaId: "m", trackId: "t", startTime, duration: 4, inPoint: 2, outPoint: 6, effects: [], audioEffects: [],
+  transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 },
+  volume: 1, keyframes: [],
+});
+async function mask(config: unknown, id = "a") {
+  const s = getSurface("mask")!;
+  const bad = validateSurfaceConfig(s, config);
+  if (bad) return { ok: false, error: bad, note: "" };
+  return s.apply(resolveTargetClips(st().project, s, { clipIds: [id] })[0], config, { project: st().project, store: st() as never });
+}
+const read = (id = "a") => {
+  const s = getSurface("mask")!;
+  return s.read!(resolveTargetClips(st().project, s, { clipIds: [id] })[0], { project: st().project, store: st() as never }) as any[] | null;
+};
+
+beforeEach(() => {
+  const titles = new TitleEngine(), graphics = new GraphicsEngine();
+  useEngineStore.setState({ titleEngine: titles, getTitleEngine: () => titles, graphicsEngine: graphics, getGraphicsEngine: () => graphics } as never);
+  getSpeedEngine().clear();
+  Object.assign(getEffectsBridge(), { initialized: true, clipColorGrading: new Map(), clipEffects: new Map() });
+  st().createNewProject();
+  const p = st().project;
+  useProjectStore.setState({
+    clipUndoStack: [],
+    project: {
+      ...p, settings: { ...p.settings, width: 1920, height: 1080 },
+      mediaLibrary: { items: [{ id: "m", name: "m.mp4", type: "video", metadata: { duration: 10, width: 1080, height: 1920 } }] },
+      timeline: { ...p.timeline, duration: 8, tracks: [{ id: "t", type: "video", name: "Video 1", locked: false, hidden: false, muted: false, solo: false, transitions: [], clips: [clipOf("a", 0), clipOf("b", 4)] }] },
+    } as unknown as Project,
+  });
+});
+
+describe("masks", () => {
+  it("adds, changes, repeats and removes one", async () => {
+    const box = { shape: "ellipse", x: 0.3, y: 0.4, width: 0.2, height: 0.3, feather: 0.05 };
+    expect((await mask(box)).ok).toBe(true);
+    expect(read()![0]).toMatchObject({ ...box, inverted: false, opacity: 1 });
+    expect((await mask(box)).note).toMatch(/already has this mask/);
+    expect((await mask({ op: "update", inverted: true })).ok).toBe(true);
+    expect(read()).toHaveLength(1);
+    expect(read()![0]).toMatchObject({ ...box, inverted: true });
+    expect((await mask({ op: "remove" })).ok).toBe(true);
+    expect(read()).toBeNull();
+  });
+
+  it("reads a polygon back as the corners it was given", async () => {
+    const points = [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.2 }, { x: 0.3, y: 0.8 }];
+    await mask({ points });
+    read()![0].points.forEach((p: any, i: number) => { expect(p.x).toBeCloseTo(points[i].x); expect(p.y).toBeCloseTo(points[i].y); });
+  });
+
+  it("keeps a path on the picture: split and speed do not move it", async () => {
+    await mask({ width: 0.2, height: 0.2, path: [{ time: 0, x: 0.2 }, { time: 4, x: 0.8 }] });
+    expect(masksOf("a")[0].motion!.map((m) => m.t)).toEqual([2, 6]);
+    await st().splitClip("a", 1);
+    const right = st().project.timeline.tracks[0].clips.find((c) => c.startTime === 1)!;
+    expect(masksOf(right.id)[0].motion!.map((m) => m.t)).toEqual([2, 6]);
+  });
+
+  it("names the field and what is allowed", async () => {
+    expect((await mask({ feather: 3 })).error).toMatch(/feather/);
+    expect((await mask({ shape: "polygon" })).error).toMatch(/points/);
+    expect((await mask({ path: [{ time: 9 }] })).error).toMatch(/4\.00s long/);
+    expect((await mask({ op: "remove", maskId: "x" })).error).toMatch(/There are: none/);
+  });
+
+  it("is in the saved project", async () => {
+    await mask({ shape: "ellipse" });
+    expect(JSON.stringify(projectSnapshotForSave())).toContain('"ellipse"');
+  });
+});
+
+describe("green screen", () => {
+  it("turns off without losing its settings, and undoes as one step", async () => {
+    asUndoStep("a", "Green screen", () => setGreenScreen("a", { enabled: true, tolerance: 0.6 }));
+    setGreenScreen("a", { enabled: false });
+    expect(greenScreenOf("a")).toMatchObject({ enabled: false, tolerance: 0.6, keyColor: { r: 0, g: 1, b: 0 } });
+    await st().undo();
+    expect(greenScreenOf("a")).toBeNull();
+  });
+});
+
+describe("pointing at the picture", () => {
+  it("lands on the portrait clip inside a landscape frame", () => {
+    const at = (x: number, y: number) => toClipFrame(st().getClip("a")!, { x, y }, 1920, 1080);
+    expect(at(0.5, 0.5)).toEqual({ x: 0.5, y: 0.5 });
+    // 607.5 px wide in the middle of 1920: its left edge is at 656.25.
+    expect(at(656.25 / 1920, 0).x).toBeCloseTo(0);
+    expect(at(656.25 / 1920, 0).y).toBeCloseTo(0);
+  });
+});

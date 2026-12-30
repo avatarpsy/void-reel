@@ -16,7 +16,6 @@
  */
 
 const NOT_MOUNTED = "none: no screen opens this panel";
-const DEAD_MASK = "none: no renderer reads the mask engine, and it is not saved";
 const UNDO = "none: the website takes back a whole request with voidspace:restore-snapshot";
 const PAID = "none: makes new media with paid models, which the website's own tools do";
 
@@ -51,7 +50,7 @@ export const PANELS: Record<string, string> = {
   KeyframesSection: "surface:keyframes",
   LUTLoader: "surface:color-advanced",
   MarkersPanel: "surface:markers",
-  MaskSection: DEAD_MASK,
+  MaskSection: "surface:mask",
   ModelSelector: PAID,
   MotionPathSection: "none: no renderer reads the path, surface keyframes moves a clip along points",
   MotionPresetsPanel: "surface:keyframes + surface:entry-exit-transitions + surface:emphasis-animation",
@@ -209,7 +208,6 @@ export const ENGINES: Record<string, string> = {
   "subtitle-engine": "surface:captions-file",
   "title-engine": "surface:text-style + surface:text-animation",
   "nested-sequence-engine": "surface:sequences",
-  "chroma-key-engine": "surface:video-effects",
   "video-effects-engine": "surface:video-effects",
   "color-grading-engine": "surface:color-advanced",
   "keyframe-engine": "surface:keyframes",
@@ -218,7 +216,6 @@ export const ENGINES: Record<string, string> = {
   "adjustment-layer-engine": PANELS.AdjustmentLayerSection,
   "auto-reframe-engine": "none: the panel uses it for the frame size only, the crop it finds is not applied",
   "background-removal-engine": PANELS.BackgroundRemovalSection,
-  "mask-engine": DEAD_MASK,
   "motion-tracking-engine": PANELS.MotionTrackingSection,
   "multicam-engine": PANELS.MultiCameraPanel,
   "particle-engine": PANELS.ParticleEffectsSection,

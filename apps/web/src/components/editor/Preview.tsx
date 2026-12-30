@@ -122,8 +122,21 @@ import {
 import { ProcessingOverlay } from "./ProcessingOverlay";
 import { EditMonitorOverlay } from "./EditMonitorOverlay";
 import { useEditMonitorStore } from "../../stores/edit-monitor-store";
-import type { MotionPathConfig, GSAPMotionPathPoint } from "@openreel/core";
-import { hasEffectKeyframes } from "@openreel/core";
+import type { Clip, MotionPathConfig, GSAPMotionPathPoint } from "@openreel/core";
+import type { EffectMoment } from "../../bridges/effects-bridge";
+import { clipSourceTime, decodeSize, fitPicture, hasEffectKeyframes } from "@openreel/core";
+
+const clipMoment = (clip: Clip, time: number): EffectMoment => ({
+  keyframes: [...(clip.keyframes ?? [])],
+  localTime: time - clip.startTime,
+  sourceTime: clipSourceTime(clip, time - clip.startTime),
+  project: useProjectStore.getState().project.settings,
+});
+
+const playbackSize = (width: number, height: number, frameWidth: number, frameHeight: number) => {
+  const fit = fitPicture(width, height, frameWidth, frameHeight);
+  return { width: Math.max(2, Math.round(fit.width)), height: Math.max(2, Math.round(fit.height)) };
+};
 
 const getAdaptivePoolSize = (width: number, height: number): number => {
   const pixels = width * height;
@@ -137,25 +150,25 @@ const getAdaptivePoolSize = (width: number, height: number): number => {
  * Decode an image blob to an ImageBitmap sized for the PREVIEW canvas.
  * Imported / user media is often much larger than the comp (2000x2000+
  * stills), and compositing a full-res bitmap every frame is both slow and
- * memory-heavy. We downscale to fit the canvas (never upscale) — the
- * compositor cover-fits anyway, so nothing visible is lost, and this is
- * the same "display a compressed copy" behaviour generated content gets.
+ * memory-heavy. We downscale to 1.5x the canvas (never upscale); the
+ * compositor fits it again, so nothing visible is lost.
  * `createImageBitmap` decodes + resizes in one GPU-friendly step.
  */
 const decodeImageFittedToCanvas = async (
   blob: Blob,
   canvasW: number,
   canvasH: number,
+  /** The clip's fit mode: "none" shows the file's own pixels, so keep them. */
+  fitMode?: string,
 ): Promise<ImageBitmap> => {
   // Cap at 1.5x the canvas so a slight upscale on export/zoom still looks
   // crisp, while huge originals are brought down.
   const maxW = Math.max(16, Math.round((canvasW || 1920) * 1.5));
   const maxH = Math.max(16, Math.round((canvasH || 1080) * 1.5));
   const full = await createImageBitmap(blob);
-  if (full.width <= maxW && full.height <= maxH) return full;
-  const scale = Math.min(maxW / full.width, maxH / full.height);
-  const w = Math.max(1, Math.round(full.width * scale));
-  const h = Math.max(1, Math.round(full.height * scale));
+  if (fitMode === "none") return full;
+  const { width: w, height: h } = decodeSize(full.width, full.height, { width: maxW, height: maxH });
+  if (w === full.width) return full;
   try {
     const small = await createImageBitmap(full, {
       resizeWidth: w,
@@ -1658,6 +1671,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         mediaId: string;
         startTime: number;
         inPoint?: number;
+        transform?: { fitMode?: string };
       },
       time: number,
       canvasWidth: number,
@@ -1679,7 +1693,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
 
       if (mediaItem.type === "image" && mediaBlob) {
         try {
-          return await decodeImageFittedToCanvas(mediaBlob, canvasWidth, canvasHeight);
+          return await decodeImageFittedToCanvas(mediaBlob, canvasWidth, canvasHeight, clip.transform?.fitMode);
         } catch {
           return null;
         }
@@ -1796,33 +1810,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         if (video.seeking) staleDecodeRef.current++;
 
         const tempCanvas = document.createElement("canvas");
-        tempCanvas.width = canvasWidth;
-        tempCanvas.height = canvasHeight;
+        Object.assign(tempCanvas, decodeSize(video.videoWidth, video.videoHeight, { width: canvasWidth, height: canvasHeight }));
         const tempCtx = tempCanvas.getContext("2d");
         if (!tempCtx) return null;
-
-        const videoAspect = video.videoWidth / video.videoHeight;
-        const canvasAspect = canvasWidth / canvasHeight;
-        let drawWidth = canvasWidth;
-        let drawHeight = canvasHeight;
-        let offsetX = 0;
-        let offsetY = 0;
-
-        if (videoAspect > canvasAspect) {
-          drawHeight = canvasWidth / videoAspect;
-          offsetY = (canvasHeight - drawHeight) / 2;
-        } else {
-          drawWidth = canvasHeight * videoAspect;
-          offsetX = (canvasWidth - drawWidth) / 2;
-        }
-
-        // A graphic rendered with ALPHA keeps its transparent pixels: no black
-        // underlay, or it would cover the picture below as an opaque frame.
-        if (!(mediaItem as any).metadata?.graphic?.alpha) {
-          tempCtx.fillStyle = "#000000";
-          tempCtx.fillRect(0, 0, canvasWidth, canvasHeight);
-        }
-        tempCtx.drawImage(video, offsetX, offsetY, drawWidth, drawHeight);
+        tempCtx.imageSmoothingQuality = "high";
+        tempCtx.drawImage(video, 0, 0, tempCanvas.width, tempCanvas.height);
 
         return await createImageBitmap(tempCanvas);
       } catch {
@@ -1964,10 +1956,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
               continue;
             }
             try {
-              const processed = await applyEffectsToFrame(clip.id, frame, {
-                keyframes: [...(clip.keyframes ?? [])],
-                localTime: time - clip.startTime,
-              });
+              const processed = await applyEffectsToFrame(clip.id, frame, clipMoment(clip, time));
               frameMap.set(clip.id, processed.width > 0 && processed.height > 0 ? processed : frame);
             } catch {
               frameMap.set(clip.id, frame);
@@ -2963,9 +2952,9 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         const sinkHeight = Math.max(2, Math.round((settings.height || 1080) * s));
         const sink = new CanvasSink(videoTrack, {
           alpha: await Promise.resolve((videoTrack as any).canBeTransparent?.()).then((v) => v === true, () => false),
-          width: sinkWidth,
-          height: sinkHeight,
-          fit: "contain",
+          // The picture alone, in its own shape: bars would hide the track below.
+          ...playbackSize(videoTrack.displayWidth, videoTrack.displayHeight, sinkWidth, sinkHeight),
+          fit: "fill",
           poolSize: getAdaptivePoolSize(sinkWidth, sinkHeight),
         });
 
@@ -3507,10 +3496,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
                 try {
                   if (getEffectsBridge().hasClipEffects(clip.id) || (clip.effects?.length ?? 0) > 0
                     || hasEffectKeyframes(clip.keyframes)) {
-                    imgFrame = await applyEffectsToFrame(clip.id, cachedBitmap, {
-                      keyframes: [...(clip.keyframes ?? [])],
-                      localTime: currentPlayhead - clip.startTime,
-                    });
+                    imgFrame = await applyEffectsToFrame(clip.id, cachedBitmap, clipMoment(clip, currentPlayhead));
                   }
                 } catch { /* effects pass failed — show the raw frame */ }
                 imageClipFrames.push({ clip, transform, frame: imgFrame });
@@ -3524,7 +3510,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
                   try {
                     const blob = await resolveMediaBlob(mi);
                     if (blob) {
-                      const bmp = await decodeImageFittedToCanvas(blob, canvas.width, canvas.height);
+                      const bmp = await decodeImageFittedToCanvas(blob, canvas.width, canvas.height, clip.transform?.fitMode);
                       imageBitmapCacheRef.current.set(clip.id, bmp);
                     }
                   } catch { /* try again next tick */ }
@@ -3590,10 +3576,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
                         || hasEffectKeyframes(clip.keyframes)
                         || (() => { try { return getEffectsBridge().hasClipEffects(clip.id); } catch { return false; } })();
                       processedFrame = clipHasEffects
-                        ? await applyEffectsToFrame(clip.id, frameBitmap, {
-                            keyframes: [...(clip.keyframes ?? [])],
-                            localTime: currentPlayhead - clip.startTime,
-                          })
+                        ? await applyEffectsToFrame(clip.id, frameBitmap, clipMoment(clip, currentPlayhead))
                         : frameBitmap;
                     } catch {}
 
@@ -5345,6 +5328,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             ref={canvasRef}
             width={settings.width}
             height={settings.height}
+            data-preview
             className="w-full h-full object-contain bg-black"
             style={{
               cursor: hoveredGraphicClipId && !isPlaying ? "pointer" : "default",
