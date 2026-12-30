@@ -178,7 +178,7 @@ export const STORE_ACTIONS: Record<string, string> = {
   ...rows("surface:audio-effects", "addAudioEffect updateAudioEffect removeAudioEffect toggleAudioEffect"),
   ...rows("surface:sequences", "nestClipsAsSequence renameSequence"),
   updateClipBlendMode: "surface:blending",
-  updateClipBlendOpacity: "none: the export never reads it, surface transform has the opacity that works",
+  updateClipBlendOpacity: "none: the same fade as surface:transform opacity",
   updateClipEmphasisAnimation: "surface:emphasis-animation",
   updateTextContent: "surface:text-content",
   updateTextStyle: "surface:text-style",

@@ -798,6 +798,29 @@ export const useProjectStore = create<ProjectState>()(
       const next = effects.flatMap((e) => (e.id === effectId ? change(e) ?? [] : e));
       return editClip(clipId, label, (clip) => ({ ...clip, audioEffects: next }));
     };
+    /** Footage, title, shape, SVG or sticker: whichever has this id. */
+    const setClipLook = (
+      clipId: string,
+      patch: Pick<Clip, "blendMode" | "blendOpacity" | "emphasisAnimation">,
+    ): boolean => {
+      const { project } = get();
+      const has = (t: Track) => t.clips.some((c) => c.id === clipId);
+      if (project.timeline.tracks.some(has)) {
+        const tracks = project.timeline.tracks.map((t) =>
+          has(t) ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)) } : t);
+        set({ project: { ...project, timeline: { ...project.timeline, tracks }, modifiedAt: Date.now() } });
+        return true;
+      }
+      const titles = useEngineStore.getState().getTitleEngine();
+      const graphics = useEngineStore.getState().getGraphicsEngine();
+      const done =
+        (titles?.getTextClip(clipId) && titles.updateTextClip(clipId, patch)) ||
+        (graphics?.getShapeClip(clipId) && graphics.updateShapeClip(clipId, patch)) ||
+        (graphics?.getSVGClip(clipId) && graphics.updateSVGClip(clipId, patch)) ||
+        (graphics?.getStickerClip(clipId) && graphics.updateStickerClip(clipId, patch));
+      if (done) set({ project: { ...project, modifiedAt: Date.now() } });
+      return !!done;
+    };
 
     return {
       // Initial state - create empty project (Requirement 1.1)
@@ -2836,190 +2859,17 @@ export const useProjectStore = create<ProjectState>()(
         return false;
       },
 
-      updateClipBlendMode: (clipId: string, blendMode) => {
-        const { project } = get();
-
-        // Try regular timeline clips first
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = { ...clip, blendMode };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        // Try text clips
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, { blendMode });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        // Try graphics clips
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, { blendMode });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, { blendMode });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
-      },
+      updateClipBlendMode: (clipId: string, blendMode) => setClipLook(clipId, { blendMode }),
 
       updateClipBlendOpacity: (clipId: string, opacity: number) => {
-        const { project } = get();
-
         if (opacity < 0 || opacity > 100) {
           console.error("Blend opacity must be between 0 and 100");
           return false;
         }
-
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = { ...clip, blendOpacity: opacity };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, { blendOpacity: opacity });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, { blendOpacity: opacity });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, { blendOpacity: opacity });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
+        return setClipLook(clipId, { blendOpacity: opacity });
       },
 
-      updateClipEmphasisAnimation: (clipId: string, emphasisAnimation) => {
-        const { project } = get();
-
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = { ...clip, emphasisAnimation };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, { emphasisAnimation });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, { emphasisAnimation });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, { emphasisAnimation });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const stickerClip = graphicsEngine.getStickerClip(clipId);
-          if (stickerClip) {
-            graphicsEngine.updateStickerClip(clipId, { emphasisAnimation });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
-      },
+      updateClipEmphasisAnimation: (clipId: string, emphasisAnimation) => setClipLook(clipId, { emphasisAnimation }),
 
       updateClipRotate3D: (
         clipId: string,
