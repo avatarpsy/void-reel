@@ -143,7 +143,7 @@ import {
 import { ProcessingOverlay } from "./ProcessingOverlay";
 import { EditMonitorOverlay } from "./EditMonitorOverlay";
 import { useEditMonitorStore } from "../../stores/edit-monitor-store";
-import type { Clip, MotionPathConfig, GSAPMotionPathPoint } from "@openreel/core";
+import type { Clip } from "@openreel/core";
 import type { EffectMoment } from "../../bridges/effects-bridge";
 import { clipSourceTime, decodeSize, fitPicture, hasEffectKeyframes, PlayingFrames, PLAYING_POOL } from "@openreel/core";
 
@@ -699,80 +699,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const liveGraphicClipId = useLiveGraphicStore((s) => s.liveClipId);
   const liveGraphicClipIdRef = useRef<string | null>(null);
   liveGraphicClipIdRef.current = liveGraphicClipId;
-
-  const motionPathClip = React.useMemo(() => {
-    if (!motionPathMode || !motionPathClipId) return null;
-    for (const track of project.timeline.tracks) {
-      const clip = track.clips.find((c) => c.id === motionPathClipId);
-      if (clip) return clip;
-    }
-    return null;
-  }, [motionPathMode, motionPathClipId, project.timeline.tracks]);
-
-  const [motionPathConfig, setMotionPathConfig] = React.useState<MotionPathConfig | null>(null);
-
-  React.useEffect(() => {
-    if (motionPathClip) {
-      setMotionPathConfig({
-        clipId: motionPathClip.id,
-        enabled: true,
-        pathType: "bezier",
-        points: [],
-        showPath: true,
-        autoOrient: false,
-        alignOrigin: [0.5, 0.5],
-      });
-    } else {
-      setMotionPathConfig(null);
-    }
-  }, [motionPathClip]);
-
-  const handleMotionPathPointMove = React.useCallback(
-    (index: number, x: number, y: number) => {
-      setMotionPathConfig((prev) => {
-        if (!prev) return prev;
-        const newPoints = [...prev.points];
-        newPoints[index] = { ...newPoints[index], x, y };
-        return { ...prev, points: newPoints };
-      });
-    },
-    []
-  );
-
-  const handleMotionPathPointAdd = React.useCallback(
-    (point: GSAPMotionPathPoint) => {
-      setMotionPathConfig((prev) => {
-        if (!prev) return prev;
-        const newPoints = [...prev.points, point].sort((a, b) => a.time - b.time);
-        return { ...prev, points: newPoints };
-      });
-    },
-    []
-  );
-
-  const handleMotionPathPointRemove = React.useCallback((index: number) => {
-    setMotionPathConfig((prev) => {
-      if (!prev) return prev;
-      const newPoints = prev.points.filter((_, i) => i !== index);
-      return { ...prev, points: newPoints };
-    });
-  }, []);
-
-  const handleMotionPathControlPointMove = React.useCallback(
-    (pointIndex: number, handleType: "cp1" | "cp2", x: number, y: number) => {
-      setMotionPathConfig((prev) => {
-        if (!prev) return prev;
-        const newPoints = [...prev.points];
-        const point = newPoints[pointIndex];
-        if (!point.controlPoints) {
-          point.controlPoints = { cp1: { x: 0, y: 0 }, cp2: { x: 0, y: 0 } };
-        }
-        point.controlPoints[handleType] = { x, y };
-        return { ...prev, points: newPoints };
-      });
-    },
-    []
-  );
 
   const particleEngine = React.useMemo(() => getParticleEngine(), []);
   const [particleUpdateTrigger, setParticleUpdateTrigger] = React.useState(
@@ -4894,12 +4820,13 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
   }, []);
 
-  const showResizeHandles = !isPlaying && selectedClip && clipBounds;
+  // While a path is being changed its points take the place of the clip's own box.
+  const showResizeHandles = !isPlaying && !motionPathMode && selectedClip && clipBounds;
 
-  const showTextClipHandles = !isPlaying && selectedTextClip && textClipBounds;
+  const showTextClipHandles = !isPlaying && !motionPathMode && selectedTextClip && textClipBounds;
 
   const showShapeClipHandles =
-    !isPlaying && selectedShapeClip && shapeClipBounds;
+    !isPlaying && !motionPathMode && selectedShapeClip && shapeClipBounds;
 
   const showSubtitleOverlay =
     !isPlaying && selectedSubtitleObj && subtitleBounds;
@@ -5061,20 +4988,9 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           <EditMonitorOverlay />
 
           {/* Motion Path Overlay */}
-          {motionPathMode && motionPathConfig && motionPathClip && (
-            <div className="absolute inset-0 pointer-events-auto z-30">
-              <MotionPathOverlay
-                config={motionPathConfig}
-                canvasWidth={settings.width}
-                canvasHeight={settings.height}
-                currentTime={playheadPosition - motionPathClip.startTime}
-                clipDuration={motionPathClip.duration}
-                onPointMove={handleMotionPathPointMove}
-                onPointAdd={handleMotionPathPointAdd}
-                onPointRemove={handleMotionPathPointRemove}
-                onControlPointMove={handleMotionPathControlPointMove}
-                disabled={isPlaying}
-              />
+          {motionPathClipId && (
+            <div className="absolute inset-0 pointer-events-none z-30">
+              <MotionPathOverlay clipId={motionPathClipId} currentTime={playheadPosition} disabled={isPlaying || !motionPathMode} />
             </div>
           )}
 

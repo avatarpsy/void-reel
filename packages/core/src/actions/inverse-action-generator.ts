@@ -529,6 +529,8 @@ export class InverseActionGenerator {
           property: keyframe.property,
           time: keyframe.time,
           value: keyframe.value,
+          easing: keyframe.easing,
+          curve: keyframe.curve,
         });
       }
 

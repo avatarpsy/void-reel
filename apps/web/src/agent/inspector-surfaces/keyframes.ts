@@ -6,15 +6,18 @@
  * An agent thinks "at 0 s here, at 2 s there", so it says that and this
  * compiles it. The raw array stays for anything the four words do not cover.
  */
-import { ANIMATED_PROPERTIES, VOLUME_BEFORE_DUCK, type Keyframe } from "@openreel/core";
+import { ANIMATED_PROPERTIES, pathLine, pathOf, smoothPath, straightPath, VOLUME_BEFORE_DUCK, withPath, type Keyframe } from "@openreel/core";
 import type { InspectorSurface } from "./types";
 import { EASINGS } from "./easing";
-import { liveClip, movingProblem, POSITION_WORDS, saidAxis, sharesNote, storedAxis } from "./position";
+import { liveClip, movingProblem, POSITION_WORDS, saidAxis, saidPath, sharesNote, storedAxis, storedPath } from "./position";
 
-interface Point { time: number; x?: number; y?: number; value?: number; easing?: Keyframe["easing"] }
+interface XY { x: number; y: number }
+interface Point { time: number; x?: number; y?: number; value?: number; easing?: Keyframe["easing"]; in?: XY; out?: XY }
 
 export interface KeyframesConfig {
   position?: Point[];
+  path?: "straight" | "smooth";
+  followPath?: boolean;
   scale?: Point[];
   rotation?: Point[];
   opacity?: Point[];
@@ -43,6 +46,10 @@ const valueFor = (group: Group, property: string, p: Point): number | undefined 
 
 const time = { type: "number", minimum: 0, description: "Seconds from the start of the CLIP, not the timeline." };
 const easing = { enum: EASINGS, description: "How the value travels from this point to the next. Default linear." };
+const handle = {
+  type: "object", required: ["x", "y"], properties: { x: { type: "number" }, y: { type: "number" } }, additionalProperties: false,
+  description: "Curve handle, in pixels counted from this point: `out` pulls the way out of it, `in` the way into it.",
+};
 const list = (value: Record<string, unknown>, required: string[], anyOf?: unknown[]) => ({
   type: "array",
   items: {
@@ -57,15 +64,20 @@ const list = (value: Record<string, unknown>, required: string[], anyOf?: unknow
 export const surface: InspectorSurface<KeyframesConfig> = {
   name: "keyframes",
   description:
-    "Animate a clip over time: position, scale, rotation, opacity and the sound's place left to right (pan) at chosen moments, with easing (slow push-in, slide, drift, fade). A sound clip takes only pan; volume over time is `volume-automation`. Give only what should move; each one given replaces its own earlier points, [] stops it, the rest stay.",
-  appliesTo: ["video", "image", "text", "audio"],
+    "Animate a clip over time: position (straight, or along a curved path), scale, rotation, opacity and the sound's place left to right (pan) at chosen moments, with easing (slow push-in, slide, drift, fade). A sound clip takes only pan; volume over time is `volume-automation`. Give only what should move; each one given replaces its own earlier points, [] stops it, the rest stay.",
+  appliesTo: ["video", "image", "text", "audio", "graphics", "shape", "svg", "sticker"],
   schema: {
     type: "object",
     properties: {
       position: {
-        ...list({ x: { type: "number" }, y: { type: "number" } }, [], [{ required: ["x"] }, { required: ["y"] }]),
+        ...list({ x: { type: "number" }, y: { type: "number" }, in: handle, out: handle }, [], [{ required: ["x"] }, { required: ["y"] }]),
         description: POSITION_WORDS,
       },
+      path: {
+        enum: ["straight", "smooth"],
+        description: "The line through the position points: straight from one to the next (the default), or one smooth curve through all of them. For a curve of your own give points `in` and `out` instead.",
+      },
+      followPath: { type: "boolean", description: "The clip turns the way it moves, as an arrow or a car would. At rotation 0 it points right." },
       scale: {
         ...list({ value: { type: "number", minimum: 0 }, x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 } },
           [], [{ required: ["value"] }, { required: ["x"] }, { required: ["y"] }]),
@@ -93,9 +105,10 @@ export const surface: InspectorSurface<KeyframesConfig> = {
         },
       },
     },
-    anyOf: [...NAMES, "keyframes"].map((k) => ({ required: [k] })),
+    anyOf: [...NAMES, "path", "followPath", "keyframes"].map((k) => ({ required: [k] })),
     additionalProperties: false,
-    examples: [{ scale: [{ time: 0, value: 1, easing: "ease-in-out" }, { time: 3, value: 1.2 }] }],
+    examples: [{ scale: [{ time: 0, value: 1, easing: "ease-in-out" }, { time: 3, value: 1.2 }] },
+      { position: [{ time: 0, x: -400, y: 300 }, { time: 1, x: 0, y: -200 }, { time: 2, x: 400, y: 300 }], path: "smooth" }],
   },
 
   apply: (clip, config, ctx) => {
@@ -135,8 +148,23 @@ export const surface: InspectorSurface<KeyframesConfig> = {
       }
     }
 
-    if (config.position?.length || config.keyframes?.some((k) => k.property.startsWith("position."))) {
-      const off = movingProblem(clip.kind, live, next, ctx);
+    if (config.path || config.position?.some((p) => p.in || p.out)) {
+      if (clip.kind === "audio") return { ok: false, error: "path: a sound clip has no picture" };
+      if (config.path && config.position?.some((p) => p.in || p.out)) return { ok: false, error: `path: leave it out when points have \`in\` or \`out\`, they say the line themselves` };
+      const path = saidPath(clip.kind, pathOf(next, live.transform.position), frame).map((p) => {
+        const said = config.position?.find((q) => Math.abs(q.time - p.time) < 1e-4);
+        return { ...p, ...(said?.in ? { in: said.in } : {}), ...(said?.out ? { out: said.out } : {}) };
+      });
+      if (path.length < 2) return { ok: false, error: `path: a path needs at least two position points, this clip has ${path.length}` };
+      const line = config.path === "smooth" ? smoothPath(path) : config.path ? straightPath(path) : path;
+      next = withPath(next, storedPath(clip.kind, line, frame));
+    }
+    if (config.followPath && !next.some((k) => k.property.startsWith("position."))) {
+      return { ok: false, error: "followPath: the clip does not move. Give `position` points too." };
+    }
+
+    if (config.position?.length || config.path || config.followPath !== undefined || config.keyframes?.some((k) => k.property.startsWith("position."))) {
+      const off = movingProblem(clip.kind, { ...live, transform: { ...live.transform, ...(config.followPath === undefined ? {} : { followPath: config.followPath }) } }, next, ctx);
       if (off) return { ok: false, error: off };
       const shares = config.position && sharesNote(clip.kind, { x: config.position[0].x, y: config.position[0].y });
       if (shares) notes.push(shares);
@@ -147,6 +175,7 @@ export const surface: InspectorSurface<KeyframesConfig> = {
       ? !!store.updateTextClipKeyframes(clip.id, next)
       : store.updateClipKeyframes(clip.id, next) !== false;
     if (!ok) return { ok: false, error: `clip ${clip.id} not found` };
+    if (config.followPath !== undefined && config.followPath !== !!live.transform.followPath) store.updateClipTransform(clip.id, { followPath: config.followPath });
     return { ok: true, note: [`${next.length} keyframe(s)`, ...notes].join("; ") };
   },
 
@@ -172,6 +201,15 @@ export const surface: InspectorSurface<KeyframesConfig> = {
       out[group] = [...points.values()].sort((a, b) => a.time - b.time).map((p) =>
         group === "scale" && p.x !== undefined && p.x === p.y ? { time: p.time, value: p.x, easing: p.easing } : p);
     }
+    const live = liveClip(clip, ctx), path = clip.kind === "audio" ? [] : saidPath(clip.kind, pathOf(all, live.transform.position), ctx.project.settings);
+    const line = pathLine(path), points = out.position as Point[] | undefined;
+    if (line === "smooth") out.path = "smooth";
+    else if (line === "curves") for (const p of points!) {
+      const { in: before, out: after } = path.find((q) => Math.abs(q.time - p.time) < 1e-4)!;
+      if (before) p.in = before;
+      if (after) p.out = after;
+    }
+    if (points && live.transform?.followPath) out.followPath = true;
     return { ...out, keyframes: all.filter((k) => !covered.has(k.property)) };
   },
 };

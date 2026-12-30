@@ -1466,6 +1466,8 @@ export class ActionExecutor {
           time: number;
           property: string;
           value: unknown;
+          easing?: EasingType;
+          curve?: Keyframe["curve"];
         };
         // Collision-free + deterministic id via the central factory (F1/F6);
         // this replaces the old Date.now()+Math.random() jitter that was added
@@ -1475,7 +1477,8 @@ export class ActionExecutor {
           time: params.time,
           property: params.property,
           value: params.value,
-          easing: "linear" as const,
+          easing: params.easing ?? "linear",
+          ...(params.curve && { curve: params.curve }),
         };
 
         timeline.tracks = timeline.tracks.map((track: MutableTrack) => ({

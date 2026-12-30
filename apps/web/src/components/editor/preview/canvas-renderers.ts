@@ -65,6 +65,7 @@ const renderTextClipToCanvasUnsafe = (
   const animatedState = textAnimationEngine.getAnimatedState(
     textClip,
     clipLocalTime,
+    { width: canvasWidth, height: canvasHeight },
   );
   let { opacity, transform, style, visibleText } =
     animatedState;
@@ -234,7 +235,7 @@ const renderShapeClipToCanvasUnsafe = (
   time: number,
 ): void => {
   const clipLocalTime = time - clip.startTime;
-  const transform = graphicPose(clip, clipLocalTime);
+  const transform = graphicPose(clip, clipLocalTime, { width: canvasWidth, height: canvasHeight });
   // For the 3D renderer, which reads the pose off the clip.
   const transformedClip = { ...clip, transform } as GraphicClipUnion;
 

@@ -103,6 +103,7 @@ export interface UIState {
   showWelcomeScreen: boolean;
   skipWelcomeScreen: boolean;
   motionPathMode: boolean;
+  /** Whose path is drawn on the preview; with motionPathMode it can be changed there. */
   motionPathClipId: string | null;
   keyframeEditorOpen: boolean;
   select: (item: SelectionItem, addToSelection?: boolean) => void;
@@ -601,10 +602,7 @@ export const useUIStore = create<UIState>()(
         },
 
         setMotionPathMode: (enabled: boolean, clipId?: string) => {
-          set({
-            motionPathMode: enabled,
-            motionPathClipId: enabled ? clipId || null : null,
-          });
+          set({ motionPathMode: enabled, motionPathClipId: clipId ?? null });
         },
 
         setKeyframeEditorOpen: (open: boolean) => {

@@ -222,6 +222,8 @@ export interface Transform {
   readonly position: { x: number; y: number };
   readonly scale: { x: number; y: number };
   readonly rotation: number;
+  /** The clip turns with its path; `rotation` comes on top. */
+  readonly followPath?: boolean;
   readonly anchor: { x: number; y: number };
   readonly opacity: number;
   readonly borderRadius?: number;
@@ -247,6 +249,8 @@ export interface Keyframe {
   readonly property: string;
   readonly value: unknown;
   readonly easing: EasingType;
+  /** On position.x and position.y: how the path bends into and out of this point (motion-path.ts). */
+  readonly curve?: { readonly in?: number; readonly out?: number };
 }
 
 export type EasingType =

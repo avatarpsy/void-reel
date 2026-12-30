@@ -51,7 +51,7 @@ export const PANELS: Record<string, string> = {
   MarkersPanel: "surface:markers",
   MaskSection: "surface:mask",
   ModelSelector: PAID,
-  MotionPathSection: "none: no renderer reads the path, surface keyframes moves a clip along points",
+  MotionPathSection: "surface:keyframes",
   MotionPresetsPanel: "surface:keyframes + surface:entry-exit-transitions + surface:emphasis-animation",
   MotionTrackingSection: "none: the tracker makes positions up, it never looks at the picture",
   MultiCameraPanel: "surface:multicam",
@@ -114,8 +114,8 @@ export const SCREENS: Record<string, string> = {
   "dialogs/AspectRatioMatchDialog": "tool:set_project_aspect",
   "preview/CropModeView": "surface:transform",
   "preview/LiveGraphicLayer": "view",
-  "preview/MotionPathHandles": "none: no renderer reads the path",
-  "preview/MotionPathOverlay": "none: no renderer reads the path",
+  "preview/MotionPathHandles": "surface:keyframes",
+  "preview/MotionPathOverlay": "surface:keyframes",
   "preview/ParticleRenderer": "none: preview only, not in the export",
   "settings/ApiKeysPanel": "none: the person's keys are theirs to enter",
   "settings/GeneralPanel": "view",
@@ -200,7 +200,7 @@ export const STORE_ACTIONS: Record<string, string> = {
 /** packages/core/src/** /*-engine.ts, and the other files that are a feature. */
 export const ENGINES: Record<string, string> = {
   ...rows("plumbing", `export-engine mediabunny-engine photo-engine playback-engine composite-engine video-engine audio-engine
-    storage-engine speech-to-text-engine sound-library-engine expression-engine gsap-engine animation-engine`),
+    storage-engine speech-to-text-engine sound-library-engine expression-engine animation-engine`),
   "audio-effects-engine": "surface:audio-effects",
   "beat-detection-engine": "surface:beat-sync",
   "graphics-engine": "surface:graphics",

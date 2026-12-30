@@ -27,8 +27,8 @@ export function svgUrl(svgContent: string): string {
 const svgUrls = new Map<string, string>();
 
 /** Where a graphic sits `localTime` seconds after its start. */
-export function graphicPose(clip: AnyGraphic, localTime: number): Transform {
-  const t = animateTransform(clip.transform, clip.keyframes, localTime);
+export function graphicPose(clip: AnyGraphic, localTime: number, frame: { width: number; height: number }): Transform {
+  const t = animateTransform(clip.transform, clip.keyframes, localTime, frame);
   if (!clip.emphasisAnimation || clip.emphasisAnimation.type === "none") return t;
   const e = emphasisAt(clip.emphasisAnimation, localTime);
   return {

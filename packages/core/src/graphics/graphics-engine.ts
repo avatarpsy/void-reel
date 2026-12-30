@@ -433,7 +433,7 @@ export class GraphicsEngine {
     const image = graphic.type === "svg" ? await this.loadImage(svgUrl((graphic as SVGClip).svgContent))
       : graphic.type === "shape" ? undefined : await this.loadImage((graphic as StickerClip).imageUrl);
     return (ctx, time, width, height) =>
-      drawGraphic(ctx, graphic, graphicPose(graphic, time), time, width, height, image);
+      drawGraphic(ctx, graphic, graphicPose(graphic, time, { width, height }), time, width, height, image);
   }
 
   /**

@@ -5,6 +5,7 @@
  */
 import type { IrisShape, Keyframe, Transform } from "../types/timeline";
 import { animationEngine } from "./animation-engine";
+import { headingAt, positionAt } from "./motion-path";
 import { blurred } from "./picture-looks";
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -50,16 +51,26 @@ const ANIMATED: Record<string, (t: Transform, v: number) => Partial<Transform>> 
 /** Every property of a picture that a keyframe moves. */
 export const ANIMATED_PROPERTIES: readonly string[] = Object.keys(ANIMATED);
 
-/** The transform at a moment of the clip, its keyframes worked in. */
-export function animateTransform<T extends PictureTransform>(base: T, keyframes: readonly Keyframe[] | undefined, localTime: number): T {
+/**
+ * The transform at a moment of the clip, its keyframes worked in. `frame` for titles and graphics, whose position
+ * is a share of it.
+ */
+export function animateTransform<T extends PictureTransform>(
+  base: T, keyframes: readonly Keyframe[] | undefined, localTime: number, frame?: { width: number; height: number },
+): T {
   if (!keyframes?.length) return base;
   let out = base;
+  const moves = keyframes.some((k) => k.property.startsWith("position."));
+  const rest = base.position ?? { x: 0, y: 0 }, unit = frame && { x: frame.width, y: frame.height };
+  if (moves) out = { ...out, position: positionAt(rest, keyframes, localTime, unit) };
   for (const property in ANIMATED) {
+    if (property.startsWith("position.")) continue;
     const own = keyframes.filter((k) => k.property === property);
     if (!own.length) continue;
     const { value } = animationEngine.getValueAtTime(own, localTime);
     if (typeof value === "number") out = { ...out, ...ANIMATED[property](out as unknown as Transform, value) };
   }
+  if (moves && base.followPath) out = { ...out, rotation: (out.rotation ?? 0) + headingAt(rest, keyframes, localTime, unit) };
   return out;
 }
 

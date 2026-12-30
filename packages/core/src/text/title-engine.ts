@@ -273,7 +273,7 @@ export class TitleEngine {
     height: number,
     time: number,
   ): TextMetrics {
-    const animatedState = textAnimationEngine.getAnimatedState(clip, time);
+    const animatedState = textAnimationEngine.getAnimatedState(clip, time, { width, height });
     let { opacity, transform, style, visibleText, characterStates } =
       animatedState;
 

@@ -50,3 +50,4 @@ export * from "./multicam-engine";
 
 // Upscaling
 export * from "./upscaling";
+export * from "./motion-path";

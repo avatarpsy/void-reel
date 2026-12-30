@@ -22,18 +22,6 @@ export interface ExtendedKeyframe extends Keyframe {
   };
 }
 
-export interface MotionPathPoint {
-  time: number;
-  x: number;
-  y: number;
-}
-
-export interface MotionPath {
-  clipId: string;
-  points: MotionPathPoint[];
-  visible: boolean;
-}
-
 export interface KeyframeClipboard {
   keyframes: ExtendedKeyframe[];
   sourceClipId: string;
@@ -51,7 +39,6 @@ export interface KeyframeInterpolationResult {
 
 export class KeyframeEngine {
   private animationEngine: AnimationEngine;
-  private motionPaths: Map<string, MotionPath> = new Map();
   private clipboard: KeyframeClipboard | null = null;
 
   constructor(animationEngine?: AnimationEngine) {
@@ -407,48 +394,6 @@ export class KeyframeEngine {
 
   clearClipboard(): void {
     this.clipboard = null;
-  }
-  // Motion Path Visualization
-  getMotionPath(
-    clipId: string,
-    keyframes: ExtendedKeyframe[],
-    sampleCount: number = 100,
-  ): MotionPath {
-    const xKeyframes = this.getKeyframesForProperty(keyframes, "position.x");
-    const yKeyframes = this.getKeyframesForProperty(keyframes, "position.y");
-
-    if (xKeyframes.length === 0 && yKeyframes.length === 0) {
-      return { clipId, points: [], visible: false };
-    }
-    const allTimes = [...xKeyframes, ...yKeyframes].map((kf) => kf.time);
-    const minTime = Math.min(...allTimes);
-    const maxTime = Math.max(...allTimes);
-    const duration = maxTime - minTime;
-
-    const points: MotionPathPoint[] = [];
-
-    for (let i = 0; i <= sampleCount; i++) {
-      const t = minTime + (duration * i) / sampleCount;
-      const xResult = this.getValueAtTime(xKeyframes, t);
-      const yResult = this.getValueAtTime(yKeyframes, t);
-
-      points.push({
-        time: t,
-        x: typeof xResult.value === "number" ? xResult.value : 0,
-        y: typeof yResult.value === "number" ? yResult.value : 0,
-      });
-    }
-
-    const path: MotionPath = { clipId, points, visible: true };
-    this.motionPaths.set(clipId, path);
-    return path;
-  }
-
-  setMotionPathVisible(clipId: string, visible: boolean): void {
-    const path = this.motionPaths.get(clipId);
-    if (path) {
-      path.visible = visible;
-    }
   }
   private generateKeyframeId(): string {
     return `kf-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;

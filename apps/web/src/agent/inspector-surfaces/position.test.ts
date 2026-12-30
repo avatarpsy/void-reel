@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { GraphicsEngine, TitleEngine, type Clip, type Project } from "@openreel/core";
 import { useEngineStore } from "../../stores/engine-store";
 import { useProjectStore } from "../../stores/project-store";
+import { addPathPoint, movePathHandle, readMotionPath, switchPath } from "../../services/motion-path";
 import { getSurface, resolveTargetClips } from "./index";
 
 const st = () => useProjectStore.getState();
@@ -92,5 +93,48 @@ describe("one way to say where a clip goes", () => {
       expect((await run("keyframes", at(2500), id)).error).toMatch(/off the frame/);
       expect((await run("keyframes", at(2500, 2600), id)).error).toMatch(/off the frame/);
     }
+  });
+});
+
+describe("motion path", () => {
+  const position = [{ time: 0, x: -300, y: 200, easing: "linear" }, { time: 1, x: 0, y: -200, easing: "linear" }, { time: 2, x: 300, y: 200, easing: "linear" }];
+  for (const [kind, id] of [["footage", () => "film"], ["a title", () => title], ["a shape", () => shape]] as const) {
+    it(`curves ${kind}, says it back in the same words, and the panel sees the same path`, async () => {
+      const given = { position, path: "smooth", followPath: true };
+      expect(await run("keyframes", given, id())).toMatchObject({ ok: true });
+      expect(read("keyframes", id())).toMatchObject(given);
+      const seen = readMotionPath(id())!;
+      expect(seen.line).toBe("smooth");
+      expect(seen.points.map((p) => [Math.round(p.x), Math.round(p.y)])).toEqual(position.map((p) => [p.x, p.y]));
+
+      movePathHandle(id(), 1, "out", { x: 90, y: -260 });
+      const own = read("keyframes", id());
+      expect(own.path).toBeUndefined();
+      expect(own.position[1].out.x).toBeCloseTo(90, 1);
+      expect(own.position[1].out.y).toBeCloseTo(-60, 1);
+      expect(await run("keyframes", { position: own.position }, id())).toMatchObject({ ok: true });
+      expect(read("keyframes", id()).position[1].out.y).toBeCloseTo(-60, 1);
+
+      expect(await run("keyframes", { path: "straight", followPath: false }, id())).toMatchObject({ ok: true });
+      expect(readMotionPath(id())!.line).toBe("straight");
+      expect(read("keyframes", id()).followPath).toBeUndefined();
+    });
+  }
+
+  it("says what is missing", async () => {
+    expect((await run("keyframes", { path: "smooth" }, "film")).error).toContain("at least two position points");
+    expect((await run("keyframes", { followPath: true }, "film")).error).toContain("does not move");
+  });
+
+  it("goes off and on again as it was, and grows by a point", async () => {
+    await run("keyframes", { position, path: "smooth" }, "film");
+    const before = JSON.stringify(readMotionPath("film")!.points);
+    switchPath("film", false);
+    expect(readMotionPath("film")!.points).toEqual([]);
+    switchPath("film", true);
+    expect(JSON.stringify(readMotionPath("film")!.points)).toBe(before);
+    addPathPoint("film");
+    expect(readMotionPath("film")!.points.map((p) => p.time)).toEqual([0, 1, 2, 2.8]);
+    expect(readMotionPath("film")!.line).toBe("smooth");
   });
 });

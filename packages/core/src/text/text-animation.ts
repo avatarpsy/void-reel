@@ -7,6 +7,7 @@ import type {
   TextStyle,
 } from "./types";
 import { AnimationEngine } from "../video/animation-engine";
+import { animateTransform } from "../video/picture-draw";
 
 export interface AnimatedTextState {
   readonly opacity: number;
@@ -49,12 +50,15 @@ export class TextAnimationEngine {
     this.animationEngine = new AnimationEngine();
   }
 
-  getAnimatedState(clip: TextClip, time: number): AnimatedTextState {
+  /** `frame`: a title's position is a share of it. */
+  getAnimatedState(clip: TextClip, time: number, frame?: { width: number; height: number }): AnimatedTextState {
     const { animation, style, transform, text, keyframes } = clip;
 
     // First check for keyframe-based animations (entry/exit transitions)
     if (keyframes && keyframes.length > 0) {
-      return this.applyKeyframeAnimation(clip, time);
+      const moved = animateTransform(transform, keyframes, time, frame);
+      const opacity = Math.max(0, Math.min(1, moved.opacity));
+      return { opacity, transform: { ...moved, opacity }, style, visibleText: text };
     }
     if (!animation || animation.preset === "none") {
       return {
@@ -96,74 +100,6 @@ export class TextAnimationEngine {
       easedOutProgress,
       time,
     );
-  }
-
-  private applyKeyframeAnimation(
-    clip: TextClip,
-    time: number,
-  ): AnimatedTextState {
-    const { style, transform, text, keyframes } = clip;
-
-    let positionX = transform.position.x;
-    let positionY = transform.position.y;
-    let scaleX = transform.scale.x;
-    let scaleY = transform.scale.y;
-    let rotation = transform.rotation;
-    let opacity = transform.opacity;
-    let blur = 0;
-
-    const propertyGroups = new Map<string, typeof keyframes>();
-    for (const kf of keyframes!) {
-      if (!propertyGroups.has(kf.property)) {
-        propertyGroups.set(kf.property, []);
-      }
-      propertyGroups.get(kf.property)!.push(kf);
-    }
-
-    for (const [property, kfs] of propertyGroups) {
-      const result = this.animationEngine.getValueAtTime(kfs, time);
-      if (result.value !== undefined && typeof result.value === "number") {
-        switch (property) {
-          case "opacity":
-            opacity = Math.max(0, Math.min(1, result.value));
-            break;
-          case "position.x":
-            positionX = result.value;
-            break;
-          case "position.y":
-            positionY = result.value;
-            break;
-          case "scale.x":
-            scaleX = result.value;
-            break;
-          case "scale.y":
-            scaleY = result.value;
-            break;
-          case "rotation":
-            rotation = result.value;
-            break;
-          case "blur":
-            blur = Math.max(0, result.value);
-            break;
-        }
-      }
-    }
-
-    const animatedTransform: Transform = {
-      position: { x: positionX, y: positionY },
-      scale: { x: scaleX, y: scaleY },
-      rotation,
-      opacity,
-      anchor: { ...transform.anchor },
-      ...(blur > 0 && { blur }),
-    };
-
-    return {
-      opacity: animatedTransform.opacity,
-      transform: animatedTransform,
-      style,
-      visibleText: text,
-    };
   }
 
   private applyPreset(

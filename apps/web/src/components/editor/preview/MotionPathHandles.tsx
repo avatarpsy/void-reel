@@ -1,21 +1,11 @@
-import React, { useCallback, useState, useEffect, useRef } from "react";
+import React, { useCallback, useState, useEffect } from "react";
 
-interface ScreenPoint {
-  x: number;
-  y: number;
-  time: number;
-  screenX: number;
-  screenY: number;
-  controlPoints?: {
-    cp1: { x: number; y: number };
-    cp2: { x: number; y: number };
-  };
-}
+interface XY { x: number; y: number }
+/** On the screen. */
+interface ScreenPoint extends XY { in?: XY; out?: XY }
 
 interface MotionPathHandlesProps {
   points: ScreenPoint[];
-  canvasWidth: number;
-  canvasHeight: number;
   selectedPoint: number | null;
   hoveredPoint: number | null;
   disabled: boolean;
@@ -23,16 +13,16 @@ interface MotionPathHandlesProps {
   onPointHover: (index: number | null) => void;
   onPointMove: (index: number, screenX: number, screenY: number) => void;
   onPointRemove: (index: number) => void;
-  onControlPointMove: (
+  onHandleMove: (
     pointIndex: number,
-    handleType: "cp1" | "cp2",
+    side: "in" | "out",
     screenX: number,
     screenY: number
   ) => void;
 }
 
 interface DragState {
-  type: "point" | "cp1" | "cp2";
+  type: "point" | "in" | "out";
   pointIndex: number;
   startX: number;
   startY: number;
@@ -42,8 +32,6 @@ interface DragState {
 
 export const MotionPathHandles: React.FC<MotionPathHandlesProps> = ({
   points,
-  canvasWidth: _canvasWidth,
-  canvasHeight: _canvasHeight,
   selectedPoint,
   hoveredPoint,
   disabled,
@@ -51,17 +39,14 @@ export const MotionPathHandles: React.FC<MotionPathHandlesProps> = ({
   onPointHover,
   onPointMove,
   onPointRemove,
-  onControlPointMove,
+  onHandleMove,
 }) => {
-  void _canvasWidth;
-  void _canvasHeight;
   const [dragState, setDragState] = useState<DragState | null>(null);
-  const svgRef = useRef<SVGGElement>(null);
 
   const handleMouseDown = useCallback(
     (
       e: React.MouseEvent,
-      type: "point" | "cp1" | "cp2",
+      type: "point" | "in" | "out",
       pointIndex: number,
       initialX: number,
       initialY: number
@@ -98,10 +83,10 @@ export const MotionPathHandles: React.FC<MotionPathHandlesProps> = ({
       if (dragState.type === "point") {
         onPointMove(dragState.pointIndex, newX, newY);
       } else {
-        onControlPointMove(dragState.pointIndex, dragState.type, newX, newY);
+        onHandleMove(dragState.pointIndex, dragState.type, newX, newY);
       }
     },
-    [dragState, onPointMove, onControlPointMove]
+    [dragState, onPointMove, onHandleMove]
   );
 
   const handleMouseUp = useCallback(() => {
@@ -130,79 +115,39 @@ export const MotionPathHandles: React.FC<MotionPathHandlesProps> = ({
   );
 
   return (
-    <g ref={svgRef}>
+    <g>
       {points.map((point, index) => {
         const isSelected = selectedPoint === index;
         const isHovered = hoveredPoint === index;
-        const showHandles = isSelected && point.controlPoints;
 
         return (
           <g key={`point-${index}`}>
-            {showHandles && point.controlPoints && (
-              <>
-                <line
-                  x1={point.controlPoints.cp1.x}
-                  y1={point.controlPoints.cp1.y}
-                  x2={point.screenX}
-                  y2={point.screenY}
-                  stroke="#a855f7"
-                  strokeWidth="1"
-                  opacity="0.6"
-                />
-                <line
-                  x1={point.screenX}
-                  y1={point.screenY}
-                  x2={point.controlPoints.cp2.x}
-                  y2={point.controlPoints.cp2.y}
-                  stroke="#a855f7"
-                  strokeWidth="1"
-                  opacity="0.6"
-                />
-
-                <circle
-                  cx={point.controlPoints.cp1.x}
-                  cy={point.controlPoints.cp1.y}
-                  r="5"
-                  fill="#a855f7"
-                  stroke="white"
-                  strokeWidth="1"
-                  className="cursor-move pointer-events-auto"
-                  onMouseDown={(e) =>
-                    handleMouseDown(
-                      e,
-                      "cp1",
-                      index,
-                      point.controlPoints!.cp1.x,
-                      point.controlPoints!.cp1.y
-                    )
-                  }
-                />
-                <circle
-                  cx={point.controlPoints.cp2.x}
-                  cy={point.controlPoints.cp2.y}
-                  r="5"
-                  fill="#a855f7"
-                  stroke="white"
-                  strokeWidth="1"
-                  className="cursor-move pointer-events-auto"
-                  onMouseDown={(e) =>
-                    handleMouseDown(
-                      e,
-                      "cp2",
-                      index,
-                      point.controlPoints!.cp2.x,
-                      point.controlPoints!.cp2.y
-                    )
-                  }
-                />
-              </>
-            )}
+            {isSelected && !disabled && (["in", "out"] as const).map((side) => {
+              const handle = point[side];
+              return handle && (
+                <g key={side}>
+                  <line x1={handle.x} y1={handle.y} x2={point.x} y2={point.y} stroke="#a855f7" strokeWidth="1" opacity="0.6" />
+                  <circle
+                    cx={handle.x}
+                    cy={handle.y}
+                    r="5"
+                    fill="#a855f7"
+                    stroke="white"
+                    strokeWidth="1"
+                    data-motion-path-handle={`${index}-${side}`}
+                    className="cursor-move pointer-events-auto"
+                    onMouseDown={(e) => handleMouseDown(e, side, index, handle.x, handle.y)}
+                  />
+                </g>
+              );
+            })}
 
             <g
-              transform={`translate(${point.screenX}, ${point.screenY}) rotate(45)`}
-              className="pointer-events-auto cursor-move"
+              transform={`translate(${point.x}, ${point.y}) rotate(45)`}
+              data-motion-path-point={index}
+              className={disabled ? "" : "pointer-events-auto cursor-move"}
               onMouseDown={(e) =>
-                handleMouseDown(e, "point", index, point.screenX, point.screenY)
+                handleMouseDown(e, "point", index, point.x, point.y)
               }
               onMouseEnter={() => onPointHover(index)}
               onMouseLeave={() => onPointHover(null)}

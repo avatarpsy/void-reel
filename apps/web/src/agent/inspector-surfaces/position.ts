@@ -3,7 +3,7 @@
  * of the frame, titles and graphics in shares of it. The agent always speaks in
  * pixels from the middle; the conversion happens here.
  */
-import { animateTransform, fitPicture, titleEngine, type Clip, type Keyframe, type ShapeClip, type SVGClip, type TextClip, type Transform } from "@openreel/core";
+import { animateTransform, fitPicture, titleEngine, type Clip, type Keyframe, type PathPoint, type ShapeClip, type SVGClip, type TextClip, type Transform } from "@openreel/core";
 import type { ApplyContext, InspectorSurfaceClip } from "./types";
 
 export const POSITION_WORDS =
@@ -32,6 +32,18 @@ const both = (f: typeof storedAxis) => (kind: string, p: XY, ctx: ApplyContext):
 });
 export const storedPosition = both(storedAxis);
 export const saidPosition = both(saidAxis);
+
+/** A whole motion path, its handles too. */
+const pathWith = (f: typeof storedAxis, share: (size: number) => number) => (kind: string, path: readonly PathPoint[], frame: Frame): PathPoint[] => {
+  const kx = inShares(kind) ? share(frame.width) : 1, ky = inShares(kind) ? share(frame.height) : 1;
+  const handle = (h: PathPoint["in"]) => h && { x: h.x * kx, y: h.y * ky };
+  return path.map((p) => ({
+    ...p, x: f(kind, "x", p.x, frame), y: f(kind, "y", p.y, frame),
+    ...(p.in ? { in: handle(p.in) } : {}), ...(p.out ? { out: handle(p.out) } : {}),
+  }));
+};
+export const storedPath = pathWith(storedAxis, (size) => 1 / size);
+export const saidPath = pathWith(saidAxis, (size) => size);
 
 /** Said the old way (0.5, 0.85) for a title or a graphic: it works, and is worth a word. */
 export const sharesNote = (kind: string, p: XY | undefined): string | undefined => {
@@ -105,7 +117,7 @@ export function movingProblem(kind: string, clip: { transform: Transform; durati
   if (!points.length) return null;
   const times = [...new Set([...points, ...Array.from({ length: 61 }, (_, i) => (i * clip.duration) / 60)])].sort((a, b) => a - b);
   const seen = times.map((time) => {
-    const t = animateTransform(clip.transform, keyframes, time);
+    const t = animateTransform(clip.transform, keyframes, time, inShares(kind) ? frameOf(ctx) : undefined);
     return { time, t, off: isOff(kind, clip, t, ctx) };
   });
   const first = seen.findIndex((s) => !s.off), last = seen.map((s) => s.off).lastIndexOf(false);
