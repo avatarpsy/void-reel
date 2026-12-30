@@ -30,8 +30,8 @@
  */
 
 import type { InspectorSurface, InspectorSurfaceClip, ApplyContext } from "./types";
-import { TRANSITION_TYPES } from "@openreel/core";
-import type { Clip, Track, Transition } from "@openreel/core";
+import { TRANSITION_TYPES, soundOverlap } from "@openreel/core";
+import type { Clip, Project, Track, Transition } from "@openreel/core";
 
 export interface ClipTransitionConfig {
   type?: string;
@@ -83,6 +83,13 @@ export function maxTransitionDuration(a: Clip, b: Clip): number {
   return Math.max(0.1, Math.min(a.duration, b.duration) / 2);
 }
 
+/** Can this clip be heard? An image cannot, nor can a clip that is muted. */
+function hasSound(clip: Clip, project: Project): boolean {
+  if (clip.muted) return false;
+  const media = project.mediaLibrary?.items.find((m) => m.id === clip.mediaId);
+  return !media || (media.type !== "image" && media.metadata?.channels !== 0);
+}
+
 export const surface: InspectorSurface<ClipTransitionConfig> = {
   name: "clip-transitions",
   description:
@@ -103,7 +110,7 @@ export const surface: InspectorSurface<ClipTransitionConfig> = {
         enum: ["end", "start"],
         description: "\"end\" (default) = between this clip and the NEXT one. \"start\" = between the PREVIOUS clip and this one.",
       },
-      params: { type: "object", additionalProperties: true, description: "Type-specific options, e.g. { direction: \"left\" } for wipe/slide/push/whipPan." },
+      params: { type: "object", additionalProperties: true, description: "Type-specific options, e.g. { direction: \"left\" } for wipe/slide/push/whipPan. `sound`: true = the clips' own sound crossfades over the same time, false = it changes at the cut. A new crossfade has it on; send { sound: false } to turn it off, { sound: true } to add it to a transition that has none." },
       remove: { type: "boolean", description: "Remove the transition at this edge instead of adding one. Scene boundaries between NEW SHOTS carry a short crossfade by default — the person asked for blends, not abrupt cuts. Remove one ONLY when the person asked for a hard cut in their own words; \"hard cut\" in a coordinator's delegated brief is shorthand for \"new shot\" and does not count (Grok test #8, 29 Sep, lost its blend that way)." },
     },
     additionalProperties: false,
@@ -187,45 +194,50 @@ export const surface: InspectorSurface<ClipTransitionConfig> = {
       return { ok: true, note: `removed ${existing.type}` };
     }
 
-    const type = String(config.type ?? "crossfade");
+    // What is left out stays as it is on a transition that is already there.
+    const type = String(config.type ?? existing?.type ?? "crossfade");
     if (!(TRANSITION_TYPES as readonly string[]).includes(type)) {
       return { ok: false, error: `unknown transition type "${type}" — see the schema enum` };
     }
 
     const ceiling = maxTransitionDuration(pair.a, pair.b);
-    const wanted = typeof config.durationSec === "number" ? config.durationSec : DEFAULT_DURATION;
+    const wanted = typeof config.durationSec === "number" ? config.durationSec : existing?.duration ?? DEFAULT_DURATION;
     const duration = Math.max(0.1, Math.min(wanted, ceiling));
+
+    const params: Record<string, unknown> = { ...(existing?.type === type ? existing.params : {}), ...config.params };
+    if (params.sound === undefined && type === "crossfade" && existing?.type !== "crossfade" && [pair.a, pair.b].every((c) => hasSound(c, project))) {
+      params.sound = true;
+    }
 
     // Replace rather than stack: two transitions on one cut would both claim
     // the same frames, and the first match wins at render time — so the second
     // would silently do nothing.
-    if (existing) {
-      await exec.execute(
-        { type: "transition/remove", id: `tr-rp-${Date.now().toString(36)}`, timestamp: Date.now(), params: { transitionId: existing.id } },
+    const { asOneStep, useProjectStore } = await import("../../stores/project-store");
+    const r = await asOneStep(useProjectStore.getState().actionHistory, `Add ${type} transition`, async () => {
+      if (existing) {
+        await exec.execute(
+          { type: "transition/remove", id: `tr-rp-${Date.now().toString(36)}`, timestamp: Date.now(), params: { transitionId: existing.id } },
+          project,
+        );
+      }
+      return exec.execute(
+        {
+          type: "transition/add",
+          id: `tr-add-${Date.now().toString(36)}`,
+          timestamp: Date.now(),
+          params: { clipAId: pair.a.id, clipBId: pair.b.id, transitionType: type, duration, params },
+        },
         project,
       );
-    }
-
-    const r = await exec.execute(
-      {
-        type: "transition/add",
-        id: `tr-add-${Date.now().toString(36)}`,
-        timestamp: Date.now(),
-        params: {
-          clipAId: pair.a.id,
-          clipBId: pair.b.id,
-          transitionType: type,
-          duration,
-          ...(config.params ? { params: config.params } : {}),
-        },
-      },
-      project,
-    );
+    });
     if (!r?.success) return { ok: false, error: r?.error?.message ?? "transition/add failed" };
     await commit();
 
     const clamped = duration < wanted ? ` (clamped from ${wanted}s)` : "";
-    return { ok: true, note: `${type} ${duration}s between ${pair.a.id} → ${pair.b.id}${clamped}` };
+    const sound = params.sound !== true ? ""
+      : soundOverlap(pair.a, pair.b, duration, project) ? ", sound too"
+        : ", but the sound still changes at the cut: neither recording goes on past it";
+    return { ok: true, note: `${type} ${duration}s between ${pair.a.id} → ${pair.b.id}${clamped}${sound}` };
   },
 
   read: (clip, ctx) => {
@@ -241,6 +253,7 @@ export const surface: InspectorSurface<ClipTransitionConfig> = {
       id: t.id,
       type: t.type,
       duration: t.duration,
+      params: t.params,
       // Which edge of THIS clip it sits on, which is how the agent addressed it.
       at: t.clipAId === clip.id ? "end" : "start",
       otherClipId: t.clipAId === clip.id ? t.clipBId : t.clipAId,

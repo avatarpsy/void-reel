@@ -1549,6 +1549,7 @@ export class ActionExecutor {
           clipBId: string;
           transitionType: TransitionType;
           duration: number;
+          params?: Record<string, unknown>;
         };
         const clipA = this.findClip(timeline, params.clipAId);
         if (clipA) {
@@ -1568,7 +1569,7 @@ export class ActionExecutor {
               clipBId: params.clipBId,
               type: params.transitionType,
               duration: params.duration,
-              params: {},
+              params: params.params ?? {},
             };
             track.transitions = [...(track.transitions || []), newTransition];
           }
