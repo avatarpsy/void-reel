@@ -53,6 +53,7 @@ import {
   initializeAutoSave,
   type AutoSaveMetadata,
 } from "../services/auto-save";
+import { applyClipEngineState, captureClipEngineState } from "../services/clip-engine-state";
 import { useEngineStore } from "./engine-store";
 import { useTimelineStore } from "./timeline-store";
 import { useUIStore } from "./ui-store";
@@ -498,14 +499,21 @@ export interface ProjectState {
   updateClipKeyframes: (clipId: string, keyframes: Keyframe[]) => boolean;
 
   // Undo/Redo
-  undo: () => Promise<ActionResult>;
+  /** `floor`: never undo below this main-history depth (used by restore). */
+  undo: (floor?: unknown) => Promise<ActionResult>;
   redo: () => Promise<ActionResult>;
   canUndo: () => boolean;
   canRedo: () => boolean;
   // Snapshot restore — walks undo/redo stack until undoStack.length matches
   // snapshot.stackIndex, replaying inverse actions to bring the project
   // back to the state it had when the snapshot was taken.
-  restoreToSnapshot: (snapshotId: string) => Promise<ActionResult>;
+  /** Mark this moment on BOTH undo stacks (edits, and caption/shape creation). */
+  createSnapshot: (name: string) => import("@openreel/core").HistorySnapshot;
+  /** Undo everything made since the mark, or change nothing and say why. */
+  restoreToSnapshot: (snapshotId: string) => Promise<ActionResult & { undone?: number }>;
+  /** Both undo stacks and the marks, for the save. */
+  serializeHistory: () => string;
+  restoreHistory: (json: string) => void;
 
   // Execute arbitrary action
   setTrackVolume: (trackId: string, volume: number) => Promise<ActionResult>;
@@ -690,6 +698,43 @@ function alignSequenceContext(context: string | undefined): void {
   if ((state.sequenceFrame?.compoundId ?? null) !== want) state.openSequence(want);
 }
 
+const EXECUTOR_OPTIONS = {
+  getTitleEngine: () => useEngineStore.getState().getTitleEngine() ?? null,
+  applyEngineState: applyClipEngineState,
+};
+
+/** Put a caption/shape back exactly as it was, same id, on redo. */
+function reinsertCreatedClip(entry: ClipHistoryEntry, trackId: string): boolean {
+  const eng = useEngineStore.getState();
+  const clip = { ...entry.clipData, trackId };
+  const without = <T extends { id: string }>(all: T[]) => all.filter((c) => c.id !== entry.clipId);
+  if (entry.type === "text") {
+    const te = eng.getTitleEngine();
+    te?.loadTextClips([...without(te.getAllTextClips()), clip as TextClip]);
+    return !!te;
+  }
+  const ge = eng.getGraphicsEngine();
+  if (!ge) return false;
+  if (entry.type === "shape") ge.loadShapeClips([...without(ge.getAllShapeClips()), clip as ShapeClip]);
+  else if (entry.type === "svg") ge.loadSVGClips([...without(ge.getAllSVGClips()), clip as SVGClip]);
+  else ge.loadStickerClips([...without(ge.getAllStickerClips()), clip as StickerClip]);
+  return true;
+}
+
+/** The project after a caption was undone (`gone`) or redone: `textClips` is
+ *  what a remote tick rebuilds from, and without the tombstone the additive
+ *  merge hands an undone caption straight back. */
+function withCaptionHistory(project: Project, clipId: string, gone: boolean): Project {
+  const te = useEngineStore.getState().getTitleEngine();
+  const key = `clip:${clipId}`;
+  const tombs = (project.deletedTracks ?? []).filter((d) => d.id !== key);
+  return {
+    ...project,
+    textClips: te ? te.getAllTextClips() : project.textClips,
+    deletedTracks: gone ? [...tombs, { id: key, clipIds: [clipId], at: Date.now() }] : tombs,
+  };
+}
+
 export const useProjectStore = create<ProjectState>()(
   subscribeWithSelector((set, get) => {
     const actionHistory = withSequenceContext(new ActionHistory());
@@ -697,9 +742,7 @@ export const useProjectStore = create<ProjectState>()(
     // (caption add / remove / update) route through ActionExecutor
     // and enter ActionHistory — without this, caption mutations were
     // bypassing undo entirely (executor would silent-no-op text/*).
-    const actionExecutor = new ActionExecutor(actionHistory, {
-      getTitleEngine: () => useEngineStore.getState().getTitleEngine() ?? null,
-    });
+    const actionExecutor = new ActionExecutor(actionHistory, EXECUTOR_OPTIONS);
 
     return {
       // Initial state - create empty project (Requirement 1.1)
@@ -869,9 +912,7 @@ export const useProjectStore = create<ProjectState>()(
         settings?: Partial<ProjectSettings>,
       ) => {
         const newHistory = withSequenceContext(new ActionHistory());
-        const newExecutor = new ActionExecutor(newHistory, {
-          getTitleEngine: () => useEngineStore.getState().getTitleEngine() ?? null,
-        });
+        const newExecutor = new ActionExecutor(newHistory, EXECUTOR_OPTIONS);
         set({
           project: createEmptyProject(name, settings),
           actionHistory: newHistory,
@@ -945,9 +986,7 @@ export const useProjectStore = create<ProjectState>()(
         }
 
         const newHistory = withSequenceContext(new ActionHistory());
-        const newExecutor = new ActionExecutor(newHistory, {
-          getTitleEngine: () => useEngineStore.getState().getTitleEngine() ?? null,
-        });
+        const newExecutor = new ActionExecutor(newHistory, EXECUTOR_OPTIONS);
 
         // Fix legacy projects where timeline.duration was never persisted
         const computedDuration = project.timeline.tracks.reduce((max, track) =>
@@ -2210,6 +2249,13 @@ export const useProjectStore = create<ProjectState>()(
         };
         const result = await actionExecutor.execute(action, project);
         if (result.success) {
+          // Wheels, curves, HSL and LUT are kept per clip id, so the new half
+          // has to be given them.
+          const look = getEffectsBridge();
+          const half = (action.params as { __addedId?: string }).__addedId;
+          if (half && look.isInitialized() && look.hasStoredState(clipId)) {
+            look.restoreAllEffects({ [half]: structuredClone(look.serializeEffects(clipId)) });
+          }
           set({ project: { ...project, modifiedAt: Date.now() } });
         }
         return result;
@@ -2382,7 +2428,8 @@ export const useProjectStore = create<ProjectState>()(
         // wasn't touched" undo behaviour.
         const previous: Record<string, unknown> = {};
         for (const k of Object.keys(updates)) {
-          previous[k] = (before as unknown as Record<string, unknown>)[k];
+          // null, not undefined: "this field was not set" must survive a save.
+          previous[k] = (before as unknown as Record<string, unknown>)[k] ?? null;
         }
         const action: Action = {
           type: "text/update",
@@ -3149,7 +3196,8 @@ export const useProjectStore = create<ProjectState>()(
       },
 
       // Undo/Redo
-      undo: async () => {
+      undo: async (floorArg?: unknown) => {
+        const floor = typeof floorArg === "number" ? floorArg : 0;
         const { project, actionExecutor, actionHistory, clipUndoStack, clipRedoStack } = get();
 
         // Dual-stack undo/redo system: clipUndoStack handles graphics/text/svg/sticker clips created outside the main timeline
@@ -3167,7 +3215,17 @@ export const useProjectStore = create<ProjectState>()(
             clipUndoTop?.timestamp == null ||
             clipUndoTop.timestamp >= execUndoTs);
         if (takeClipUndo) {
-          const entry = clipUndoStack[clipUndoStack.length - 1];
+          const top = clipUndoStack[clipUndoStack.length - 1];
+          // Keep the clip as it is NOW (moved, restyled, timed) for redo.
+          const liveClip = (() => {
+            const eng = useEngineStore.getState();
+            if (top.type === "text") return eng.getTitleEngine()?.getTextClip(top.clipId);
+            const ge = eng.getGraphicsEngine();
+            if (top.type === "shape") return ge?.getShapeClip(top.clipId);
+            if (top.type === "svg") return ge?.getSVGClip(top.clipId);
+            return ge?.getStickerClip(top.clipId);
+          })();
+          const entry: ClipHistoryEntry = { ...top, clipData: liveClip ?? top.clipData };
           let deleted = false;
 
           // Dispatch to appropriate engine based on clip type, then remove from engines' internal state
@@ -3201,8 +3259,9 @@ export const useProjectStore = create<ProjectState>()(
 
           if (deleted) {
             // Move entry from undo to redo stack for redo support, pop from undo
+            const base = entry.type === "text" ? withCaptionHistory(project, entry.clipId, true) : project;
             set({
-              project: { ...project, modifiedAt: Date.now() },
+              project: { ...base, modifiedAt: Date.now() },
               clipUndoStack: clipUndoStack.slice(0, -1),
               clipRedoStack: [...clipRedoStack, { ...entry, hadEmptyTrackUndo: false }],
             });
@@ -3232,7 +3291,11 @@ export const useProjectStore = create<ProjectState>()(
               }
 
               // If track is empty, check if previous action was creating this track
-              if (!trackHasClips) {
+              if (!trackHasClips && entry.createdTrack) {
+                // The caption brought this track with it; it goes with it.
+                const p = get().project;
+                set({ project: { ...p, timeline: { ...p.timeline, tracks: p.timeline.tracks.filter((t) => t.id !== trackId) } } });
+              } else if (!trackHasClips && actionHistory.getUndoStackSize() > floor) {
                 const { actionHistory } = get();
                 const lastEntry = actionHistory.peekUndo();
                 const lastAction = lastEntry?.action;
@@ -3273,6 +3336,11 @@ export const useProjectStore = create<ProjectState>()(
 
             return { success: true };
           }
+          // Already deleted some other way (the Delete key, remove_clip): there
+          // is nothing left to undo, so go on to the edit before it. Leaving
+          // the entry here blocked every older creation behind it.
+          set({ clipUndoStack: clipUndoStack.slice(0, -1) });
+          return get().undo(floor);
         }
 
         // Fall back to action executor for timeline operations, track changes, media operations, etc.
@@ -3305,7 +3373,6 @@ export const useProjectStore = create<ProjectState>()(
             clipRedoTop.timestamp <= execRedoTs);
         if (takeClipRedo) {
           const entry = clipRedoStack[clipRedoStack.length - 1];
-          let restored = false;
           let newTrackId: string | undefined;
 
           // If the track was also undone, redo the track creation first
@@ -3329,64 +3396,14 @@ export const useProjectStore = create<ProjectState>()(
           // Use the new track ID if track was recreated, otherwise use original
           const targetTrackId = newTrackId || entry.trackId;
 
-          // Recreate the clip in the appropriate engine using saved clipData
-          // Must use same parameters as original creation to ensure consistency
-          if (entry.type === "shape") {
-            const graphicsEngine = useEngineStore
-              .getState()
-              .getGraphicsEngine();
-            if (graphicsEngine) {
-              const shapeData = entry.clipData as ShapeClip;
-              graphicsEngine.createShape(
-                {
-                  shapeType: shapeData.shapeType,
-                  width: 200,
-                  height: 200,
-                  style: shapeData.style,
-                },
-                targetTrackId,
-                shapeData.startTime,
-                shapeData.duration,
-              );
-              restored = true;
-            }
-          } else if (entry.type === "text") {
-            const titleEngine = useEngineStore.getState().getTitleEngine();
-            if (titleEngine) {
-              const textData = entry.clipData as TextClip;
-              titleEngine.createTextClip({
-                trackId: targetTrackId,
-                startTime: textData.startTime,
-                text: textData.text,
-                duration: textData.duration,
-                style: textData.style,
-              });
-              restored = true;
-            }
-          } else if (entry.type === "svg") {
-            const graphicsEngine = useEngineStore
-              .getState()
-              .getGraphicsEngine();
-            if (graphicsEngine) {
-              const svgData = entry.clipData as SVGClip;
-              graphicsEngine.importSVG(
-                svgData.svgContent,
-                targetTrackId,
-                svgData.startTime,
-                svgData.duration,
-              );
-              restored = true;
-            }
-          } else if (entry.type === "sticker") {
-            const graphicsEngine = useEngineStore
-              .getState()
-              .getGraphicsEngine();
-            if (graphicsEngine) {
-              const stickerData = entry.clipData as StickerClip;
-              graphicsEngine.addStickerClip({ ...stickerData, trackId: targetTrackId });
-              restored = true;
-            }
+          if (entry.createdTrack && !get().project.timeline.tracks.some((t) => t.id === entry.trackId)) {
+            const p = get().project;
+            set({ project: { ...p, timeline: { ...p.timeline, tracks: [{ ...entry.createdTrack }, ...p.timeline.tracks] } } });
           }
+
+          // The same clip comes back, with the same id: later edits in the
+          // history (moves, restyles) point at that id.
+          const restored = reinsertCreatedClip(entry, targetTrackId);
 
           if (restored) {
             // Update the entry with new track ID for future undo/redo
@@ -3395,8 +3412,9 @@ export const useProjectStore = create<ProjectState>()(
               : entry;
 
             // Move entry from redo back to undo stack, pop from redo
+            const redone = entry.type === "text" ? withCaptionHistory(get().project, entry.clipId, false) : get().project;
             set({
-              project: { ...get().project, modifiedAt: Date.now() },
+              project: { ...redone, modifiedAt: Date.now() },
               clipUndoStack: [...clipUndoStack, updatedEntry],
               clipRedoStack: clipRedoStack.slice(0, -1),
             });
@@ -3426,32 +3444,80 @@ export const useProjectStore = create<ProjectState>()(
         return clipRedoStack.length > 0 || actionHistory.canRedo();
       },
 
+      createSnapshot: (name: string) =>
+        get().actionHistory.createSnapshot(name, get().clipUndoStack.length),
+
       restoreToSnapshot: async (snapshotId: string) => {
-        const { actionHistory, actionExecutor } = get();
+        const refuse = (message: string) => ({ success: false as const, undone: 0, error: { code: "INVALID_PARAMS" as const, message } });
+        const { actionHistory } = get();
         const snap = actionHistory.getSnapshots().find((s) => s.id === snapshotId);
-        if (!snap) {
-          return { success: false, error: { code: "INVALID_PARAMS", message: "Snapshot not found" } };
+        if (!snap) return refuse("MARK_GONE: this checkpoint is no longer in the edit history. Nothing was changed.");
+        const mainFloor = snap.stackIndex;
+        const clipFloor = snap.clipStackIndex;
+        if (typeof clipFloor !== "number") {
+          return refuse("MARK_TOO_OLD: this checkpoint does not say which captions existed when it was made, so going back would leave some behind. Nothing was changed.");
         }
-        const target = snap.stackIndex;
-        let guard = 0;
-        const MAX_STEPS = 5000;
-        // Walk backwards: replay inverseActions until undoStack length matches.
-        // undoGroup() may pop multiple entries when an auto-grouped sequence
-        // exists, so re-read the size after each step instead of decrementing.
-        while (actionHistory.getUndoStackSize() > target && guard++ < MAX_STEPS) {
-          alignSequenceContext(actionHistory.peekUndo()?.context);
-          const r = await actionExecutor.undo(get().project);
-          if (!r.success) break;
+        const main = () => get().actionHistory.getUndoStackSize();
+        const clips = () => get().clipUndoStack.length;
+        if (actionHistory.getHistoryEntries().slice(mainFloor).some((e) => !e.inverseAction)) {
+          return refuse("CANNOT_UNDO: an edit made after this checkpoint cannot be undone. Nothing was changed.");
         }
-        // Walk forward (when restoring to a snapshot ahead of current).
-        while (actionHistory.getUndoStackSize() < target && guard++ < MAX_STEPS) {
-          alignSequenceContext(actionHistory.peekRedo()?.context);
-          const r = await actionExecutor.redo(get().project);
-          if (!r.success) break;
+
+        // Everything a failed step could have touched, so a restore that
+        // cannot finish leaves the film as it was found.
+        const keep = {
+          project: { ...get().project, timeline: JSON.parse(JSON.stringify(get().project.timeline)) },
+          sequenceFrame: get().sequenceFrame,
+          sequenceTabs: get().sequenceTabs,
+          overlays: readEngineOverlays(),
+          history: actionHistory.serialize(),
+          clipUndoStack: get().clipUndoStack,
+          clipRedoStack: get().clipRedoStack,
+          engines: get().project.timeline.tracks.flatMap((t) => t.clips.map((c) => [c.id, captureClipEngineState(c.id)] as const)),
+        };
+        let undone = 0;
+        let failed: string | null = null;
+        // Both stacks, newest entry first (`undo` picks by time), until each is
+        // back at the depth the mark recorded.
+        while (main() > mainFloor || clips() > clipFloor) {
+          const before = main() + clips();
+          const r = await get().undo(mainFloor);
+          if (!r.success || main() + clips() >= before) { failed = r.error?.message ?? "an edit could not be undone"; break; }
+          undone++;
+        }
+        // The person had undone past the mark: go forward to it again.
+        while (!failed && (main() < mainFloor || clips() < clipFloor)) {
+          const before = main() + clips();
+          const r = await get().redo();
+          if (!r.success || main() + clips() <= before) failed = r.error?.message ?? "an edit could not be redone";
+        }
+        if (!failed && (main() !== mainFloor || clips() !== clipFloor)) failed = "the history did not line up with the checkpoint";
+        if (failed) {
+          loadEngineOverlays(keep.overlays);
+          for (const [id, state] of keep.engines) applyClipEngineState(id, state);
+          get().actionHistory.restore(keep.history);
+          set({ project: { ...keep.project, modifiedAt: Date.now() }, sequenceFrame: keep.sequenceFrame, sequenceTabs: keep.sequenceTabs, clipUndoStack: keep.clipUndoStack, clipRedoStack: keep.clipRedoStack });
+          return refuse(`RESTORE_FAILED: ${failed}. Nothing was changed.`);
         }
         // Tick modifiedAt to push subscribers (autosave) and fan out a fresh project ref.
         set({ project: { ...get().project, modifiedAt: Date.now() } });
-        return { success: true };
+        return { success: true, undone };
+      },
+
+      serializeHistory: () => {
+        const { actionHistory, clipUndoStack, clipRedoStack } = get();
+        return JSON.stringify({ ...actionHistory.serialize(), clipUndoStack, clipRedoStack });
+      },
+
+      restoreHistory: (json: string) => {
+        const data = JSON.parse(json);
+        get().actionHistory.restore(data);
+        // Saves made before the caption stack was kept: their marks have no
+        // clip depth either, so a restore to one refuses rather than guesses.
+        set({
+          clipUndoStack: Array.isArray(data?.clipUndoStack) ? data.clipUndoStack : [],
+          clipRedoStack: Array.isArray(data?.clipRedoStack) ? data.clipRedoStack : [],
+        });
       },
 
       // Execute arbitrary action
@@ -3482,8 +3548,7 @@ export const useProjectStore = create<ProjectState>()(
           // stackIndex but the stack has been wiped.
           () => {
             try {
-              const { actionHistory } = get();
-              return JSON.stringify(actionHistory.serialize());
+              return get().serializeHistory();
             } catch {
               return null;
             }
@@ -3580,16 +3645,7 @@ export const useProjectStore = create<ProjectState>()(
           // Rehydrate undo/redo + named snapshots from the autosave
           // record. Older autosaves (no historyData) leave history
           // empty — same behaviour as before this change.
-          if (persistedHistory) {
-            try {
-              newHistory.restore(JSON.parse(persistedHistory));
-            } catch (e) {
-              console.warn("[recover] history restore failed, starting fresh:", e);
-            }
-          }
-          const newExecutor = new ActionExecutor(newHistory, {
-            getTitleEngine: () => useEngineStore.getState().getTitleEngine() ?? null,
-          });
+          const newExecutor = new ActionExecutor(newHistory, EXECUTOR_OPTIONS);
           set({
             project: projectWithMedia,
             actionHistory: newHistory,
@@ -3600,6 +3656,13 @@ export const useProjectStore = create<ProjectState>()(
             sequenceFrame: null,
             sequenceTabs: [],
           });
+          if (persistedHistory) {
+            try {
+              get().restoreHistory(persistedHistory);
+            } catch (e) {
+              console.warn("[recover] history restore failed, starting fresh:", e);
+            }
+          }
 
           await projectManager.addToRecent(projectWithMedia);
           return true;
@@ -3673,6 +3736,7 @@ export const useProjectStore = create<ProjectState>()(
         // Push to undo stack for undo support (separate from main timeline undo/redo)
         // This prevents text clip creation from being conflated with timeline operations
         const { clipUndoStack } = get();
+        get().actionHistory.dropSnapshotsAboveClipDepth(clipUndoStack.length);
         const historyEntry: ClipHistoryEntry = {
           type: "text",
           clipId: textClip.id,
@@ -3904,6 +3968,7 @@ export const useProjectStore = create<ProjectState>()(
         // track (consistent), and create it SYNCHRONOUSLY (no async addTrack +
         // rename) so a burst of phrases can't race into duplicate "Captions" /
         // "Text N" tracks — the rename used to be reverted by the live merge.
+        let createdTrack: Track | undefined;
         let captionsTrack =
           get().project.timeline.tracks.find((t) => t.id === "track-captions") ??
           get().project.timeline.tracks.find(
@@ -3923,6 +3988,7 @@ export const useProjectStore = create<ProjectState>()(
             solo: false,
           };
           captionsTrack = newTrack;
+          createdTrack = newTrack;
           set((state) => ({
             project: {
               ...state.project,
@@ -3962,6 +4028,11 @@ export const useProjectStore = create<ProjectState>()(
           duration,
           viralStyle,
         );
+
+        if (created && createdTrack) {
+          const stack = get().clipUndoStack;
+          set({ clipUndoStack: [...stack.slice(0, -1), { ...stack[stack.length - 1], createdTrack }] });
+        }
 
         if (created) {
           // Per-word timing (clip-relative) drives the kinetic word highlight;
@@ -4233,6 +4304,7 @@ export const useProjectStore = create<ProjectState>()(
         // Push to clip-specific undo stack (separate from timeline undo/redo)
         // This keeps graphics operations isolated from timeline operations in history
         const { clipUndoStack } = get();
+        get().actionHistory.dropSnapshotsAboveClipDepth(clipUndoStack.length);
         const historyEntry: ClipHistoryEntry = {
           type: "shape",
           clipId: shapeClip.id,
@@ -4381,6 +4453,7 @@ export const useProjectStore = create<ProjectState>()(
 
           // Push to clip-specific undo stack for separate undo/redo handling
           const { clipUndoStack } = get();
+          get().actionHistory.dropSnapshotsAboveClipDepth(clipUndoStack.length);
           const historyEntry: ClipHistoryEntry = {
             type: "svg",
             clipId: svgClip.id,

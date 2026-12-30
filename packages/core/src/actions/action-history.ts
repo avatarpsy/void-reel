@@ -26,7 +26,12 @@ export interface HistorySnapshot {
   name: string;
   timestamp: number;
   stackIndex: number;
+  /** Depth of the editor store's separate clip-creation undo stack (captions,
+   *  shapes) at the same moment. Absent on marks made before it was kept. */
+  clipStackIndex?: number;
 }
+
+let snapshotSeq = 0;
 
 const ACTION_DESCRIPTIONS: Record<
   string,
@@ -143,7 +148,9 @@ export class ActionHistory {
     this.redoStack = [];
 
     this.snapshots = this.snapshots.filter(
-      (s) => s.stackIndex <= this.undoStack.length,
+      // Strictly below: a mark AT the new depth was made after an entry that
+      // has since been undone and replaced by this one, so it is outdated.
+      (s) => s.stackIndex < this.undoStack.length,
     );
 
     if (this.undoStack.length > this.maxHistorySize) {
@@ -248,16 +255,28 @@ export class ActionHistory {
     return actions;
   }
 
-  createSnapshot(name: string): HistorySnapshot {
+  createSnapshot(name: string, clipStackIndex?: number): HistorySnapshot {
     const snapshot: HistorySnapshot = {
-      id: `snapshot-${Date.now()}`,
+      // Two marks can land in one millisecond (the agent's own and the
+      // automatic one before an inspector edit); the id must still be unique.
+      id: `snapshot-${Date.now()}-${++snapshotSeq}`,
       name,
       timestamp: Date.now(),
       stackIndex: this.undoStack.length,
+      ...(typeof clipStackIndex === "number" ? { clipStackIndex } : {}),
     };
     this.snapshots.push(snapshot);
+    // The next edit must not auto-group with one made before the mark, or
+    // undoing it would also take back work the mark is meant to keep.
+    this.lastActionTime = 0;
     this.notify();
     return snapshot;
+  }
+
+  /** A new caption/shape was created with `clipDepth` older ones below it:
+   *  marks deeper than that point at creations that no longer exist. */
+  dropSnapshotsAboveClipDepth(clipDepth: number): void {
+    this.snapshots = this.snapshots.filter((s) => (s.clipStackIndex ?? 0) <= clipDepth);
   }
 
   getSnapshots(): HistorySnapshot[] {

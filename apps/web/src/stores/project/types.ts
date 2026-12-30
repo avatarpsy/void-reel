@@ -44,6 +44,8 @@ export interface ClipHistoryEntry {
   /** When this creation was recorded — lets undo/redo interleave this stack
    *  with the ActionHistory (moves/trims/etc.) in true temporal order. */
   timestamp?: number;
+  /** The Captions track, when this caption was the one that created it. */
+  createdTrack?: Track;
 }
 
 export interface ProjectState {

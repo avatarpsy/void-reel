@@ -13,6 +13,7 @@ import type {
   TextClipAction,
   MediaAction,
   ProjectAction,
+  ClipEngineState,
 } from "../types/actions";
 import type {
   Project,
@@ -34,6 +35,7 @@ import type {
 } from "../utils/immutable-updates";
 import type { TextClip } from "../text/types";
 import type { UpdateTextClipOptions } from "../text/title-engine";
+import { getSpeedEngine } from "../video/speed-engine";
 import { ActionValidator } from "./action-validator";
 import { ActionHistory } from "./action-history";
 import { InverseActionGenerator } from "./inverse-action-generator";
@@ -113,6 +115,9 @@ export interface ActionExecutorOptions {
    *  executor is constructed — common in the editor where the engine
    *  initialises after the project store. */
   getTitleEngine?: () => TitleEngineAdapter | null;
+  /** Puts back the engine half of a clip (effects, retiming) on undo/redo of
+   *  a `clip/applyState`. */
+  applyEngineState?: (clipId: string, state: ClipEngineState) => void;
   /** Injectable id source (F1/F6). Omit for the collision-free runtime
    *  default; tests pass a seeded generator for determinism. */
   idGenerator?: IdGenerator;
@@ -124,6 +129,7 @@ export class ActionExecutor {
   private inverseGenerator: InverseActionGenerator;
   private lastAddedIds: Map<string, string> = new Map();
   private getTitleEngine: () => TitleEngineAdapter | null;
+  private applyEngineState: ActionExecutorOptions["applyEngineState"];
   private ids: IdGenerator;
   // FOUNDATION FIX (F5): serialize execute/undo/redo so concurrent callers (the
   // agent issues edits in parallel) can't interleave — each mutation completes
@@ -136,6 +142,7 @@ export class ActionExecutor {
     this.history = history || new ActionHistory();
     this.inverseGenerator = new InverseActionGenerator();
     this.getTitleEngine = options?.getTitleEngine ?? (() => null);
+    this.applyEngineState = options?.applyEngineState;
     this.ids = options?.idGenerator ?? createIdGenerator();
   }
 
@@ -443,12 +450,34 @@ export class ActionExecutor {
         }
       }
     }
+    const meta = action.params.timeline;
+    if (meta) {
+      const timeline = project.timeline as MutableTimeline;
+      const names = new Map(meta.trackNames.map((n) => [n.trackId, n]));
+      (project as { timeline: unknown }).timeline = {
+        ...timeline,
+        markers: structuredClone(meta.markers),
+        tracks: timeline.tracks.map((t: MutableTrack) => {
+          const n = names.get(t.id);
+          return n && (n.name !== t.name || n.role !== t.role) ? { ...t, name: n.name, role: n.role } : t;
+        }),
+      };
+    }
+    for (const { clipId, state } of action.params.engines ?? []) {
+      this.applyEngineState?.(clipId, state);
+    }
     const textStates = action.params.textClips ?? [];
     if (textStates.length > 0) {
       const engine = this.getTitleEngine();
       for (const { clipId, state } of textStates) {
         if (engine) {
-          engine.updateTextClip(clipId, state as never);
+          // Install the state whole. updateTextClip merges, so a field the
+          // edit ADDED (word timing, an animation) would survive its undo.
+          engine.loadTextClips(
+            engine.getAllTextClips().map((c) =>
+              c.id === clipId ? (state as unknown as TextClip) : c,
+            ),
+          );
         }
         const mirror = (project as unknown as { textClips?: Record<string, unknown>[] }).textClips;
         if (Array.isArray(mirror)) {
@@ -939,10 +968,17 @@ export class ActionExecutor {
               const updates: Partial<MutableClip> = {};
               const nextIn = params.inPoint !== undefined ? params.inPoint : clip.inPoint;
               const nextOut = params.outPoint !== undefined ? params.outPoint : clip.outPoint;
+              const speed = getSpeedEngine();
               if (params.inPoint !== undefined) updates.inPoint = params.inPoint;
               if (params.outPoint !== undefined) updates.outPoint = params.outPoint;
               if (params.inPoint !== undefined || params.outPoint !== undefined) {
                 updates.duration = Math.max(0.05, nextOut - nextIn);
+                // In and out are source seconds; a 2x clip shows them in half.
+                if (speed.getClipSpeedData(clip.id)) {
+                  const cutFromHead = speed.isReverse(clip.id) ? clip.outPoint - nextOut : nextIn - clip.inPoint;
+                  speed.respan(clip.id, nextOut - nextIn, cutFromHead);
+                  updates.duration = Math.max(0.05, speed.getEffectiveDuration(clip.id));
+                }
               }
               if (params.startTime !== undefined) updates.startTime = params.startTime;
               return { ...clip, ...updates };
@@ -990,6 +1026,8 @@ export class ActionExecutor {
             ...clip,
             duration: splitOffset,
             outPoint: clip.inPoint + splitOffset,
+            // The cut itself is not a place to fade.
+            ...(clip.fade ? { fade: { ...clip.fade, fadeOut: 0 } } : {}),
           };
 
           const clip2 = {
@@ -998,7 +1036,35 @@ export class ActionExecutor {
             startTime: splitTime,
             duration: clip.duration - splitOffset,
             inPoint: clip.inPoint + splitOffset,
+            // Times inside a clip count from its start, which just moved: a
+            // push-in carries on over the cut instead of starting again.
+            keyframes: (clip.keyframes ?? []).map((k) => ({ ...k, time: k.time - splitOffset })),
+            ...(clip.fade ? { fade: { ...clip.fade, fadeIn: 0 } } : {}),
           };
+
+          // A retimed clip has used more, less or the other end of its source
+          // by now, and its second half must keep the speed.
+          const speed = getSpeedEngine();
+          const retime = speed.getClipSpeedData(clip.id);
+          if (retime && retime.freezeFrames.length === 0) {
+            const span = clip.outPoint - clip.inPoint;
+            speed.respan(clip.id, span);
+            const at = speed.getSourceTimeAtPlaybackTime(clip.id, splitOffset);
+            const played = retime.reverse ? span - at : at;
+            const cut = clip.inPoint + at;
+            if (retime.reverse) {
+              clip1.inPoint = cut;
+              clip1.outPoint = clip.outPoint;
+              clip2.inPoint = clip.inPoint;
+              clip2.outPoint = cut;
+            } else {
+              clip1.outPoint = cut;
+              clip2.inPoint = cut;
+            }
+            speed.copyClip(clip.id, clip2.id);
+            speed.respan(clip.id, played);
+            speed.respan(clip2.id, span - played, played);
+          }
 
           timeline.tracks = timeline.tracks.map((track: MutableTrack) => ({
             ...track,
@@ -1015,6 +1081,7 @@ export class ActionExecutor {
         const origStart = params.originalClip.startTime;
         const origEnd = origStart + params.originalClip.duration;
         const origMediaId = params.originalClip.mediaId;
+        getSpeedEngine().respan(params.originalClip.id, params.originalClip.outPoint - params.originalClip.inPoint);
         timeline.tracks = timeline.tracks.map((track: MutableTrack) => {
           if (track.id === params.originalClip.trackId) {
             const filteredClips = track.clips.filter((c: MutableClip) => {
@@ -1784,10 +1851,21 @@ export class ActionExecutor {
       );
     } else if (type === "text/update") {
       const params = action.params;
-      const updated = engine.updateTextClip(
+      let updated = engine.updateTextClip(
         params.clipId,
         params.updates as UpdateTextClipOptions,
       );
+      // `null` = this field was not set before the edit being undone. The
+      // engine reads null as "keep", so take the field off here.
+      const cleared = Object.entries(params.updates as Record<string, unknown>)
+        .filter(([, v]) => v === null).map(([k]) => k);
+      if (updated && cleared.length > 0) {
+        const bare = { ...updated } as Record<string, unknown>;
+        for (const k of cleared) delete bare[k];
+        const next = bare as unknown as TextClip;
+        updated = next;
+        engine.loadTextClips(engine.getAllTextClips().map((c) => (c.id === next.id ? next : c)));
+      }
       if (updated) {
         mProject.textClips = (mProject.textClips ?? []).map((c) =>
           c.id === params.clipId ? updated : c,

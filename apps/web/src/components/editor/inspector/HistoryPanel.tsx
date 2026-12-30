@@ -29,7 +29,7 @@ interface DisplayEntry {
 }
 
 const LocalHistoryPanel: React.FC = () => {
-  const { actionHistory, undo, redo, canUndo, canRedo, clipUndoStack, clipRedoStack, restoreToSnapshot } = useProjectStore();
+  const { actionHistory, undo, redo, canUndo, canRedo, clipUndoStack, clipRedoStack, createSnapshot, restoreToSnapshot } = useProjectStore();
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [combinedHistory, setCombinedHistory] = useState<DisplayEntry[]>([]);
   const [snapshots, setSnapshots] = useState<HistorySnapshot[]>([]);
@@ -95,11 +95,11 @@ const LocalHistoryPanel: React.FC = () => {
 
   const handleCreateSnapshot = useCallback(() => {
     if (newSnapshotName.trim()) {
-      actionHistory.createSnapshot(newSnapshotName.trim());
+      createSnapshot(newSnapshotName.trim());
       setNewSnapshotName("");
       setIsCreatingSnapshot(false);
     }
-  }, [actionHistory, newSnapshotName]);
+  }, [createSnapshot, newSnapshotName]);
 
   const handleDeleteSnapshot = useCallback(
     (id: string) => {

@@ -189,7 +189,9 @@ describe("FOUNDATION AUDIT — expected failures until Phase F", () => {
     const throwingEngine = {
       getTextClip: () => undefined,
       getAllTextClips: () => [],
-      loadTextClips: () => {},
+      loadTextClips: () => {
+        throw new Error("engine boom");
+      },
       updateTextClip: () => {
         throw new Error("engine boom");
       },

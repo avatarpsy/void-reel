@@ -299,8 +299,27 @@ export type ClipStateAction = {
     clips?: Array<{ clipId: string; state: Record<string, unknown> }>;
     /** Title-engine text clips: full text-clip objects, keyed by id. */
     textClips?: Array<{ clipId: string; state: Record<string, unknown> }>;
+    /** What the app keeps for a clip outside the clip itself (effect chain,
+     *  retiming). Handed back through `ActionExecutorOptions.applyEngineState`. */
+    engines?: Array<{ clipId: string; state: ClipEngineState }>;
+    /** What belongs to the timeline and to no clip. */
+    timeline?: TimelineMetaState;
   };
 };
+
+/** Null = the engine held nothing for the clip. */
+export interface ClipEngineState {
+  effects: Record<string, unknown> | null;
+  speed: Record<string, unknown> | null;
+  /** The whole clip, for a shape, SVG or sticker: those live in the graphics
+   *  engine alone. Absent for every other kind. */
+  graphic?: Record<string, unknown> | null;
+}
+
+export interface TimelineMetaState {
+  markers: import("./timeline").Marker[];
+  trackNames: Array<{ trackId: string; name: string; role?: import("./timeline").Track["role"] }>;
+}
 
 export type TimelineAction =
   | ProjectAction

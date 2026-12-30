@@ -28,6 +28,7 @@ import {
   asOneUndoStep, carryOwnedCaptions, clipWindow, ownedCaptions, removeOwnedCaptions,
   timelineClipExists, type DescribedCaption,
 } from "./services/caption-cascade";
+import { allGraphicClips, applyClipEngineState, captureClipEngineState, editFingerprint } from "./services/clip-engine-state";
 import { readClipLooks, readTrackTransitions, readbackSourcesFrom } from "./agent/clip-readback";
 import { TooltipProvider } from "@openreel/ui";
 import {
@@ -1270,18 +1271,13 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               (cur.settings?.width ?? 0) !== dim.width ||
               (cur.settings?.height ?? 0) !== dim.height
             ) {
-              useProjectStore.setState({
-                project: {
-                  ...cur,
-                  settings: { ...cur.settings, width: dim.width, height: dim.height },
-                  // A REAL EDIT (bug C2): autosave only sees a change when
-                  // modifiedAt moves, and the stale-copy check (`saveBase`) only
-                  // counts a stamp it did not set. Without it the new aspect was
-                  // never saved, the next load opened the old 9:16 timeline, and
-                  // the page healed the project's aspect back to it.
-                  modifiedAt: Date.now(),
-                },
-              });
+              // A REAL EDIT (bug C2): autosave only sees a change when
+              // modifiedAt moves, and the stale-copy check (`saveBase`) only
+              // counts a stamp it did not set. Without it the new aspect was
+              // never saved, the next load opened the old 9:16 timeline, and
+              // the page healed the project's aspect back to it. updateSettings
+              // stamps it, and records the change so it can be undone.
+              await useProjectStore.getState().updateSettings({ width: dim.width, height: dim.height });
               console.log(
                 `[Voidspace set-aspect] ${aspect} → ${dim.width}x${dim.height} (was ${cur.settings?.width}x${cur.settings?.height})`,
               );
@@ -1532,8 +1528,10 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               reply({ type: "voidspace:error", requestId: msg.requestId, error: `LINK_TARGET_NOT_FOUND: no media clip ${linkTo} on the timeline` });
               break;
             }
-            const applyLink = (id: string | null | undefined) => {
+            const applyLink = (id: string | null | undefined, recorded = false) => {
               if (!linkTo || !id) return;
+              // On a caption that was already there it is an edit of its own.
+              if (recorded) return useProjectStore.getState().updateTextClip(id, { linkedClipId: linkTo });
               const eng = useEngineStore.getState().getTitleEngine();
               if (!eng?.updateTextClip(id, { linkedClipId: linkTo })) return;
               useProjectStore.setState((s) => ({ project: { ...s.project, textClips: eng.getAllTextClips(), modifiedAt: Date.now() } }));
@@ -1548,26 +1546,22 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               const existingClip = (useEngineStore.getState().getTitleEngine()?.getAllTextClips() ?? [])
                 .find((tc: any) => Math.abs((tc.startTime ?? 0) - startTime) < 0.05 && tc.text === text.trim());
               if (existingClip) {
-                applyLink(existingClip.id);
+                await applyLink(existingClip.id, true);
                 // Same caption, now WITH per-word timing: apply the words
                 // instead of dropping them. Agents re-add a lyric line to give
                 // it a word highlight; this used to answer "existing" and
                 // ignore the words, so the highlight never appeared (7 Oct).
                 let wordsUpdated = false;
                 if (Array.isArray(words) && words.length > 0 && existingClip.id) {
-                  const eng = useEngineStore.getState().getTitleEngine();
                   const clipWords = words
                     .filter((w) => w && typeof w.text === "string")
                     .map((w) => ({ text: w.text, start: Math.max(0, w.start - startTime), end: Math.max(0, w.end - startTime) }));
-                  wordsUpdated = !!eng?.updateTextClip(existingClip.id, {
+                  wordsUpdated = (await useProjectStore.getState().updateTextClip(existingClip.id, {
                     captionWords: clipWords,
                     captionHighlight: existingClip.captionHighlight ?? animationStyle !== "none",
                     captionAnimation: existingClip.captionAnimation ?? (animationStyle as any) ?? "word-highlight",
                     captionHighlightColor: existingClip.captionHighlightColor ?? "#FFE600",
-                  });
-                  if (wordsUpdated) {
-                    useProjectStore.setState((s) => ({ project: { ...s.project, textClips: eng!.getAllTextClips(), modifiedAt: Date.now() } }));
-                  }
+                  })).success;
                 }
                 reply({ type: "voidspace:text-clip-added", requestId: msg.requestId, ok: true, clipId: existingClip.id ?? null, trackId: "track-captions", existing: true, wordsUpdated, linkedClipId: linkTo || existingClip.linkedClipId || null });
                 break;
@@ -2721,8 +2715,8 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                   error: "WORD_TIMED_CAPTION: this caption is timed word-by-word to the voiceover. Keep it — restyle it with apply_inspector_tool (text-style) or change the words by editing the scene's narration. Retyped captions lose the timing and drift off the voice. Pass force:true only if the person asked to remove captions." });
                 break;
               }
-              const deleted = _store.deleteTextClip(clipId);
-              if (!deleted) {
+              const deleted = await _store.removeTextClip(clipId);
+              if (!deleted.success) {
                 reply({ type: "voidspace:error", requestId: msg.requestId, error: "TEXT_CLIP_NOT_FOUND: caption could not be deleted" });
                 break;
               }
@@ -3034,7 +3028,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 });
                 break;
               }
-              if (!args.clipIds && !args.applyAll) {
+              if (!args.clipIds && !args.applyAll && !surface.appliesTo.includes("project")) {
                 reply({ type: "voidspace:error", requestId: args.requestId, error: "clipIds or applyAll required" });
                 break;
               }
@@ -3071,7 +3065,8 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 reply({ type: "voidspace:error", requestId: args.requestId, error: `unknown surface: ${args.surface}` });
                 break;
               }
-              if (!args.clipIds && !args.applyAll) {
+              const wholeProject = surface.appliesTo.includes("project");
+              if (!args.clipIds && !args.applyAll && !wholeProject) {
                 reply({ type: "voidspace:error", requestId: args.requestId, error: "clipIds or applyAll required" });
                 break;
               }
@@ -3148,8 +3143,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               // Auto-snapshot before any agent-driven inspector mutation
               // so the user can rewind from the Snapshots panel.
               try {
-                const snapStore = useProjectStore.getState() as any;
-                snapStore.actionHistory.createSnapshot(
+                useProjectStore.getState().createSnapshot(
                   `Before ${surface.name} · ${new Date().toLocaleTimeString()}`,
                 );
               } catch {}
@@ -3159,8 +3153,29 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               // Ctrl+Z/redo (and the snapshot above bookmarks an executor
               // stack the setters never grow, making its restore a no-op).
               const beforeStates = new Map<string, unknown>(
-                targets.map((t) => [t.id, JSON.parse(JSON.stringify(t.raw))]),
+                wholeProject ? [] : targets.map((t) => [t.id, JSON.parse(JSON.stringify(t.raw))]),
               );
+              const fingerprint = editFingerprint();
+              // A project-wide tool may add or drop whole tracks, so its way
+              // back is the whole timeline. Clip tools restore clip by clip.
+              const timelineBefore = wholeProject
+                ? structuredClone({ timeline: project.timeline, deletedTracks: project.deletedTracks })
+                : null;
+              const timelineMeta = () => {
+                const { markers, tracks } = useProjectStore.getState().project.timeline;
+                return structuredClone({
+                  markers: markers ?? [],
+                  trackNames: tracks.map((t) => ({ trackId: t.id, name: t.name, role: t.role })),
+                });
+              };
+              const metaBefore = timelineMeta();
+              // A surface may also change clips it was not pointed at (a
+              // retime takes the split-off sound with it), and the engines
+              // hold part of every look. Both belong to the same undo step.
+              const timelineClips = () => (useProjectStore.getState().project.timeline?.tracks ?? [])
+                .flatMap((tr) => tr.clips as unknown as Array<{ id: string }>);
+              const clipsBefore = new Map(timelineClips().map((c) => [c.id, c]));
+              const enginesBefore = new Map([...clipsBefore.keys(), ...allGraphicClips().map((g) => g.id)].map((id) => [id, captureClipEngineState(id)]));
               const results: Array<{ clipId: string; ok: boolean; note?: string; error?: string }> = [];
               let threw: unknown = null;
               /**
@@ -3214,6 +3229,16 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                   const r = await surface.apply(t, args.config, ctx);
                   results.push({ clipId: t.id, ok: r.ok, note: r.note, error: r.error });
                 }
+                const meta = timelineMeta();
+                if (JSON.stringify(meta) !== JSON.stringify(metaBefore)) {
+                  const patch = (id: string, timeline: typeof meta) => ({
+                    id: `${id}-${Date.now().toString(36)}`, type: "clip/applyState", timestamp: Date.now(),
+                    params: { label: `Apply ${surface.name}`, timeline },
+                  });
+                  // Tracks added since stay unnamed in the way back; undoing
+                  // their own step removes them.
+                  hist?.push?.(patch("agent-meta", meta), patch("agent-meta-inv", metaBefore));
+                }
               } catch (e) {
                 threw = e;
               } finally {
@@ -3244,13 +3269,17 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                       tracks: (s.project.timeline?.tracks ?? []).map((tr: any) => ({
                         ...tr,
                         clips: (tr.clips ?? []).map((c: any) =>
-                          beforeStates.has(c.id) ? beforeStates.get(c.id) : c,
+                          beforeStates.get(c.id) ?? clipsBefore.get(c.id) ?? c,
                         ),
                       })),
                     },
+                    ...(timelineBefore ?? {}),
                     modifiedAt: Date.now(),
                   },
                 }));
+                for (const [id, state] of enginesBefore) {
+                  if (JSON.stringify(captureClipEngineState(id)) !== JSON.stringify(state)) applyClipEngineState(id, state);
+                }
                 // Restore text-clip targets via the engine (not on the timeline).
                 if (engRb) {
                   for (const t of targets as any[]) {
@@ -3320,12 +3349,26 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                     (isText ? textClips : clips).push({ clipId: t.id, state: a });
                     (isText ? invTextClips : invClips).push({ clipId: t.id, state: b });
                   }
-                  if (clips.length > 0 || textClips.length > 0) {
+                  for (const c of timelineClips()) {
+                    const was = clipsBefore.get(c.id);
+                    if (!was || was === c || beforeStates.has(c.id) || JSON.stringify(was) === JSON.stringify(c)) continue;
+                    clips.push({ clipId: c.id, state: JSON.parse(JSON.stringify(c)) });
+                    invClips.push({ clipId: c.id, state: JSON.parse(JSON.stringify(was)) });
+                  }
+                  const engines: Array<{ clipId: string; state: any }> = [];
+                  const invEngines: Array<{ clipId: string; state: any }> = [];
+                  for (const [id, was] of enginesBefore) {
+                    const now = captureClipEngineState(id);
+                    if (JSON.stringify(was) === JSON.stringify(now)) continue;
+                    engines.push({ clipId: id, state: now });
+                    invEngines.push({ clipId: id, state: was });
+                  }
+                  if (clips.length > 0 || textClips.length > 0 || engines.length > 0) {
                     const label = `Apply ${surface.name}`;
                     const now = Date.now();
                     (useProjectStore.getState() as any).actionHistory.push(
-                      { id: `agent-apply-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips, textClips } },
-                      { id: `agent-apply-inv-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: invClips, textClips: invTextClips } },
+                      { id: `agent-apply-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips, textClips, engines } },
+                      { id: `agent-apply-inv-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: invClips, textClips: invTextClips, engines: invEngines } },
                     );
                   }
                 }
@@ -3380,11 +3423,17 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 }
               }
 
+              const changed = editFingerprint() !== fingerprint;
+              if (!changed) {
+                for (const r of results) r.note = [r.note, "nothing changed: it was already like this"].filter(Boolean).join("; ");
+              }
+
               reply({
                 type: "voidspace:inspector-tool-applied",
                 requestId: args.requestId,
                 ok: true,
                 surface: surface.name,
+                changed,
                 clipsTouched: okCount,
                 clipsAttempted: results.length,
                 results,
@@ -3562,51 +3611,28 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             break;
           }
           case "voidspace:snapshot": {
-            // Bookmark the current ActionHistory undoStack index. The
-            // chat uses this to mark "state before this agent turn"
-            // so editing-and-resending the same user message later
-            // walks ActionHistory back to here, replaying inverse
-            // actions for everything done since.
-            //
-            // This requires every timeline mutation in between to be
-            // recorded as an action with a valid inverse. The
-            // text-clip path (captions) used to bypass that — it now
-            // routes through projectStore.updateTextClip → text/update
-            // action. If you find a mutation that still doesn't show
-            // up in the HistoryPanel, route it through the executor
-            // (don't add a parallel snapshot mechanism).
-            const snapStore = useProjectStore.getState() as any;
+            // Mark this moment on both undo stacks. The chat keeps the mark as
+            // "before this request", so the whole request can be undone at once.
             const snapName = typeof msg.name === "string" && msg.name ? msg.name : `Agent checkpoint ${new Date().toLocaleTimeString()}`;
-            const snap = snapStore.actionHistory.createSnapshot(snapName);
+            const snap = useProjectStore.getState().createSnapshot(snapName);
             reply({ type: "voidspace:snapshot", requestId: msg.requestId, ok: true, snapshot: snap });
             break;
           }
           case "voidspace:restore-snapshot": {
-            // Walk ActionHistory back to the snapshot's undoStack
-            // index by replaying inverse actions one at a time
-            // through the native undo() — the same path the manual
-            // undo button uses. No parallel state-capture: the
-            // editor's history is the single source of truth.
-            const restStore = useProjectStore.getState() as any;
-            const targetSnap = msg.snapshot as { id: string; stackIndex: number } | undefined;
+            // Undo everything made after the mark, through the same undo() the
+            // person's button uses. All of it or none: a mark that is gone is
+            // refused with the reason, never guessed from its old position.
+            const targetSnap = msg.snapshot as { id?: string } | undefined;
             if (!targetSnap?.id) {
               reply({ type: "voidspace:error", requestId: msg.requestId, error: "snapshot required" });
               break;
             }
-            const allSnaps = restStore.actionHistory.getSnapshots();
-            const found = allSnaps.find((s: any) => s.id === targetSnap.id);
-            const targetIdx = found?.stackIndex ?? targetSnap.stackIndex;
-            if (typeof targetIdx !== "number") {
-              reply({ type: "voidspace:error", requestId: msg.requestId, error: "snapshot not found" });
+            const restored = await useProjectStore.getState().restoreToSnapshot(targetSnap.id);
+            if (!restored.success) {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: restored.error?.message ?? "restore failed" });
               break;
             }
-            let undone = 0;
-            while (restStore.actionHistory.getUndoStackSize() > targetIdx) {
-              const ok = await restStore.undo();
-              if (!ok?.success) break;
-              undone++;
-            }
-            reply({ type: "voidspace:restore-snapshot", requestId: msg.requestId, ok: true, undone });
+            reply({ type: "voidspace:restore-snapshot", requestId: msg.requestId, ok: true, undone: restored.undone ?? 0 });
             break;
           }
           case "voidspace:export": {
@@ -4880,11 +4906,8 @@ function LocalApp() {
               saveBase.editsUnderMergesSaved = saveBase.editsUnderMerges;
               if (persistedHistory) {
                 try {
-                  const h = useProjectStore.getState().actionHistory as any;
-                  if (h && typeof h.restore === "function") {
-                    h.restore(JSON.parse(persistedHistory));
-                    console.log(`[Voidspace] Restored ActionHistory (${persistedHistory.length}b)`);
-                  }
+                  useProjectStore.getState().restoreHistory(persistedHistory);
+                  console.log(`[Voidspace] Restored ActionHistory (${persistedHistory.length}b)`);
                 } catch (e) {
                   console.warn("[Voidspace] history restore failed, starting fresh:", e);
                 }

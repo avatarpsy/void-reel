@@ -24,7 +24,15 @@ describe("add-clip with startTime \"end\" and a trackId (bug B4)", () => {
 });
 
 describe("set-aspect is a saved edit (bug C2)", () => {
-  it("stamps modifiedAt, so autosave and the stale-copy check see the change", () => {
-    expect(handler("set-aspect")).toContain("modifiedAt: Date.now()");
+  it("goes through updateSettings, which stamps modifiedAt and can be undone", async () => {
+    expect(handler("set-aspect")).toContain(".updateSettings({ width: dim.width, height: dim.height })");
+    const { useProjectStore } = await import("../stores/project-store");
+    const st = () => useProjectStore.getState();
+    useProjectStore.setState({ project: { ...st().project, modifiedAt: 1 } });
+    const { width } = st().project.settings;
+    await st().updateSettings({ width: width + 2 });
+    expect(st().project.modifiedAt).toBeGreaterThan(1);
+    await st().undo();
+    expect(st().project.settings.width).toBe(width);
   });
 });
