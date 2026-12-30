@@ -48,7 +48,6 @@ import {
   EmphasisAnimationSection,
   MotionPathSection,
   ParticleEffectsSection,
-  AudioTextSyncPanel,
   AlignmentSection,
   SunoAudioPanel,
   CaptionStylePanel,
@@ -878,10 +877,10 @@ export const InspectorPanel: React.FC = () => {
               </Section>
             )}
 
-            {/* Beat Sync - Sync other clips to this audio's beats */}
+            {/* Beat Sync: find the beats of this audio, lay the other clips on them */}
             {clipType === "audio" && (
               <Section title="Beat Sync" sectionId="beat-sync" defaultOpen={false}>
-                <AudioTextSyncPanel clipId={clipId} />
+                <BeatSyncSection clipId={clipId} />
               </Section>
             )}
 
@@ -1105,20 +1104,6 @@ export const InspectorPanel: React.FC = () => {
             </Section>
 
             {/* Entry/Exit Transitions - For all visual clips */}
-            {/* Cut to the music. On AUDIO clips because the beats come FROM the
-                track — analysing is something you do to the song, and the grid
-                it writes applies to the whole timeline. The machinery for this
-                existed for months with nothing mounted to reach it. */}
-            {clipType === "audio" && (
-              <Section
-                title="Beat Sync"
-                sectionId="beat-sync"
-                defaultOpen={false}
-              >
-                <BeatSyncSection clipId={clipId} />
-              </Section>
-            )}
-
             {/* BETWEEN two shots — the real dissolve. Listed above Entry/Exit
                 because "add a transition" almost always means this one, and
                 Entry/Exit between two shots dips through black. */}

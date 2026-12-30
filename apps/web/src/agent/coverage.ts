@@ -26,7 +26,6 @@ export const PANELS: Record<string, string> = {
   AudioDuckingSection: "surface:auto-duck",
   AudioEffectsSection: "surface:audio-effects + surface:audio-mix",
   AudioResult: PAID,
-  AudioTextSyncPanel: "surface:beat-sync",
   AutoCaptionPanel: "tool:caption_clip",
   AutoCutSilenceSection: "surface:auto-cut-silence",
   AutoReframeSection: "tool:set_project_aspect",
