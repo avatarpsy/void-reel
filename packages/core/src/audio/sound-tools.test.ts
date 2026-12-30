@@ -191,6 +191,17 @@ describe("beats", () => {
     expect(Math.min(...beats.filter((_, i) => i % 4 === 0).map((t) => Math.abs(t - found.downbeats[0])))).toBeLessThan(0.01);
   });
 
+  it("is not pulled off the beat by loud notes beside it", () => {
+    const { x, beats } = song(90, 30);
+    beats.forEach((t, i) => {
+      if (i % 5 !== 3) return;
+      for (const at of [t - 0.16, t + 0.03]) for (let n = 0, s = Math.round(at * RATE); n < 0.1 * RATE && s + n < x.length; n++) x[s + n] += 0.6 * Math.exp(-n / 900) * random();
+    });
+    const found = detectBeats([x], RATE).beats.map((b) => b.time);
+    for (const b of found.slice(1, -1)) expect(Math.min(...beats.map((t) => Math.abs(t - b)))).toBeLessThan(0.016);
+    for (let i = 1; i < found.length; i++) expect(Math.abs(found[i] - found[i - 1] - 60 / 90)).toBeLessThan(0.03);
+  });
+
   it("does not make a beat up for noise, silence or a second of sound", () => {
     const noise = Float32Array.from({ length: 20 * RATE }, () => random() * 0.2);
     expect(detectBeats([noise], RATE).confidence).toBeLessThan(0.35);

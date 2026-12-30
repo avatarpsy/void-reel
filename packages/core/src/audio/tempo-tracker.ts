@@ -220,7 +220,7 @@ export function trackBeats(
   //    penalty for straying from the period. Follows gentle tempo drift.
   const norm = new Float64Array(env.length);
   for (let i = 0; i < env.length; i++) norm[i] = env[i] / envMean;
-  const TIGHTNESS = 100;
+  const TIGHTNESS = 1000;
   const score = new Float64Array(env.length);
   const back = new Int32Array(env.length).fill(-1);
   const lo = Math.max(1, Math.round(period / 2));
@@ -269,16 +269,17 @@ export function trackBeats(
   return {
     bpm: (60 * fps) / period,
     confidence,
-    beatTimes: toAttacks(samples, sampleRate, frames.map((f) => f / fps + centre)),
+    beatTimes: toAttacks(samples, sampleRate, frames.map((f) => f / fps + centre), period / fps),
     strengths: frames.map((f) => (envMax > 0 ? env[f] / envMax : 0)),
     bass: frames.map((f) => Math.max(...bass.subarray(f, f + reach)) - Math.min(...bass.subarray(Math.max(0, f - reach), f + 1))),
   };
 }
 
-/** Each time moved to the sharpest rise in level within 45 ms. A beat with no
- *  attack under it is moved as much as the others were on the whole. */
-function toAttacks(samples: Float32Array, sampleRate: number, times: number[]): number[] {
-  const REACH = 0.045;
+/** Each time moved to the attack heard there. First to the sharpest rise within
+ *  45 ms, then again to the rise nearest where the beats around it say it
+ *  belongs, so a grace note beside a beat does not pull it off. A beat with no
+ *  attack of its own goes where its neighbours put it. */
+function toAttacks(samples: Float32Array, sampleRate: number, times: number[], period: number): number[] {
   const hop = Math.max(1, Math.round(sampleRate * 0.001));
   const span = 10; // ms compared before and after
   const level = (ms: number) => {
@@ -288,21 +289,29 @@ function toAttacks(samples: Float32Array, sampleRate: number, times: number[]): 
     for (let i = from; i < to; i++) sum += samples[i] * samples[i];
     return Math.log(sum / (span * hop) + 1e-7);
   };
-  const shifts = times.map((time) => {
+  const attackNear = (time: number, reachSec: number) => {
     const at = Math.round((time * sampleRate) / hop);
-    const reach = Math.round((REACH * sampleRate) / hop);
+    const reach = Math.round((reachSec * sampleRate) / hop);
     let best = 1.4; // a rise of 6 dB, or it is no attack
-    let shift: number | null = null;
+    let found: number | null = null;
     for (let ms = Math.max(span, at - reach); ms <= at + reach; ms++) {
       const rise = level(ms) - level(ms - span);
       if (rise > best) {
         best = rise;
-        shift = (ms * hop) / sampleRate - time;
+        found = (ms * hop) / sampleRate;
       }
     }
-    return shift;
+    return found;
+  };
+  const median = (v: number[]) => v.sort((a, b) => a - b)[v.length >> 1];
+  const first = times.map((t) => attackNear(t, 0.045));
+  const usual = median(first.flatMap((t, i) => (t === null ? [] : [t - times[i]]))) ?? 0;
+  const rough = first.map((t, i) => t ?? times[i] + usual);
+  return rough.map((_, i) => {
+    const from = Math.max(0, i - 4);
+    const around = rough.slice(from, i + 5);
+    const gap = median(around.slice(1).map((t, n) => t - around[n])) ?? period;
+    const place = median(around.map((t, n) => t + (i - from - n) * gap));
+    return Math.max(0, attackNear(place, 0.015) ?? place);
   });
-  const known = shifts.filter((s): s is number => s !== null).sort((a, b) => a - b);
-  const usual = known.length ? known[known.length >> 1] : 0;
-  return times.map((time, i) => Math.max(0, time + (shifts[i] ?? usual)));
 }
