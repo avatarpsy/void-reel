@@ -40,11 +40,11 @@ export function paintCutout(
 
   const subject = shaded(picture, matte, edgeBlur * unit, threshold);
   if (masks.length) applyMasks(subject, width, height, masks);
-  const kept = masks.filter((m) => m.keep);
-  if (kept.length) {
+  const kept = masks.findIndex((m) => m.keep);
+  if (kept >= 0) {
     const back = new OffscreenCanvas(width, height).getContext("2d")!;
     back.drawImage(picture, 0, 0);
-    applyMasks(back, width, height, kept.map((m) => ({ ...m, keep: false, inverted: false })));
+    applyMasks(back, width, height, [{ ...masks[kept], keep: false, inverted: false }, ...masks.slice(kept + 1).filter((m) => m.inverted || m.keep)]);
     subject.drawImage(back.canvas, 0, 0);
   }
   if (mode === "transparent") return subject.canvas;

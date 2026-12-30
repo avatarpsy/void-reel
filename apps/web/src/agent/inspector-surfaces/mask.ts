@@ -51,7 +51,7 @@ export const surface: InspectorSurface<MaskConfig> = {
       feather: n(0, 1, "Width of the soft edge, 1 = the picture's shorter side. 0.05 is soft."),
       expansion: n(-1, 1, "Grows (+) or shrinks (-) the shape, same measure as feather."),
       inverted: { type: "boolean", description: "true hides the shape and keeps the rest." },
-      keep: { type: "boolean", description: "true: this area is never hidden. Not together with inverted. With no background removal or other mask on the clip it changes nothing." },
+      keep: { type: "boolean", description: "true: this area comes back where background removal or an earlier inverted mask took it; an inverted mask added later cuts it again. Not together with inverted. With no background removal or other mask on the clip it changes nothing." },
       opacity: n(0, 1, "1 = full effect."),
       path: {
         type: "array", description: "Moves the mask: where it is at each moment. What a point leaves out stays as it was. [] stops it. It stays on the same picture when the clip is trimmed, split or sped up.",
@@ -96,7 +96,8 @@ export const surface: InspectorSurface<MaskConfig> = {
     if (op === "update") return updateMask(clip.id, mask!.id, next) ? { ok: true, note: `changed ${mask!.shape} mask` } : fail("update failed");
 
     const wanted = JSON.stringify(say(clip, { ...MASK_DEFAULTS, ...next, id: "" }));
-    const same = masks.find((m) => JSON.stringify(say(clip, { ...m, id: "" })) === wanted);
+    // Keep and inverted go by order, so one that a later mask may cover is added again.
+    const same = masks.find((m, i) => JSON.stringify(say(clip, { ...m, id: "" })) === wanted && (i === masks.length - 1 || !(m.keep || m.inverted)));
     if (same) return { ok: true, note: `the clip already has this mask (${same.id})` };
     const id = addMask(clip.id, next);
     return id ? { ok: true, note: `added ${next.shape ?? "rectangle"} mask ${id}` } : fail("the mask could not be added");

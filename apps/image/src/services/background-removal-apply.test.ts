@@ -41,6 +41,9 @@ it('adds an area to the cutout, always from the whole picture, one undo step eac
   const first = layer().sourceId;
   expect((await removeLayerBackground(id, { area })).ok).toBe(true);
   expect(vi.mocked(removeBackground).mock.calls[1].slice(0, 2)).toEqual(['data:whole', { mode: 'color', backgroundColor: '#fff000', blurAmount: undefined, areas: [area] }]);
+  expect((await removeLayerBackground(id, { area: { ...area, keep: false } })).ok).toBe(true);
+  expect(vi.mocked(removeBackground).mock.calls[2][1].areas).toEqual([{ ...area, keep: false }]);
+  s().undo();
   s().undo();
   expect(layer().sourceId).toBe(first);
   s().undo();
