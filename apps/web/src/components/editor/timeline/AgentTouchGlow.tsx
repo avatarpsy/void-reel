@@ -41,8 +41,13 @@ export const AgentTouchGlow: React.FC<{ scroller: React.RefObject<HTMLDivElement
       .map((id) => box.querySelector(`[data-clip-id="${quoted(id)}"]`)?.getBoundingClientRect())
       .filter((r): r is DOMRect => !!r);
     const seen = (r: DOMRect) => r.right > view.left + 20 && r.left < view.right - 20 && r.bottom > view.top + 8 && r.top < view.bottom - 8;
-    if (!rects.length || rects.some(seen)) return;
-    const smooth = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (!rects.length) return;
+    if (rects.some(seen)) {
+      // Already here: stop a glide still on its way to an earlier edit.
+      box.scrollTo({ left: box.scrollLeft, top: box.scrollTop, behavior: "auto" });
+      return;
+    }
+    const smooth = !document.hidden && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     box.scrollTo({
       left: Math.max(0, box.scrollLeft + rects[0].left - view.left - view.width / 3),
       top: Math.max(0, box.scrollTop + rects[0].top - view.top - view.height / 3),
@@ -61,7 +66,7 @@ export const AgentTouchGlow: React.FC<{ scroller: React.RefObject<HTMLDivElement
     <style>{`${KEYFRAMES}
 ${clips(ids)} {
   content: ""; position: absolute; inset: 0; z-index: 30; border-radius: inherit; pointer-events: none;
-  box-shadow: inset 0 0 0 2px #5fd0ff, inset 0 0 18px 2px rgba(95, 208, 255, 0.85);
+  box-shadow: inset 0 0 0 2px hsl(var(--primary)), inset 0 0 0 3px rgba(255, 255, 255, 0.45), inset 0 0 18px 3px hsl(var(--primary) / 0.9);
   background: linear-gradient(100deg, transparent 35%, rgba(255, 255, 255, 0.45) 50%, transparent 65%) 160% 0 / 250% 100% no-repeat;
   animation: ${TOUCH_MS}ms ease-out both, 900ms ease-out both;
 }
