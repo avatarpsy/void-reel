@@ -1,5 +1,6 @@
 import { streamSourceFor } from "./media-ranges";
 import type { JobHint } from "./media-fetch-scheduler";
+import { assembleAudio } from "@openreel/core";
 
 /**
  * SOUND FROM THE FIRST BYTES.
@@ -98,24 +99,7 @@ export function loadSegment(
     o.at = hint.at ?? o.at;
     const { AudioBufferSink } = await import("mediabunny");
     const sink = new AudioBufferSink(o.track as never);
-    let out: AudioBuffer | null = null;
-    let frames = 0;
-    for await (const w of sink.buffers(s0, s1)) {
-      const src = w.buffer;
-      const sr = src.sampleRate;
-      if (!out) {
-        frames = Math.max(1, Math.round((s1 - s0) * sr));
-        out = new AudioBuffer({ numberOfChannels: src.numberOfChannels, length: frames, sampleRate: sr });
-      }
-      const at = Math.round((w.timestamp - s0) * sr);
-      const from = Math.max(0, -at);
-      const to = Math.min(src.length, frames - at);
-      if (to <= from) continue;
-      for (let ch = 0; ch < out.numberOfChannels; ch++) {
-        const data = src.getChannelData(Math.min(ch, src.numberOfChannels - 1));
-        out.copyToChannel(data.subarray(from, to), ch, at + from);
-      }
-    }
+    const out = await assembleAudio(sink, s0, s1);
     if (out) keep(key, out);
     return out;
   })().catch((e) => { console.warn(`[audio-segments] segment ${key} failed:`, e); return null; }).finally(() => inFlight.delete(key));

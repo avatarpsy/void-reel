@@ -36,6 +36,7 @@ import type {
 import type { TextClip } from "../text/types";
 import type { UpdateTextClipOptions } from "../text/title-engine";
 import { getSpeedEngine } from "../video/speed-engine";
+import { withVolume } from "../audio/clip-levels";
 import { exactTiming, installExactTiming, isCut } from "./exact-timing";
 import type { ExactTiming } from "./exact-timing";
 import { ActionValidator } from "./action-validator";
@@ -470,10 +471,11 @@ export class ActionExecutor {
     const meta = action.params.timeline;
     if (meta) {
       const timeline = project.timeline as MutableTimeline;
-      const names = new Map(meta.trackNames.map((n) => [n.trackId, n]));
+      const names = new Map((meta.trackNames ?? []).map((n) => [n.trackId, n]));
       (project as { timeline: unknown }).timeline = {
         ...timeline,
-        markers: structuredClone(meta.markers),
+        ...(meta.markers ? { markers: structuredClone(meta.markers) } : {}),
+        ...(meta.beats ? { beatMarkers: meta.beats.beatMarkers, beatAnalysis: meta.beats.beatAnalysis } : {}),
         tracks: timeline.tracks.map((t: MutableTrack) => {
           const n = names.get(t.id);
           return n && (n.name !== t.name || n.role !== t.role) ? { ...t, name: n.name, role: n.role } : t;
@@ -1661,7 +1663,7 @@ export class ActionExecutor {
           ...track,
           clips: track.clips.map((clip: MutableClip) =>
             clip.id === params.clipId
-              ? { ...clip, volume: params.volume }
+              ? withVolume(clip, params.volume)
               : clip,
           ),
         }));

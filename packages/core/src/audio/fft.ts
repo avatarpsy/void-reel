@@ -34,13 +34,15 @@ export class FFT {
     return this.size;
   }
 
-  forward(input: Float32Array): { real: Float32Array; imag: Float32Array } {
+  /** In place, complex in and out. Swap the two arguments for the inverse
+   *  (which then still has to be divided by the size). */
+  transform(real: Float32Array, imag: Float32Array): void {
     const n = this.size;
-    const real = new Float32Array(n);
-    const imag = new Float32Array(n);
-
     for (let i = 0; i < n; i++) {
-      real[this.reverseTable[i]] = input[i] || 0;
+      const j = this.reverseTable[i];
+      if (j <= i) continue;
+      const r = real[i]; real[i] = real[j]; real[j] = r;
+      const m = imag[i]; imag[i] = imag[j]; imag[j] = m;
     }
 
     for (let len = 2; len <= n; len *= 2) {
@@ -66,50 +68,20 @@ export class FFT {
         }
       }
     }
+  }
 
+  forward(input: Float32Array): { real: Float32Array; imag: Float32Array } {
+    const real = new Float32Array(this.size);
+    real.set(input.subarray(0, this.size));
+    const imag = new Float32Array(this.size);
+    this.transform(real, imag);
     return { real, imag };
   }
 
   inverse(real: Float32Array, imag: Float32Array): Float32Array {
-    const n = this.size;
-    const outReal = new Float32Array(n);
-    const outImag = new Float32Array(n);
-
-    for (let i = 0; i < n; i++) {
-      outReal[this.reverseTable[i]] = real[i];
-      outImag[this.reverseTable[i]] = -imag[i];
-    }
-
-    for (let len = 2; len <= n; len *= 2) {
-      const halfLen = len / 2;
-      const tableStep = n / len;
-
-      for (let i = 0; i < n; i += len) {
-        for (let j = 0; j < halfLen; j++) {
-          const tIdx = j * tableStep;
-          const cos = this.cosTable[tIdx];
-          const sin = this.sinTable[tIdx];
-
-          const evenIdx = i + j;
-          const oddIdx = i + j + halfLen;
-
-          const tReal = outReal[oddIdx] * cos - outImag[oddIdx] * sin;
-          const tImag = outReal[oddIdx] * sin + outImag[oddIdx] * cos;
-
-          outReal[oddIdx] = outReal[evenIdx] - tReal;
-          outImag[oddIdx] = outImag[evenIdx] - tImag;
-          outReal[evenIdx] = outReal[evenIdx] + tReal;
-          outImag[evenIdx] = outImag[evenIdx] + tImag;
-        }
-      }
-    }
-
-    const result = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      result[i] = outReal[i] / n;
-    }
-
-    return result;
+    const outReal = real.slice();
+    this.transform(imag.slice(), outReal);
+    return outReal.map((v) => v / this.size);
   }
 
   getMagnitude(real: Float32Array, imag: Float32Array): Float32Array {

@@ -20,10 +20,9 @@
     "test:run": "vitest run",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf dist",
-    "build:wasm": "npm run build:wasm:fft && npm run build:wasm:wav && npm run build:wasm:beat",
+    "build:wasm": "npm run build:wasm:fft && npm run build:wasm:wav",
     "build:wasm:fft": "asc src/wasm/fft/assembly/index.ts -o src/wasm/fft/build/fft.wasm --optimize --runtime stub",
-    "build:wasm:wav": "asc src/wasm/wav/assembly/index.ts -o src/wasm/wav/build/wav.wasm --optimize --runtime stub",
-    "build:wasm:beat": "asc src/wasm/beat-detection/assembly/index.ts -o src/wasm/beat-detection/build/beat.wasm --optimize --runtime stub"
+    "build:wasm:wav": "asc src/wasm/wav/assembly/index.ts -o src/wasm/wav/build/wav.wasm --optimize --runtime stub"
   },
   "devDependencies": {
     "@types/uuid": "^11.0.0",

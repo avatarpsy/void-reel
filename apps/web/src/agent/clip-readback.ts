@@ -215,7 +215,7 @@ export function readbackSourcesFrom(
  */
 export function readTrackTransitions(
   track: { transitions?: Array<Record<string, unknown>> },
-): Array<{ id: string; type: string; duration: number; clipAId: string; clipBId?: string }> | undefined {
+): Array<{ id: string; type: string; duration: number; clipAId: string; clipBId?: string; sound?: boolean }> | undefined {
   const list = track.transitions ?? [];
   if (!Array.isArray(list) || list.length === 0) return undefined;
   return list.map((t) => ({
@@ -224,6 +224,7 @@ export function readTrackTransitions(
     duration: Number(t.duration ?? 0),
     clipAId: String(t.clipAId ?? ""),
     ...(t.clipBId ? { clipBId: String(t.clipBId) } : {}),
+    ...((t.params as { sound?: unknown } | undefined)?.sound === true ? { sound: true } : {}),
   }));
 }
 

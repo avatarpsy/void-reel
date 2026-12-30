@@ -1,4 +1,4 @@
-import type { Effect } from "../types/timeline";
+import type { HeardClip } from "./heard-timeline";
 
 export interface AudioWaveformData {
   readonly peaks: Float32Array;
@@ -37,7 +37,6 @@ export interface AudioClipRenderInfo {
   readonly duration: number;
   readonly volume: number;
   readonly pan: number;
-  readonly effects: Effect[];
   readonly fadeIn?: number;
   readonly fadeOut?: number;
   readonly speed?: number;
@@ -51,40 +50,13 @@ export interface AudioClipRenderInfo {
    * preview's volume line.
    */
   readonly automationVolume?: ReadonlyArray<{ time: number; value: number }>;
-  /**
-   * The clip's AUDIO effect chain — EQ, compressor, reverb, delay, noise
-   * reduction — as distinct from `effects`, which is the VISUAL chain (and
-   * which this engine reads only to find a `pan`).
-   *
-   * `Clip.audioEffects` has existed, been written by the Inspector and by the
-   * agent's `audio-effects` surface, and been saved in the project for a long
-   * time. Nothing ever read it: `applyAudioEnhancements` in the web app's
-   * audio bridge is the only code that runs an effect chain, and it had no
-   * callers. So adding reverb to a clip changed the project file and never
-   * changed a single sample — in the preview or in the export.
-   */
-  readonly audioEffects?: ReadonlyArray<Effect>;
+  /** The clip this is a part of, from the heard timeline. */
+  readonly clip: HeardClip;
   /** How far into the clip the render range starts (clip-local seconds). */
   readonly clipTimeOffset?: number;
   /** The clip's own in point and full length, for a retimed clip. */
   readonly inPoint?: number;
   readonly clipDuration?: number;
-}
-
-export interface AudioChannelState {
-  readonly trackId: string;
-  readonly volume: number;
-  readonly pan: number;
-  readonly muted: boolean;
-  readonly solo: boolean;
-  readonly peakLevel: number;
-  readonly rmsLevel: number;
-}
-
-export interface AudioEffectNodeConfig {
-  readonly type: string;
-  readonly params: Record<string, unknown>;
-  readonly enabled: boolean;
 }
 
 export interface RenderedAudio {

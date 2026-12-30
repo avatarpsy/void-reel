@@ -115,7 +115,7 @@ const threePieces = () => project([
   track("t-music", "audio", [clip("M", "t-music", "music", 0, 16, 0)]),
 ], ["take", "music"]);
 
-const NO_PAD = { ...DEFAULT_SILENCE_SETTINGS, paddingBefore: 0, paddingAfter: 0, minSilenceDuration: 0.3 };
+const NO_PAD = { ...DEFAULT_SILENCE_SETTINGS, threshold: -40, paddingBefore: 0, paddingAfter: 0, minSilenceDuration: 0.3 };
 const TAKE = { trackId: "t-video", mediaId: "take" };
 
 const clipsOf = (trackId: string) =>
@@ -139,6 +139,23 @@ describe("the pieces of a take", () => {
     expect(take?.mediaId).toBe("take");
     expect(take?.pieces.map((p) => p.id)).toEqual(["c1", "c2"]);
     expect(take?.skipped).toBe(0);
+  });
+
+  it("cuts a piece at a steady speed the editor set, where the file is silent", async () => {
+    getSpeedEngine().clear();
+    useProjectStore.getState().loadProject(project([
+      track("t-video", "video", [clip("F", "t-video", "take", 0, 6, 0)]),
+    ]));
+    // 12 s of source in 6 s.
+    const fast = useProjectStore.getState().getClip("F")!;
+    getSpeedEngine().setClipSpeed("F", 2, 12);
+    Object.assign(fast, { speed: 2, outPoint: 12 });
+    expect(isRetimedNow(fast)).toBe(false);
+    const bridge = new SilenceCutBridge();
+    const res = await bridge.cutSilence({ take: TAKE, sourceSilences: [{ start: 4, end: 6 }], settings: NO_PAD });
+    expect(res.cut).toBe(1);
+    expect(clipsOf("t-video").map(({ start, dur, in: i }) => [start, dur, i])).toEqual([[0, 2, 0], [2, 3, 6]]);
+    getSpeedEngine().clear();
   });
 
   it("leaves out sped-up and reversed pieces, the selected one included", () => {
@@ -308,7 +325,7 @@ describe("analyse, then cut", () => {
       track("t-video", "video", [clip("R", "t-video", "take", 0, 6, 0, { reversed: true })]),
     ]));
     silences = [{ start: 1, end: 2 }];
-    await expect(new SilenceCutBridge().analyzeClip("R", NO_PAD)).rejects.toThrow(/normal speed, forwards/);
+    await expect(new SilenceCutBridge().analyzeClip("R", NO_PAD)).rejects.toThrow(/one steady speed/);
   });
 
   /**

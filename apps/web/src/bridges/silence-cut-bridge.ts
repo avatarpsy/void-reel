@@ -1,8 +1,10 @@
-import { getAudioEngine, getSpeedEngine } from "@openreel/core";
+import { decodeAudio, getAudioEngine, getSpeedEngine, pausesIn } from "@openreel/core";
+import { mediaBytes } from "../services/timeline-sound";
 import { useProjectStore } from "../stores/project-store";
 
 export interface SilenceSettings {
-  threshold: number;
+  /** dB a pause stays under, null = worked out from the recording. */
+  threshold: number | null;
   minSilenceDuration: number;
   paddingBefore: number;
   paddingAfter: number;
@@ -34,7 +36,7 @@ export interface SilenceAnalysisResult {
   clipDuration: number;
   /** How many clips of the take were analysed (1 for an uncut clip). */
   pieceCount: number;
-  /** Clips of the take left alone because they are sped up, slowed, ramped or reversed. */
+  /** Clips of the take left alone because they are ramped or reversed. */
   skipped: number;
   take: TakeRef;
   /** The silences in the SOURCE file, which do not move when the timeline does. */
@@ -43,7 +45,7 @@ export interface SilenceAnalysisResult {
 }
 
 export const DEFAULT_SILENCE_SETTINGS: SilenceSettings = {
-  threshold: -40,
+  threshold: null,
   minSilenceDuration: 0.5,
   paddingBefore: 0.1,
   paddingAfter: 0.1,
@@ -70,7 +72,7 @@ interface TrackLike {
   clips: readonly TakePiece[];
 }
 
-/** True when a clip does not play its source forwards at 1x. */
+/** True for a clip the cutter leaves alone. */
 export type IsRetimed = (clip: TakePiece) => boolean;
 
 const near1 = (s: number | undefined) => s === undefined || Math.abs(s - 1) < 1e-6;
@@ -79,20 +81,15 @@ const near1 = (s: number | undefined) => s === undefined || Math.abs(s - 1) < 1e
 export const retimedByFields: IsRetimed = (c) => !near1(c.speed) || !!c.reversed;
 
 /**
- * Retimed anywhere the editor keeps it: the clip's own `speed`/`reversed`, or
- * the speed engine (base speed, reverse, a ramp or a freeze frame), which is
- * where the Speed inspector writes.
+ * Clips the cutter leaves alone: reversed, ramped or frozen ones. A clip at one
+ * steady speed set in the editor is cut like any other, because a split keeps
+ * its speed.
  */
 export const isRetimedNow: IsRetimed = (c) => {
-  if (retimedByFields(c)) return true;
-  try {
-    const data = getSpeedEngine().getClipSpeedData(c.id);
-    if (!data) return false;
-    return !near1(data.baseSpeed) || data.reverse
-      || (data.keyframes?.length ?? 0) > 0 || (data.freezeFrames?.length ?? 0) > 0;
-  } catch {
-    return false;
-  }
+  const data = getSpeedEngine().getClipSpeedData(c.id);
+  if (!data) return retimedByFields(c);
+  return !!c.reversed || data.reverse || Math.abs(data.baseSpeed - speedOf(c)) > 1e-6
+    || (data.keyframes?.length ?? 0) > 0 || (data.freezeFrames?.length ?? 0) > 0;
 };
 
 /**
@@ -108,12 +105,8 @@ export const isRetimedNow: IsRetimed = (c) => {
  * a cut ripples only its own track: cutting a piece somewhere else would edit a
  * different layer than the one the person is looking at.
  *
- * ONLY PIECES THAT PLAY THE FILE FORWARDS AT 1x, the selected one included.
- * Every cut goes through `clip/split`, which moves the in and out points by the
- * TIMELINE offset and knows nothing of speed or direction. On a 2x piece a
- * silence at source 4-6 s left the next piece starting at source 3, and a
- * reversed piece was cut at mirrored times. Those pieces are left alone and
- * counted in `skipped`, so the result can say so.
+ * Reversed and ramped pieces are left alone and counted in `skipped`, so the
+ * result can say so.
  */
 export function takePieces(
   tracks: readonly TrackLike[],
@@ -225,28 +218,24 @@ export class SilenceCutBridge {
     }
     if (!take.pieces.length) {
       throw new Error(
-        "Auto Cut Silence works on clips that play at normal speed, forwards. "
-          + "This take is sped up, slowed down or reversed: reset its speed first.",
+        "Auto Cut Silence works on clips that play forwards at one steady speed. "
+          + "This take is reversed or has a speed ramp: reset its speed first.",
       );
     }
 
     const mediaItem = store.getMediaItem(clip.mediaId);
-    if (!mediaItem?.blob) {
-      throw new Error("Media blob not found");
-    }
-
     onProgress?.(10, "Loading audio...");
-
-    const audioContext = this.getAudioContext();
-    const arrayBuffer = await mediaItem.blob.arrayBuffer();
-    const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
+    const blob = mediaItem && (await mediaBytes(mediaItem));
+    const audioBuffer = blob && (await decodeAudio(blob, this.getAudioContext(), clip.audioTrackIndex ?? 0));
+    if (!audioBuffer) {
+      throw new Error(`"${mediaItem?.name ?? clip.mediaId}" has no sound that can be read`);
+    }
 
     onProgress?.(30, "Detecting silence...");
 
-    const audioEngine = getAudioEngine();
-    const sourceSilences = audioEngine
-      .detectSilence(audioBuffer, settings.threshold)
-      .map((r) => ({ start: r.start, end: r.end }));
+    const sourceSilences = settings.threshold === null
+      ? pausesIn(Array.from({ length: audioBuffer.numberOfChannels }, (_, c) => audioBuffer.getChannelData(c)), audioBuffer.sampleRate)
+      : getAudioEngine().detectSilence(audioBuffer, settings.threshold);
 
     onProgress?.(60, "Processing results...");
 
@@ -383,7 +372,7 @@ export class SilenceCutBridge {
 
   /**
    * The clips of ONE take, read live (every split and ripple changes them):
-   * its track, its file, played forwards at 1x.
+   * its track, its file, without the pieces that are left alone.
    */
   private takeClips(take: TakeRef) {
     const { project } = useProjectStore.getState();

@@ -2,26 +2,21 @@ import {
   getMasterClock,
   MasterTimelineClock,
 } from "../playback/master-timeline-clock";
-import type { Effect, AutomationPoint } from "../types/timeline";
+import type { Track } from "../types/timeline";
+import { scheduleGain, type ClipLevels } from "./clip-levels";
+import { createLimiterNode } from "./master-bus";
 
-export interface AudioClipSchedule {
+export interface AudioClipSchedule extends ClipLevels {
   clipId: string;
   trackId: string;
+  /** The media's sound with the clip's effects in it (audio-effects-engine). */
   audioBuffer: AudioBuffer;
   startTime: number;
   endTime: number;
   mediaOffset: number;
-  volume: number;
+  /** The clip's own pan; the track's is added. */
   pan: number;
-  effects: Effect[];
   speed: number;
-  /** Per-clip volume automation (rubber-band) — clip-relative seconds,
-   *  value = absolute gain (1 = unity). When present, drives a scheduled
-   *  gain envelope instead of the static `volume`. */
-  automationVolume?: AutomationPoint[];
-  /** Fade-in / fade-out length in seconds (clip-relative). */
-  fadeIn?: number;
-  fadeOut?: number;
   /**
    * A streamed clip is played as consecutive pieces (one per decoded segment).
    * Each piece carries where it starts inside its clip and the clip's full
@@ -38,7 +33,6 @@ export interface TrackConfig {
   pan: number;
   muted: boolean;
   solo: boolean;
-  effects: Effect[];
 }
 
 interface ScheduledSource {
@@ -48,25 +42,10 @@ interface ScheduledSource {
   // timeline volume line mid-playback) can re-apply gain to an
   // already-playing source — scheduleClip only snapshots gain once.
   gain: GainNode;
+  panner: StereoPannerNode;
+  pan: number;
   startedAt: number;
   duration: number;
-}
-
-interface ReverbNodes {
-  inputGain: GainNode;
-  dryGain: GainNode;
-  wetGain: GainNode;
-  convolver: ConvolverNode;
-  outputGain: GainNode;
-}
-
-interface DelayNodes {
-  inputGain: GainNode;
-  delayNode: DelayNode;
-  feedbackGain: GainNode;
-  wetGain: GainNode;
-  dryGain: GainNode;
-  outputGain: GainNode;
 }
 
 /** Peak and RMS of one meter tap, as linear gain (1 = 0 dBFS). */
@@ -77,9 +56,6 @@ export interface AudioLevel {
 
 interface TrackNodes {
   inputGain: GainNode;
-  effectChainInput: AudioNode;
-  effectChainOutput: AudioNode;
-  panNode: StereoPannerNode;
   outputGain: GainNode;
   /**
    * METER TAP — a dead end hanging off `outputGain`, deliberately.
@@ -90,10 +66,6 @@ interface TrackNodes {
    * what the track actually contributes to the mix, not what went into it.
    */
   analyser: AnalyserNode;
-  compressor: DynamicsCompressorNode | null;
-  eqFilters: BiquadFilterNode[];
-  reverbNodes: ReverbNodes | null;
-  delayNodes: DelayNodes | null;
 }
 
 /**
@@ -126,26 +98,28 @@ export class RealtimeAudioGraph {
   private scheduledSources: Map<string, ScheduledSource[]> = new Map();
   private trackConfigs: Map<string, TrackConfig> = new Map();
   private hasSoloTracks = false;
-  private impulseResponseCache: Map<string, AudioBuffer> = new Map();
   private isPlaying = false;
   private lastScheduledTime = 0;
   private seekPending = false;
   private scheduleAheadTime = 0.2;
   private schedulerIntervalId: number | null = null;
-  /** Persist mixer volume/pan so they survive track recreate (e.g. on seek). */
-  private trackVolumeOverrides: Map<string, number> = new Map();
-  private trackPanOverrides: Map<string, number> = new Map();
-  private masterVolumeOverride = 1;
+  private masterVolume = 1;
   private previewMuted = false;
 
   constructor(masterClock?: MasterTimelineClock) {
     this.masterClock = masterClock || getMasterClock();
     this.audioContext = this.masterClock.getAudioContext();
     this.masterGain = this.audioContext.createGain();
-    this.masterGain.connect(this.audioContext.destination);
     this.masterAnalyser = this.audioContext.createAnalyser();
     this.masterAnalyser.fftSize = METER_FFT_SIZE;
     this.masterGain.connect(this.masterAnalyser);
+    this.masterAnalyser.connect(this.audioContext.destination);
+    void createLimiterNode(this.audioContext).then((limiter) => {
+      if (!limiter) return;
+      this.masterGain.connect(limiter);
+      limiter.connect(this.masterAnalyser);
+      this.masterGain.disconnect(this.masterAnalyser);
+    });
   }
 
   /**
@@ -162,7 +136,7 @@ export class RealtimeAudioGraph {
     return readLevel(nodes.analyser);
   }
 
-  /** Peak and RMS of the master bus, post-fader. */
+  /** Peak and RMS of the finished mix, as it is heard. */
   getMasterLevel(): AudioLevel {
     return readLevel(this.masterAnalyser);
   }
@@ -175,9 +149,9 @@ export class RealtimeAudioGraph {
     return this.masterGain;
   }
 
-  /** Set master volume from the mixer (1 = 0 dB, 4 = +12 dB). Persists across preview mute. */
+  /** The saved master fader (1 = 0 dB, 4 = +12 dB). Persists across preview mute. */
   setMasterVolume(volume: number): void {
-    this.masterVolumeOverride = Math.max(0, Math.min(4, volume));
+    this.masterVolume = Math.max(0, Math.min(8, volume));
     this.applyMasterGain();
   }
 
@@ -188,259 +162,43 @@ export class RealtimeAudioGraph {
   }
 
   private applyMasterGain(): void {
-    const v = this.previewMuted ? 0 : this.masterVolumeOverride;
+    const v = this.previewMuted ? 0 : this.masterVolume;
     this.masterGain.gain.setValueAtTime(v, this.audioContext.currentTime);
+  }
+
+  /** Take faders, pans, mutes and solos from the project, on play and on every
+   *  edit, so undo and a reload sound like what is on screen. */
+  syncMix(tracks: ReadonlyArray<Pick<Track, "id" | "volume" | "pan" | "muted" | "solo">>, masterVolume: number): void {
+    for (const t of tracks) {
+      const config = { trackId: t.id, volume: t.volume ?? 1, pan: t.pan ?? 0, muted: !!t.muted, solo: !!t.solo };
+      const old = this.trackConfigs.get(t.id);
+      if (!old) { this.createTrack(config); continue; }
+      if (old.volume !== config.volume) this.updateTrackVolume(t.id, config.volume);
+      if (old.pan !== config.pan) this.updateTrackPan(t.id, config.pan);
+      if (old.muted !== config.muted) this.setTrackMuted(t.id, config.muted);
+      if (old.solo !== config.solo) this.setTrackSolo(t.id, config.solo);
+    }
+    for (const id of [...this.trackConfigs.keys()]) if (!tracks.some((t) => t.id === id)) this.removeTrack(id);
+    if (masterVolume !== this.masterVolume) this.setMasterVolume(masterVolume);
   }
 
   createTrack(config: TrackConfig): void {
     this.removeTrack(config.trackId);
-    config.volume = this.trackVolumeOverrides.get(config.trackId) ?? config.volume;
-    config.pan = this.trackPanOverrides.get(config.trackId) ?? config.pan;
-    this.trackConfigs.set(config.trackId, config);
+    this.trackConfigs.set(config.trackId, { ...config });
 
     const inputGain = this.audioContext.createGain();
-    const panNode = this.audioContext.createStereoPanner();
-    panNode.pan.value = Math.max(-1, Math.min(1, config.pan));
     const outputGain = this.audioContext.createGain();
     outputGain.gain.value = config.volume;
-
-    const {
-      effectChainInput,
-      effectChainOutput,
-      compressor,
-      eqFilters,
-      reverbNodes,
-      delayNodes,
-    } = this.buildEffectChain(config.effects);
-
-    inputGain.connect(effectChainInput);
-    effectChainOutput.connect(panNode);
-    panNode.connect(outputGain);
+    inputGain.connect(outputGain);
     outputGain.connect(this.masterGain);
 
     const analyser = this.audioContext.createAnalyser();
     analyser.fftSize = METER_FFT_SIZE;
     outputGain.connect(analyser);
 
-    const trackNode: TrackNodes = {
-      inputGain,
-      effectChainInput,
-      effectChainOutput,
-      panNode,
-      outputGain,
-      analyser,
-      compressor,
-      eqFilters,
-      reverbNodes,
-      delayNodes,
-    };
-
-    this.trackNodes.set(config.trackId, trackNode);
+    this.trackNodes.set(config.trackId, { inputGain, outputGain, analyser });
     this.scheduledSources.set(config.trackId, []);
-    this.updateTrackAudibility(config.trackId);
     this.updateSoloState();
-  }
-
-  private buildEffectChain(effects: Effect[]): {
-    effectChainInput: AudioNode;
-    effectChainOutput: AudioNode;
-    compressor: DynamicsCompressorNode | null;
-    eqFilters: BiquadFilterNode[];
-    reverbNodes: ReverbNodes | null;
-    delayNodes: DelayNodes | null;
-  } {
-    const passthrough = this.audioContext.createGain();
-    let compressor: DynamicsCompressorNode | null = null;
-    const eqFilters: BiquadFilterNode[] = [];
-    let reverbNodes: ReverbNodes | null = null;
-    let delayNodes: DelayNodes | null = null;
-
-    const enabledEffects = effects.filter((e) => e.enabled);
-    if (enabledEffects.length === 0) {
-      return {
-        effectChainInput: passthrough,
-        effectChainOutput: passthrough,
-        compressor,
-        eqFilters,
-        reverbNodes,
-        delayNodes,
-      };
-    }
-
-    let currentNode: AudioNode = passthrough;
-    let firstNode: AudioNode = passthrough;
-
-    for (const effect of enabledEffects) {
-      switch (effect.type) {
-        case "compressor": {
-          compressor = this.createCompressorNode(effect);
-          currentNode.connect(compressor);
-          currentNode = compressor;
-          break;
-        }
-        case "eq": {
-          const filters = this.createEQFilters(effect);
-          if (filters.length > 0) {
-            currentNode.connect(filters[0]);
-            for (let i = 1; i < filters.length; i++) {
-              filters[i - 1].connect(filters[i]);
-            }
-            currentNode = filters[filters.length - 1];
-            eqFilters.push(...filters);
-          }
-          break;
-        }
-        case "reverb": {
-          reverbNodes = this.createReverbNodes(effect);
-          currentNode.connect(reverbNodes.inputGain);
-          currentNode = reverbNodes.outputGain;
-          break;
-        }
-        case "delay": {
-          delayNodes = this.createDelayNodes(effect);
-          currentNode.connect(delayNodes.inputGain);
-          currentNode = delayNodes.outputGain;
-          break;
-        }
-      }
-    }
-
-    return {
-      effectChainInput: firstNode,
-      effectChainOutput: currentNode,
-      compressor,
-      eqFilters,
-      reverbNodes,
-      delayNodes,
-    };
-  }
-
-  private createCompressorNode(effect: Effect): DynamicsCompressorNode {
-    const params = effect.params as Record<string, number>;
-    const compressor = this.audioContext.createDynamicsCompressor();
-    compressor.threshold.value = params.threshold ?? -24;
-    compressor.ratio.value = params.ratio ?? 4;
-    compressor.attack.value = params.attack ?? 0.003;
-    compressor.release.value = params.release ?? 0.25;
-    compressor.knee.value = params.knee ?? 30;
-    return compressor;
-  }
-
-  private createEQFilters(effect: Effect): BiquadFilterNode[] {
-    const params = effect.params as {
-      bands?: Array<{
-        type: string;
-        frequency: number;
-        gain: number;
-        q: number;
-      }>;
-    };
-    const bands = params.bands || [];
-    const filters: BiquadFilterNode[] = [];
-
-    for (const band of bands) {
-      const filter = this.audioContext.createBiquadFilter();
-      filter.type = band.type as BiquadFilterType;
-      filter.frequency.value = Math.max(20, Math.min(20000, band.frequency));
-      filter.gain.value = Math.max(-24, Math.min(24, band.gain));
-      filter.Q.value = Math.max(0.1, Math.min(18, band.q));
-      filters.push(filter);
-    }
-
-    return filters;
-  }
-
-  private createReverbNodes(effect: Effect): ReverbNodes {
-    const params = effect.params as Record<string, number>;
-    const roomSize = params.roomSize ?? 0.5;
-    const damping = params.damping ?? 0.5;
-    const wetLevel = params.wetLevel ?? 0.5;
-    const dryLevel = params.dryLevel ?? 0.7;
-
-    const inputGain = this.audioContext.createGain();
-    const dryGain = this.audioContext.createGain();
-    const wetGain = this.audioContext.createGain();
-    const convolver = this.audioContext.createConvolver();
-    const outputGain = this.audioContext.createGain();
-
-    dryGain.gain.value = dryLevel;
-    wetGain.gain.value = wetLevel;
-
-    const impulseResponse = this.getOrCreateImpulseResponse(roomSize, damping);
-    convolver.buffer = impulseResponse;
-
-    inputGain.connect(dryGain);
-    dryGain.connect(outputGain);
-    inputGain.connect(convolver);
-    convolver.connect(wetGain);
-    wetGain.connect(outputGain);
-
-    return { inputGain, dryGain, wetGain, convolver, outputGain };
-  }
-
-  private getOrCreateImpulseResponse(
-    roomSize: number,
-    damping: number,
-  ): AudioBuffer {
-    const key = `${roomSize.toFixed(2)}_${damping.toFixed(2)}`;
-
-    if (this.impulseResponseCache.has(key)) {
-      return this.impulseResponseCache.get(key)!;
-    }
-
-    const sampleRate = this.audioContext.sampleRate;
-    const duration = 0.5 + roomSize * 3.5;
-    const length = Math.floor(sampleRate * duration);
-    const channels = 2;
-
-    const impulseBuffer = this.audioContext.createBuffer(
-      channels,
-      length,
-      sampleRate,
-    );
-
-    for (let channel = 0; channel < channels; channel++) {
-      const channelData = impulseBuffer.getChannelData(channel);
-      for (let i = 0; i < length; i++) {
-        const t = i / sampleRate;
-        const decay = Math.exp((-3 * t) / duration);
-        const noise = (Math.random() * 2 - 1) * decay;
-        const dampingFactor = 1 - (damping * t) / duration;
-        channelData[i] = noise * dampingFactor;
-      }
-    }
-
-    this.impulseResponseCache.set(key, impulseBuffer);
-    return impulseBuffer;
-  }
-
-  private createDelayNodes(effect: Effect): DelayNodes {
-    const params = effect.params as Record<string, number>;
-    const time = params.time ?? 0.5;
-    const feedback = params.feedback ?? 0.3;
-    const wetLevel = params.wetLevel ?? 0.5;
-
-    const inputGain = this.audioContext.createGain();
-    const delayNode = this.audioContext.createDelay(2);
-    const feedbackGain = this.audioContext.createGain();
-    const wetGain = this.audioContext.createGain();
-    const dryGain = this.audioContext.createGain();
-    const outputGain = this.audioContext.createGain();
-
-    delayNode.delayTime.value = Math.max(0, Math.min(2, time));
-    feedbackGain.gain.value = Math.max(0, Math.min(0.95, feedback));
-    wetGain.gain.value = wetLevel;
-    dryGain.gain.value = 1 - wetLevel;
-
-    inputGain.connect(dryGain);
-    dryGain.connect(outputGain);
-    inputGain.connect(delayNode);
-    delayNode.connect(feedbackGain);
-    feedbackGain.connect(delayNode);
-    delayNode.connect(wetGain);
-    wetGain.connect(outputGain);
-
-    return { inputGain, delayNode, feedbackGain, wetGain, dryGain, outputGain };
   }
 
   removeTrack(trackId: string): void {
@@ -458,26 +216,8 @@ export class RealtimeAudioGraph {
     const nodes = this.trackNodes.get(trackId);
     if (nodes) {
       nodes.inputGain.disconnect();
-      nodes.panNode.disconnect();
       nodes.outputGain.disconnect();
       nodes.analyser.disconnect();
-      if (nodes.compressor) nodes.compressor.disconnect();
-      for (const filter of nodes.eqFilters) filter.disconnect();
-      if (nodes.reverbNodes) {
-        nodes.reverbNodes.inputGain.disconnect();
-        nodes.reverbNodes.dryGain.disconnect();
-        nodes.reverbNodes.wetGain.disconnect();
-        nodes.reverbNodes.convolver.disconnect();
-        nodes.reverbNodes.outputGain.disconnect();
-      }
-      if (nodes.delayNodes) {
-        nodes.delayNodes.inputGain.disconnect();
-        nodes.delayNodes.delayNode.disconnect();
-        nodes.delayNodes.feedbackGain.disconnect();
-        nodes.delayNodes.wetGain.disconnect();
-        nodes.delayNodes.dryGain.disconnect();
-        nodes.delayNodes.outputGain.disconnect();
-      }
     }
     this.trackNodes.delete(trackId);
     this.trackConfigs.delete(trackId);
@@ -486,7 +226,6 @@ export class RealtimeAudioGraph {
 
   updateTrackVolume(trackId: string, volume: number): void {
     const clamped = Math.max(0, Math.min(4, volume));
-    this.trackVolumeOverrides.set(trackId, clamped);
     const nodes = this.trackNodes.get(trackId);
     const config = this.trackConfigs.get(trackId);
     if (nodes && config) {
@@ -497,32 +236,13 @@ export class RealtimeAudioGraph {
 
   updateTrackPan(trackId: string, pan: number): void {
     const clamped = Math.max(-1, Math.min(1, pan));
-    this.trackPanOverrides.set(trackId, clamped);
-    const nodes = this.trackNodes.get(trackId);
-    if (nodes) {
-      nodes.panNode.pan.setValueAtTime(
-        clamped,
-        this.audioContext.currentTime,
-      );
+    for (const s of this.scheduledSources.get(trackId) ?? []) {
+      s.panner.pan.setValueAtTime(Math.max(-1, Math.min(1, s.pan + clamped)), this.audioContext.currentTime);
     }
     const config = this.trackConfigs.get(trackId);
     if (config) {
       config.pan = clamped;
     }
-  }
-
-  getTrackVolume(trackId: string): number {
-    const config = this.trackConfigs.get(trackId);
-    return this.trackVolumeOverrides.get(trackId) ?? config?.volume ?? 1;
-  }
-
-  getTrackPan(trackId: string): number {
-    const config = this.trackConfigs.get(trackId);
-    return this.trackPanOverrides.get(trackId) ?? config?.pan ?? 0;
-  }
-
-  getMasterVolume(): number {
-    return this.masterVolumeOverride;
   }
 
   setTrackMuted(trackId: string, muted: boolean): void {
@@ -569,46 +289,23 @@ export class RealtimeAudioGraph {
     );
   }
 
-  updateTrackEffects(trackId: string, effects: Effect[]): void {
-    const config = this.trackConfigs.get(trackId);
-    if (config) {
-      config.effects = effects;
-      this.createTrack(config);
-    }
-  }
-
   scheduleClip(schedule: AudioClipSchedule): void {
-    const existingNodes = this.trackNodes.get(schedule.trackId);
-    const existingConfig = this.trackConfigs.get(schedule.trackId);
-
-    if (!existingNodes) {
-      this.createTrack({
-        trackId: schedule.trackId,
-        volume: schedule.volume,
-        pan: schedule.pan,
-        muted: false,
-        solo: false,
-        effects: schedule.effects,
-      });
-    } else if (
-      existingConfig &&
-      JSON.stringify(existingConfig.effects) !==
-        JSON.stringify(schedule.effects)
-    ) {
-      this.updateTrackEffects(schedule.trackId, schedule.effects);
+    if (!this.trackNodes.has(schedule.trackId)) {
+      this.createTrack({ trackId: schedule.trackId, volume: 1, pan: 0, muted: false, solo: false });
     }
-
-    const trackNodes = this.trackNodes.get(schedule.trackId);
-    if (!trackNodes) return;
+    const trackNodes = this.trackNodes.get(schedule.trackId)!;
 
     const source = this.audioContext.createBufferSource();
     source.buffer = schedule.audioBuffer;
     source.playbackRate.value = schedule.speed;
 
     const clipGain = this.audioContext.createGain();
+    const panner = this.audioContext.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, schedule.pan + this.trackConfigs.get(schedule.trackId)!.pan));
 
     source.connect(clipGain);
-    clipGain.connect(trackNodes.inputGain);
+    clipGain.connect(panner);
+    panner.connect(trackNodes.inputGain);
 
     const contextStartTime =
       this.audioContext.currentTime +
@@ -619,15 +316,7 @@ export class RealtimeAudioGraph {
     // Static gain unless the clip has a volume rubber-band / fades — then
     // schedule a gain envelope. Gated so untouched clips behave exactly
     // as before (zero regression).
-    const hasEnvelope =
-      (schedule.automationVolume && schedule.automationVolume.length > 0) ||
-      !!schedule.fadeIn ||
-      !!schedule.fadeOut;
-    if (hasEnvelope) {
-      this.applyClipGainEnvelope(clipGain.gain, schedule, contextStartTime, duration);
-    } else {
-      clipGain.gain.value = schedule.volume;
-    }
+    this.applyClipGain(clipGain.gain, schedule);
 
     if (contextStartTime > this.audioContext.currentTime) {
       // start()'s offset and duration count BUFFER seconds: at 2x, one
@@ -648,6 +337,8 @@ export class RealtimeAudioGraph {
       clipId: schedule.clipId,
       source,
       gain: clipGain,
+      panner,
+      pan: schedule.pan,
       startedAt: schedule.startTime,
       duration,
     };
@@ -667,87 +358,15 @@ export class RealtimeAudioGraph {
     };
   }
 
-  /**
-   * Schedule a time-varying gain envelope for a clip from its volume
-   * automation (rubber-band) + fades. Combines automation × fade into a
-   * single curve and schedules linear ramps through the breakpoints,
-   * anchored at the clip's timeline t=0 (`clipContextStart`). Handles
-   * starting mid-clip (playhead inside the clip) by seeding the value at
-   * the current clip-relative time.
-   */
-  private applyClipGainEnvelope(
-    gain: AudioParam,
-    schedule: AudioClipSchedule,
-    clipContextStart: number,
-    duration: number,
-  ): void {
+  /** The clip's gain curve from the playhead on (clip-levels.ts). */
+  private applyClipGain(gain: AudioParam, schedule: AudioClipSchedule): void {
     const now = this.audioContext.currentTime;
-    const base = Number.isFinite(schedule.volume) ? schedule.volume : 1;
-    // Defensive: a non-finite / non-positive duration can't carry an
-    // envelope — fall back to static gain rather than schedule garbage.
-    if (!Number.isFinite(duration) || duration <= 0) {
-      gain.value = Math.max(0, Math.min(4, base));
-      return;
-    }
-    // Drop non-finite automation points so a stray NaN/Infinity can't
-    // throw inside setValueAtTime / linearRampToValueAtTime (which would
-    // abort scheduling of every later clip in the batch and kill audio).
-    const points = (schedule.automationVolume ?? [])
-      .filter((p) => Number.isFinite(p.time) && Number.isFinite(p.value))
-      .slice()
-      .sort((a, b) => a.time - b.time);
-    const fadeIn = Math.max(0, Number.isFinite(schedule.fadeIn) ? (schedule.fadeIn as number) : 0);
-    const fadeOut = Math.max(0, Number.isFinite(schedule.fadeOut) ? (schedule.fadeOut as number) : 0);
-    const clamp = (v: number) => (Number.isFinite(v) ? Math.max(0, Math.min(4, v)) : base);
-
-    const autoAt = (t: number): number => {
-      if (points.length === 0) return base;
-      if (t <= points[0].time) return points[0].value;
-      const last = points[points.length - 1];
-      if (t >= last.time) return last.value;
-      for (let i = 0; i < points.length - 1; i++) {
-        const a = points[i];
-        const b = points[i + 1];
-        if (t >= a.time && t <= b.time) {
-          const span = Math.max(1e-6, b.time - a.time);
-          return a.value + (b.value - a.value) * ((t - a.time) / span);
-        }
-      }
-      return base;
-    };
-    // Envelope time is CLIP time; a streamed piece starts `off` into its clip.
-    const off = Number.isFinite(schedule.envelopeOffset) ? (schedule.envelopeOffset as number) : 0;
-    const full = Number.isFinite(schedule.envelopeDuration) ? (schedule.envelopeDuration as number) : duration;
-    const fadeAt = (t: number): number => {
-      let g = 1;
-      if (fadeIn > 0 && t < fadeIn) g *= t / fadeIn;
-      if (fadeOut > 0 && t > full - fadeOut)
-        g *= Math.max(0, (full - t) / fadeOut);
-      return g;
-    };
-    const gainAt = (t: number) => clamp(autoAt(t + off) * fadeAt(t + off));
-
-    const bset = new Set<number>([0, duration]);
-    if (fadeIn > 0) bset.add(fadeIn - off);
-    if (fadeOut > 0) bset.add(full - fadeOut - off);
-    for (const p of points) bset.add(p.time - off);
-    const breaks = Array.from(bset)
-      .filter((t) => t >= 0 && t <= duration)
-      .sort((a, b) => a - b);
-
-    const startCtx = Math.max(now, clipContextStart);
-    const t0 = Math.max(0, startCtx - clipContextStart);
-    try {
-      gain.cancelScheduledValues(now);
-      gain.setValueAtTime(gainAt(t0), startCtx);
-      for (const tb of breaks) {
-        if (tb <= t0) continue;
-        gain.linearRampToValueAtTime(gainAt(tb), clipContextStart + tb);
-      }
-    } catch {
-      // Never let a bad envelope abort scheduling of later clips.
-      gain.value = clamp(base);
-    }
+    const start = now + schedule.startTime - this.masterClock.currentTime;
+    const played = Math.max(0, now - start);
+    const offset = schedule.envelopeOffset ?? 0;
+    const length = schedule.endTime - schedule.startTime;
+    if (played >= length) return;
+    scheduleGain(gain, schedule, schedule.envelopeDuration ?? length, offset + played, offset + length, start + played);
   }
 
   /**
@@ -761,22 +380,8 @@ export class RealtimeAudioGraph {
     for (const [, sources] of this.scheduledSources) {
       for (const s of sources) {
         if (s.clipId !== schedule.clipId) continue;
-        const contextStart =
-          this.audioContext.currentTime +
-          schedule.startTime -
-          this.masterClock.currentTime;
-        const duration = schedule.endTime - schedule.startTime;
-        const hasEnvelope =
-          (schedule.automationVolume && schedule.automationVolume.length > 0) ||
-          !!schedule.fadeIn ||
-          !!schedule.fadeOut;
         try {
-          if (hasEnvelope) {
-            this.applyClipGainEnvelope(s.gain.gain, schedule, contextStart, duration);
-          } else {
-            s.gain.gain.cancelScheduledValues(this.audioContext.currentTime);
-            s.gain.gain.value = Number.isFinite(schedule.volume) ? schedule.volume : 1;
-          }
+          this.applyClipGain(s.gain.gain, schedule);
           updated = true;
         } catch { /* keep playing with the previous gain */ }
       }
@@ -854,10 +459,18 @@ export class RealtimeAudioGraph {
           ) {
             const existingSources =
               this.scheduledSources.get(clip.trackId) || [];
-            const alreadyScheduled = existingSources.some(
-              (s) => s.clipId === clip.clipId,
-            );
-            if (!alreadyScheduled) {
+            const playing = existingSources.find((s) => s.clipId === clip.clipId);
+            // An effect was changed while it plays: carry on in the new sound.
+            const outdated = playing && playing.source.buffer !== clip.audioBuffer;
+            if (outdated) this.stopClip(clip.clipId);
+            // A clip goes from streamed pieces ("id~k") to its whole sound, or
+            // back, when an effect is switched on or off: never both at once.
+            const [id, piece] = clip.clipId.split("~");
+            for (const s of [...existingSources]) {
+              const [otherId, otherPiece] = s.clipId.split("~");
+              if (otherId === id && (piece === undefined) !== (otherPiece === undefined)) this.stopClip(s.clipId);
+            }
+            if (!playing || outdated) {
               this.scheduleClip(clip);
             }
           }
@@ -890,7 +503,6 @@ export class RealtimeAudioGraph {
     for (const trackId of Array.from(this.trackNodes.keys())) {
       this.removeTrack(trackId);
     }
-    this.impulseResponseCache.clear();
     this.masterGain.disconnect();
   }
 }

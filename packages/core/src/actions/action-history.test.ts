@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { ActionHistory } from "./action-history";
 import type { Action } from "../types/actions";
 
@@ -138,5 +138,38 @@ describe("ActionHistory.serialize / restore", () => {
       clipId: "ok",
       startTime: 5,
     });
+  });
+});
+
+describe("one drag is one undo step", () => {
+  const move = (h: ActionHistory, type = "track/volume") => {
+    const action = { type, id: `${Math.random()}`, timestamp: 0, params: {} } as unknown as Action;
+    h.push(action, action);
+  };
+
+  it("and two groups made in the same millisecond are two", () => {
+    const h = new ActionHistory();
+    for (const label of ["a", "b"]) { h.beginGroup(label); move(h); h.endGroup(); }
+    expect(h.undoGroup()).toHaveLength(1);
+  });
+
+  it("however many moves it has and however slow it is", () => {
+    vi.useFakeTimers();
+    const h = new ActionHistory();
+    const drag = (n: number, gap: number) => {
+      h.setPointerHeld(true);
+      for (let i = 0; i < n; i++) { move(h); vi.advanceTimersByTime(gap); }
+      h.setPointerHeld(false);
+      vi.advanceTimersByTime(1000);
+    };
+    drag(5, 20);
+    drag(4, 700);
+    move(h); vi.advanceTimersByTime(500); move(h);
+    expect([1, 1, 4, 5, 0].map(() => h.undoGroup().length)).toEqual([1, 1, 4, 5, 0]);
+    h.setPointerHeld(true);
+    move(h); move(h, "clip/setVolume");
+    h.setPointerHeld(false);
+    expect(h.undoGroup()).toHaveLength(1);
+    vi.useRealTimers();
   });
 });

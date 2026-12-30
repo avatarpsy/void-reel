@@ -51,7 +51,6 @@ import type {
   ColorGradingSettings,
 } from "../bridges/effects-bridge";
 import { getEffectsBridge } from "../bridges/effects-bridge";
-import { getBeatSyncBridge } from "../bridges/beat-sync-bridge";
 import {
   autoSaveManager,
   initializeAutoSave,
@@ -361,15 +360,7 @@ export interface ProjectState {
   ) => void;
   getMarker: (markerId: string) => import("@openreel/core").Marker | undefined;
   getMarkers: () => import("@openreel/core").Marker[];
-  /**
-   * Commit a beat analysis to the PROJECT, not just to the bridge.
-   *
-   * `Timeline.beatMarkers` / `beatAnalysis` have been on the type since beat
-   * detection was written, and nothing ever wrote them: the BeatSyncBridge kept
-   * the grid in its own state, so analysing a track drew beats on the ruler and
-   * lost them on reload. Cutting to a grid that disappears is worse than having
-   * no grid, because the cuts stay and the reason for them does not.
-   */
+  /** The beats drawn on the ruler and cut to, in timeline seconds. Null and [] take them off. Undoable. */
   setBeatGrid: (
     beatMarkers: import("@openreel/core").TimelineBeatMarker[],
     beatAnalysis: import("@openreel/core").TimelineBeatAnalysis | null,
@@ -581,7 +572,7 @@ function editMarkers(get: () => ProjectState, label: string, edit: () => void): 
 }
 
 /** One undo step, unless the caller already opened one. */
-async function asOneStep<T>(history: ActionHistory, label: string, run: () => Promise<T>): Promise<T> {
+export async function asOneStep<T>(history: ActionHistory, label: string, run: () => Promise<T>): Promise<T> {
   if (history.hasOpenGroup()) return run();
   history.beginGroup(label);
   try { return await run(); } finally { history.endGroup(); }
@@ -884,6 +875,31 @@ export const useProjectStore = create<ProjectState>()(
     // bypassing undo entirely (executor would silent-no-op text/*).
     const actionExecutor = new ActionExecutor(actionHistory, EXECUTOR_OPTIONS);
 
+    /** Change one clip on the timeline. The undo step is made by withPanelUndo. */
+    const editClip = (clipId: string, change: (clip: Clip) => Clip): boolean => {
+      const { project, getClip } = get();
+      const before = getClip(clipId);
+      if (!before) return false;
+      const after = change(before);
+      set({
+        project: {
+          ...project,
+          timeline: {
+            ...project.timeline,
+            tracks: project.timeline.tracks.map((t) =>
+              t.clips.includes(before) ? { ...t, clips: t.clips.map((c) => (c === before ? after : c)) } : t),
+          },
+          modifiedAt: Date.now(),
+        },
+      });
+      return true;
+    };
+    const editAudioEffect = (clipId: string, effectId: string, change: (e: Effect) => Effect | null): boolean => {
+      const effects = get().getClip(clipId)?.audioEffects ?? [];
+      if (!effects.some((e) => e.id === effectId)) return false;
+      const next = effects.flatMap((e) => (e.id === effectId ? change(e) ?? [] : e));
+      return editClip(clipId, (clip) => ({ ...clip, audioEffects: next }));
+    };
     /** Footage, title, shape, SVG or sticker: whichever has this id. */
     const setClipLook = (
       clipId: string,
@@ -1123,23 +1139,6 @@ export const useProjectStore = create<ProjectState>()(
           if (speedState) getSpeedEngine().restoreAll(speedState);
         } catch (e) {
           console.warn('[loadProject] speed restore failed:', e);
-        }
-
-        // The beat grid lives on the timeline (so it saves) and is CACHED in
-        // the BeatSyncBridge (so the ruler and the snapping can read it without
-        // walking the project). The project is the source of truth; this is the
-        // one place the cache is filled from it.
-        try {
-          const bm = project.timeline?.beatMarkers;
-          if (Array.isArray(bm) && bm.length > 0) {
-            getBeatSyncBridge().setBeatMarkers(
-              bm,
-              project.timeline?.beatAnalysis ?? { bpm: 0, confidence: 0, analyzedAt: Date.now() },
-            );
-            console.log(`[loadProject] beatMarkers: ${bm.length}`);
-          }
-        } catch (e) {
-          console.warn('[loadProject] beat grid restore failed:', e);
         }
 
         if (titleEngine && project.textClips) {
@@ -4127,17 +4126,15 @@ export const useProjectStore = create<ProjectState>()(
        * go missing (see `updateSubtitle`).
        */
       setBeatGrid: (beatMarkers, beatAnalysis) => {
-        set((state) => ({
-          project: {
-            ...state.project,
-            timeline: {
-              ...state.project.timeline,
-              beatMarkers,
-              ...(beatAnalysis ? { beatAnalysis } : {}),
-            },
-            modifiedAt: Date.now(),
-          },
-        }));
+        const { project, actionHistory } = get();
+        const { timeline } = project;
+        const now = Date.now();
+        const entry = (beats: Pick<typeof timeline, "beatMarkers" | "beatAnalysis">): Action => ({
+          id: uuidv4(), type: "clip/applyState", timestamp: now, params: { label: "Beat grid", timeline: { beats: structuredClone(beats) } },
+        });
+        const beats = { beatMarkers, beatAnalysis: beatAnalysis ?? undefined };
+        actionHistory.push(entry(beats), entry({ beatMarkers: timeline.beatMarkers, beatAnalysis: timeline.beatAnalysis }));
+        set({ project: { ...project, timeline: { ...timeline, ...beats }, modifiedAt: now } });
       },
 
       addMarker: (time, label = "Marker", color = "#3b82f6") => {
@@ -5109,166 +5106,17 @@ export const useProjectStore = create<ProjectState>()(
 
       // Audio effects actions
 
-      /**
-       * Add an audio effect to a clip
-       * Apply audio effects
-       */
-      addAudioEffect: (clipId: string, effect: Effect) => {
-        const { project } = get();
+      addAudioEffect: (clipId: string, effect: Effect) =>
+        editClip(clipId, (clip) => ({ ...clip, audioEffects: [...(clip.audioEffects ?? []), effect] })),
 
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const currentAudioEffects = clip.audioEffects || [];
-            const updatedAudioEffects = [...currentAudioEffects, effect];
-            const updatedClip = { ...clip, audioEffects: updatedAudioEffects };
-            const updatedClips = [...track.clips];
-            updatedClips[clipIndex] = updatedClip;
-            const updatedTrack = { ...track, clips: updatedClips };
-            const updatedTracks = project.timeline.tracks.map((t) =>
-              t.id === track.id ? updatedTrack : t,
-            );
-            const updatedProject = {
-              ...project,
-              timeline: { ...project.timeline, tracks: updatedTracks },
-              modifiedAt: Date.now(),
-            };
-            set({ project: updatedProject });
-            return true;
-          }
-        }
-        return false;
-      },
+      updateAudioEffect: (clipId: string, effectId: string, params: Record<string, unknown>) =>
+        editAudioEffect(clipId, effectId, (e) => ({ ...e, params: { ...e.params, ...params } })),
 
-      /**
-       * Update an audio effect on a clip
-       * Update audio effect parameters
-       */
-      updateAudioEffect: (
-        clipId: string,
-        effectId: string,
-        params: Record<string, unknown>,
-      ) => {
-        const { project } = get();
+      removeAudioEffect: (clipId: string, effectId: string) =>
+        editAudioEffect(clipId, effectId, () => null),
 
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const audioEffects = clip.audioEffects || [];
-            const effectIndex = audioEffects.findIndex(
-              (e) => e.id === effectId,
-            );
-            if (effectIndex !== -1) {
-              const effect = audioEffects[effectIndex];
-              const updatedEffect = {
-                ...effect,
-                params: { ...effect.params, ...params },
-              };
-              const updatedAudioEffects = [...audioEffects];
-              updatedAudioEffects[effectIndex] = updatedEffect;
-              const updatedClip = {
-                ...clip,
-                audioEffects: updatedAudioEffects,
-              };
-              const updatedClips = [...track.clips];
-              updatedClips[clipIndex] = updatedClip;
-              const updatedTrack = { ...track, clips: updatedClips };
-              const updatedTracks = project.timeline.tracks.map((t) =>
-                t.id === track.id ? updatedTrack : t,
-              );
-              const updatedProject = {
-                ...project,
-                timeline: { ...project.timeline, tracks: updatedTracks },
-                modifiedAt: Date.now(),
-              };
-              set({ project: updatedProject });
-              return true;
-            }
-          }
-        }
-        return false;
-      },
-
-      /**
-       * Remove an audio effect from a clip
-       */
-      removeAudioEffect: (clipId: string, effectId: string) => {
-        const { project } = get();
-
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const audioEffects = clip.audioEffects || [];
-            const updatedAudioEffects = audioEffects.filter(
-              (e) => e.id !== effectId,
-            );
-            const updatedClip = { ...clip, audioEffects: updatedAudioEffects };
-            const updatedClips = [...track.clips];
-            updatedClips[clipIndex] = updatedClip;
-            const updatedTrack = { ...track, clips: updatedClips };
-            const updatedTracks = project.timeline.tracks.map((t) =>
-              t.id === track.id ? updatedTrack : t,
-            );
-            const updatedProject = {
-              ...project,
-              timeline: { ...project.timeline, tracks: updatedTracks },
-              modifiedAt: Date.now(),
-            };
-            set({ project: updatedProject });
-            return true;
-          }
-        }
-        return false;
-      },
-
-      /**
-       * Toggle an audio effect's enabled state
-       */
-      toggleAudioEffect: (
-        clipId: string,
-        effectId: string,
-        enabled: boolean,
-      ) => {
-        const { project } = get();
-
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const audioEffects = clip.audioEffects || [];
-            const effectIndex = audioEffects.findIndex(
-              (e) => e.id === effectId,
-            );
-            if (effectIndex !== -1) {
-              const effect = audioEffects[effectIndex];
-              const updatedEffect = { ...effect, enabled };
-              const updatedAudioEffects = [...audioEffects];
-              updatedAudioEffects[effectIndex] = updatedEffect;
-              const updatedClip = {
-                ...clip,
-                audioEffects: updatedAudioEffects,
-              };
-              const updatedClips = [...track.clips];
-              updatedClips[clipIndex] = updatedClip;
-              const updatedTrack = { ...track, clips: updatedClips };
-              const updatedTracks = project.timeline.tracks.map((t) =>
-                t.id === track.id ? updatedTrack : t,
-              );
-              const updatedProject = {
-                ...project,
-                timeline: { ...project.timeline, tracks: updatedTracks },
-                modifiedAt: Date.now(),
-              };
-              set({ project: updatedProject });
-              return true;
-            }
-          }
-        }
-        return false;
-      },
+      toggleAudioEffect: (clipId: string, effectId: string, enabled: boolean) =>
+        editAudioEffect(clipId, effectId, (e) => ({ ...e, enabled })),
 
       /**
        * Get all audio effects for a clip
@@ -5290,34 +5138,13 @@ export const useProjectStore = create<ProjectState>()(
        * Keyframe animation support
        */
       updateClipKeyframes: (clipId: string, keyframes: Keyframe[]) => {
-        const { project } = get();
-
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const updatedClip = { ...clip, keyframes };
-            const updatedClips = [...track.clips];
-            updatedClips[clipIndex] = updatedClip;
-            const updatedTrack = { ...track, clips: updatedClips };
-            const updatedTracks = project.timeline.tracks.map((t) =>
-              t.id === track.id ? updatedTrack : t,
-            );
-            const updatedProject = {
-              ...project,
-              timeline: { ...project.timeline, tracks: updatedTracks },
-              modifiedAt: Date.now(),
-            };
-            set({ project: updatedProject });
-            return true;
-          }
-        }
+        if (editClip(clipId, (clip) => ({ ...clip, keyframes }))) return true;
         // Titles and graphics are in the same panel.
         if (get().getTextClip(clipId)) return !!get().updateTextClipKeyframes(clipId, keyframes);
         const engine = captureClipEngineState(clipId);
         if (!engine.graphic) return false;
         applyClipEngineState(clipId, { ...engine, graphic: { ...engine.graphic, keyframes } });
-        set({ project: { ...project, modifiedAt: Date.now() } });
+        set({ project: { ...get().project, modifiedAt: Date.now() } });
         return true;
       },
     });
@@ -5382,3 +5209,10 @@ export function projectSnapshotForSave(): Project {
               ...(speedState ? { speedState } : {}),
             } as Project;
           }
+
+// A slider, fader or clip dragged slowly is still one undo step.
+if (typeof window !== "undefined") {
+  const held = (down: boolean) => useProjectStore.getState().actionHistory.setPointerHeld(down);
+  window.addEventListener("pointerdown", () => held(true), true);
+  for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, () => setTimeout(() => held(false)), true);
+}

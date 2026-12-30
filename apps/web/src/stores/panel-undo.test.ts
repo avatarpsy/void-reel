@@ -53,6 +53,23 @@ describe("panel edits undo", () => {
     expect(clips()[0].transform.position.x).toBe(30);
   });
 
+  it("a sound effect is one step, and a slow drag of its slider another", async () => {
+    const wet = () => clips()[0].audioEffects[0]?.params.wetLevel;
+    st().addAudioEffect("a", { id: "r", type: "reverb", enabled: true, params: { wetLevel: 0.1, v: 2 } });
+    expect(st().actionHistory.getUndoStackSize()).toBe(1);
+    await pause();
+    st().actionHistory.setPointerHeld(true);
+    for (const wetLevel of [0.2, 0.3, 0.4]) { st().updateAudioEffect("a", "r", { wetLevel }); await pause(); }
+    st().actionHistory.setPointerHeld(false);
+    await st().undo();
+    expect(wet()).toBe(0.1);
+    await st().redo();
+    expect(wet()).toBe(0.4);
+    await st().undo();
+    await st().undo();
+    expect(clips()[0].audioEffects).toEqual([]);
+  });
+
   it("a mark made during a drag still brings back that moment", async () => {
     st().updateClipTransform("a", { position: { x: 5, y: 0 } });
     const mark = st().createSnapshot("mark");

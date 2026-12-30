@@ -146,6 +146,7 @@ export class InverseActionGenerator {
 
       case "project/updateSettings":
         return this.createInverseAction(action, "project/updateSettings", {
+          ...Object.fromEntries(Object.keys(action.params).map((k) => [k, null])),
           ...projectBefore.settings,
         });
 

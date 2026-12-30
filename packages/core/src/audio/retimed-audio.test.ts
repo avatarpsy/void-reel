@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getSpeedEngine } from "../video/speed-engine";
 import { isRetimed, renderRetimedAudio } from "./retimed-audio";
 
@@ -7,18 +7,19 @@ class FakeBuffer {
   sampleRate = RATE;
   data: Float32Array;
   numberOfChannels = 1;
-  constructor(public length: number) { this.data = new Float32Array(length); }
+  length: number;
+  constructor(o: { length: number }) { this.length = o.length; this.data = new Float32Array(o.length); }
   getChannelData() { return this.data; }
 }
-const context = { createBuffer: (_c: number, n: number) => new FakeBuffer(n) } as unknown as BaseAudioContext;
+vi.stubGlobal("AudioBuffer", FakeBuffer);
 /** Every sample holds its own time in the file, so a result says where it was read from. */
 const file = (seconds: number) => {
-  const b = new FakeBuffer(seconds * RATE);
+  const b = new FakeBuffer({ length: seconds * RATE });
   for (let i = 0; i < b.length; i++) b.data[i] = i / RATE;
   return b as unknown as AudioBuffer;
 };
-const heard = (clip: Parameters<typeof renderRetimedAudio>[2], from?: number, len?: number) => {
-  const d = renderRetimedAudio(context, file(10), clip, from, len).getChannelData(0);
+const heard = (clip: Parameters<typeof renderRetimedAudio>[1], from?: number, len?: number) => {
+  const d = renderRetimedAudio(file(10), clip, from, len).getChannelData(0);
   return (t: number) => +d[Math.round(t * RATE)].toFixed(2);
 };
 

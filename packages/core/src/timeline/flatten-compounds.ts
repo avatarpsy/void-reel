@@ -1,5 +1,6 @@
 import type { Project, Timeline, Track, Clip } from "../types";
 import { compoundIdOfClip } from "../types/timeline";
+import { clipPan, throughGroup, withVolume } from "../audio/clip-levels";
 
 /**
  * A timeline with every nested sequence replaced by the clips inside it.
@@ -26,8 +27,9 @@ import { compoundIdOfClip } from "../types/timeline";
  *  • TRIM — an instance trimmed to its middle three seconds contributes only
  *    the inner audio inside that window, clipped at both ends. Otherwise
  *    trimming a sequence would shorten the picture and not the sound.
- *  • VOLUME — the instance's own volume multiplies what is inside it, the way
- *    a group fader does. Muting an instance silences the sequence.
+ *  • VOLUME — the instance's own volume, volume line and fades multiply what is
+ *    inside it, the way a group fader does. Muting an instance silences the
+ *    sequence. The faders, pans and solos inside the sequence count too.
  *  • DEPTH — a sequence inside a sequence flattens all the way down.
  *
  * ── WHY 8, AND WHAT HAPPENS PAST IT ────────────────────────────────────────
@@ -81,11 +83,12 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
     const windowEnd = windowStart + instance.duration;
     const out: Clip[] = [];
 
+    const solo = compound.content.tracks.some((t) => t.solo && (t.type === "audio" || t.type === "video"));
     for (const track of compound.content.tracks) {
       // Only what can make a sound. A compound's image tracks are the picture,
       // and the picture is handled by the renderer.
       if (track.type !== "audio" && track.type !== "video") continue;
-      if (track.muted) continue;
+      if (track.muted || (solo && !track.solo)) continue;
 
       for (const inner of track.clips) {
         for (const piece of expand(inner, depth + 1, nextSeen)) {
@@ -101,18 +104,22 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
           const duration = piece.duration - head - tail;
           if (duration <= 0) continue;
 
-          out.push({
+          const speed = piece.speed || 1;
+          const pan = clipPan(piece) + (track.pan ?? 0);
+          const placed: Clip = {
             ...piece,
             id: `${instance.id}::${piece.id}`,
             startTime: instance.startTime + (innerStart + head - windowStart),
             duration,
             // Source-crop moves with the head trim, so the audio still starts
-            // at the right point in its own file.
-            inPoint: (piece.inPoint ?? 0) + head,
-            outPoint: (piece.inPoint ?? 0) + head + duration,
-            // The instance acts as a group fader over everything inside it.
-            volume: (piece.volume ?? 1) * (instance.volume ?? 1),
+            // at the right point in its own file. Backwards, the head is the
+            // end of the source.
+            inPoint: (piece.inPoint ?? 0) + (piece.reversed ? tail : head) * speed,
+            outPoint: (piece.inPoint ?? 0) + ((piece.reversed ? tail : head) + duration) * speed,
             muted: piece.muted || instance.muted,
+            effects: pan === clipPan(piece)
+              ? piece.effects
+              : [...(piece.effects ?? []).filter((e) => e.type !== "pan"), { id: "pan", type: "pan", enabled: true, params: { value: pan } }],
             /**
              * Envelopes are in CLIP-LOCAL seconds, so a head trim shifts them
              * with the audio — otherwise a volume dip drawn on a line plays
@@ -131,7 +138,10 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
                   },
                 }
               : {}),
-          });
+          };
+          // The instance is a group fader over everything inside it.
+          const levelled = track.volume === undefined ? placed : withVolume(placed, (placed.volume ?? 1) * track.volume);
+          out.push(throughGroup(levelled, instance, innerStart + head - windowStart));
         }
       }
     }

@@ -37,11 +37,23 @@ function segmentSpans(
   return out;
 }
 
-/** Backwards or ramped sound is resampled from the whole file, so such a clip
- *  is not played from streamed segments. A plain 2x is. */
-function needsWholeSound(clip: { id: string; reversed?: boolean }): boolean {
-  return isRetimed({ clipId: clip.id, reversed: clip.reversed });
+/** Backwards or ramped sound, and sound with effects, is made from the whole
+ *  file, so such a clip is not played from streamed segments. A plain 2x is. */
+function needsWholeSound(clip: { id: string; reversed?: boolean; audioEffects?: Effect[] }): boolean {
+  return isRetimed({ clipId: clip.id, reversed: clip.reversed }) || activeAudioEffects(clip).length > 0;
 }
+
+/** Faders, pans, mutes, solos and the master, as saved in the project. */
+function syncMix(graph: ReturnType<typeof getRealtimeAudioGraph>): void {
+  const { project } = useProjectStore.getState();
+  graph.syncMix(
+    project.timeline.tracks
+      .filter((t) => t.type === "audio" || t.type === "video")
+      .map((t) => (t.hidden ? { ...t, muted: true, solo: false } : t)),
+    masterVolumeOf(project),
+  );
+}
+
 import { LiveGraphicLayer } from "./preview/LiveGraphicLayer";
 import { useLiveGraphicStore } from "../../stores/live-graphic-store";
 import {
@@ -74,6 +86,14 @@ import {
   getRealtimeAudioGraph,
   isRetimed,
   cachedRetimedAudio,
+  activeAudioEffects,
+  clipAudio,
+  clipAudioNow,
+  heardTimeline,
+  clipLevels,
+  clipPan,
+  decodeAudio,
+  masterVolumeOf,
   getParticleEngine,
   type Effect,
   type AudioClipSchedule,
@@ -91,7 +111,6 @@ import {
   compoundIdOfClip,
   // …and the same flattener the export mixer uses, so preview and export
   // agree about what a nested sequence SOUNDS like, not just what it looks like.
-  flattenCompoundAudio,
   // …and their PICTURE as ordinary clips, so playback decodes only the clips
   // around the playhead, however many sequences the film has.
   expandCompoundPictures,
@@ -335,75 +354,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     audioTrackIndex !== undefined && audioTrackIndex > 0
       ? `${mediaId}:${audioTrackIndex}`
       : mediaId;
-
-  /**
-   * Loads an AudioBuffer for the given media item and audio track index.
-   * Uses mediabunny for non-primary tracks; falls back to decodeAudioData for the primary track.
-   */
-  const loadAudioBuffer = async (
-    audioContext: AudioContext | BaseAudioContext,
-    blob: Blob,
-    audioTrackIndex: number = 0,
-  ): Promise<AudioBuffer | null> => {
-    if (audioTrackIndex === 0) {
-      try {
-        const arrayBuffer = await blob.arrayBuffer();
-        return await audioContext.decodeAudioData(arrayBuffer);
-      } catch {
-        // Fall through to mediabunny extraction
-      }
-    }
-    // Use mediabunny to extract the specific audio track
-    try {
-      const { Input, ALL_FORMATS, BlobSource, AudioBufferSink } =
-        await import("mediabunny");
-      const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
-      const audioTracks = await (input as any).getAudioTracks();
-      const track =
-        audioTracks[audioTrackIndex] ??
-        (await (input as any).getPrimaryAudioTrack()) ??
-        audioTracks[0] ??
-        null;
-      if (!track) {
-        (input as any)[Symbol.dispose]?.();
-        return null;
-      }
-      const canDecode = await track.canDecode();
-      if (!canDecode) {
-        (input as any)[Symbol.dispose]?.();
-        return null;
-      }
-      const sink = new AudioBufferSink(track);
-      const duration = await track.computeDuration();
-      if (!duration || duration <= 0) {
-        (input as any)[Symbol.dispose]?.();
-        return null;
-      }
-      // Collect all audio buffers from the sink
-      const chunks: { buffer: AudioBuffer; timestamp: number }[] = [];
-      for await (const wrapped of sink.buffers(0, duration)) {
-        chunks.push({ buffer: wrapped.buffer, timestamp: wrapped.timestamp });
-      }
-      (input as any)[Symbol.dispose]?.();
-      if (chunks.length === 0) return null;
-      // Concatenate all chunks into a single AudioBuffer
-      const sampleRate = chunks[0].buffer.sampleRate;
-      const numChannels = chunks[0].buffer.numberOfChannels;
-      const totalFrames = Math.ceil(duration * sampleRate);
-      const combined = audioContext.createBuffer(numChannels, totalFrames, sampleRate);
-      for (const chunk of chunks) {
-        const offsetFrames = Math.round(chunk.timestamp * sampleRate);
-        for (let ch = 0; ch < numChannels; ch++) {
-          const dest = combined.getChannelData(ch);
-          const src = chunk.buffer.getChannelData(ch);
-          dest.set(src, offsetFrames);
-        }
-      }
-      return combined;
-    } catch {
-      return null;
-    }
-  };
 
   const rendererRef = useRef<Renderer | null>(null);
   const rendererInitializedRef = useRef<boolean>(false);
@@ -655,17 +605,8 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     const audioGraph = audioGraphRef.current;
     if (!audioGraph) return;
 
-    const tracksWithAudio = timelineTracks.filter(
-      (t) => t.type === "audio" || t.type === "video",
-    );
-
-    for (const track of tracksWithAudio) {
-      const shouldMute = Boolean(track.muted || track.hidden);
-      const shouldSolo = Boolean(track.solo && !track.hidden);
-      audioGraph.setTrackMuted(track.id, shouldMute);
-      audioGraph.setTrackSolo(track.id, shouldSolo);
-    }
-  }, [timelineTracks]);
+    syncMix(audioGraph);
+  }, [timelineTracks, project.settings.masterVolume]);
 
   // Invalidate RAM Preview cache on real timeline structure changes
   // (not reference identity changes from Voidspace live-reload during playback).
@@ -1219,180 +1160,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   );
 
   /**
-   * Set up audio playback from the AUDIO TRACK at a given timeline position
-   * Uses RealtimeAudioGraph for real-time audio effects (reverb, delay, EQ, compressor)
-   *
-   * Audio effects can be on either:
-   * 1. The audio clip on the audio track (preferred)
-   * 2. A linked video clip on the video track (same mediaId, same startTime)
-   *
-   * @param timelinePosition - The current position in the timeline
-   */
-  const setupAudioFromAudioTrack = useCallback(
-    async (timelinePosition: number): Promise<void> => {
-      const tracks = timelineTracksRef.current;
-      const audioTracks = tracks.filter((t) => t.type === "audio" && !t.hidden);
-      const videoTracks = tracks.filter(
-        (t) => (t.type === "video" || t.type === "image") && !t.hidden,
-      );
-      const tracksWithAudio = [...audioTracks, ...videoTracks];
-
-      if (!audioGraphRef.current) {
-        audioGraphRef.current = getRealtimeAudioGraph();
-      }
-      const audioGraph = audioGraphRef.current;
-      audioGraph.setPreviewMuted(isMuted);
-
-      const projectStore = useProjectStore.getState();
-      const scheduledClips: AudioClipSchedule[] = [];
-
-      for (const audioTrack of tracksWithAudio) {
-        audioGraph.createTrack({
-          trackId: audioTrack.id,
-          volume: 1,
-          pan: 0,
-          muted: audioTrack.muted || false,
-          solo: audioTrack.solo || false,
-          effects: [],
-        });
-
-        if (audioTrack.muted) {
-          continue;
-        }
-
-        for (const audioClip of audioTrack.clips) {
-          const clipEnd = audioClip.startTime + audioClip.duration;
-
-          if (
-            timelinePosition >= audioClip.startTime &&
-            timelinePosition < clipEnd
-          ) {
-            const mediaItem = getMediaItem(audioClip.mediaId);
-            if (!mediaItem) {
-              continue;
-            }
-
-            const mediaBlob = await resolveMediaBlob(mediaItem);
-            if (!mediaBlob) continue;
-
-            // Prefer dedicated audio-track clips over linked video-track clones.
-            if (audioTrack.type !== "audio") {
-              const linkedAudioClipExists = audioTracks.some((at) =>
-                at.clips.some(
-                  (ac) =>
-                    ac.mediaId === audioClip.mediaId &&
-                    Math.abs(ac.startTime - audioClip.startTime) < 0.01,
-                ),
-              );
-              if (linkedAudioClipExists) {
-                continue;
-              }
-            }
-
-            let audioBuffer = audioBufferCacheRef.current.get(
-              getAudioBufferCacheKey(audioClip.mediaId, audioClip.audioTrackIndex),
-            );
-            if (!audioBuffer) {
-              try {
-                const audioContext = audioGraph.getAudioContext();
-                const loaded = await loadAudioBuffer(
-                  audioContext,
-                  mediaBlob,
-                  audioClip.audioTrackIndex ?? 0,
-                );
-                if (!loaded) {
-                  continue;
-                }
-                audioBuffer = loaded;
-                audioBufferCacheRef.current.set(
-                  getAudioBufferCacheKey(audioClip.mediaId, audioClip.audioTrackIndex),
-                  audioBuffer,
-                );
-              } catch (error) {
-                console.warn(
-                  `[Preview] Failed to decode audio for clip ${audioClip.id}:`,
-                  error,
-                );
-                continue;
-              }
-            }
-
-            const audioClipData = projectStore.getClip(audioClip.id);
-            let audioEffects = audioClipData?.audioEffects || [];
-
-            if (audioEffects.length === 0) {
-              for (const videoTrack of videoTracks) {
-                for (const videoClip of videoTrack.clips) {
-                  if (
-                    videoClip.mediaId === audioClip.mediaId &&
-                    Math.abs(videoClip.startTime - audioClip.startTime) < 0.01
-                  ) {
-                    const videoClipData = projectStore.getClip(videoClip.id);
-                    const linkedEffects = videoClipData?.audioEffects || [];
-                    if (linkedEffects.length > 0) {
-                      audioEffects = linkedEffects;
-                      break;
-                    }
-                  }
-                }
-                if (audioEffects.length > 0) break;
-              }
-            }
-
-            const enabledEffects = audioEffects.filter(
-              (e: Effect) => e.enabled,
-            );
-
-            audioGraph.updateTrackEffects(audioTrack.id, enabledEffects);
-
-            const clipLocalTime = timelinePosition - audioClip.startTime;
-            // A retimed clip is played from its own resampled sound, which
-            // starts at the clip's start (retimed-audio.ts).
-            const retimed = isRetimed({ ...audioClip, clipId: audioClip.id });
-            if (retimed) {
-              audioBuffer = cachedRetimedAudio(audioGraph.getAudioContext(), audioBuffer, {
-                clipId: audioClip.id, inPoint: audioClip.inPoint || 0, duration: audioClip.duration,
-                speed: audioClip.speed, reversed: audioClip.reversed,
-              });
-            }
-            const mediaOffset = retimed ? clipLocalTime : (audioClip.inPoint || 0) + clipLocalTime;
-
-            scheduledClips.push({
-              clipId: audioClip.id,
-              trackId: audioTrack.id,
-              audioBuffer,
-              startTime: audioClip.startTime,
-              endTime: clipEnd,
-              mediaOffset,
-              volume: audioClip.volume ?? 1,
-              pan: 0,
-              effects: enabledEffects,
-              speed: 1,
-              // Volume keyframes + fades so scrub/paused audio matches
-              // playback (this path used to drop the volume envelope).
-              automationVolume: (audioClipData?.keyframes ?? [])
-                .filter((k) => k.property === "volume")
-                .map((k) => ({
-                  time: k.time,
-                  value: typeof k.value === "number" ? k.value : 1,
-                }))
-                .sort((a, b) => a.time - b.time),
-              fadeIn: audioClipData?.fade?.fadeIn,
-              fadeOut: audioClipData?.fade?.fadeOut,
-            });
-          }
-        }
-      }
-
-      if (scheduledClips.length > 0) {
-        await audioGraph.resume();
-        audioGraph.scheduleClips(scheduledClips);
-      }
-    },
-    [getMediaItem, isMuted, resolveMediaBlob],
-  );
-
-  /**
    * DECODE THE AUDIO AROUND THE PLAYHEAD, NOT ALL OF IT.
    *
    * Play used to await a decode of EVERY clip's audio first — and for a film
@@ -1441,7 +1208,9 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       for (const clip of track.clips) {
         if (clip.startTime + clip.duration < from || clip.startTime > to) continue;
         const cacheKey = getAudioBufferCacheKey(clip.mediaId, clip.audioTrackIndex);
-        if (audioBufferCacheRef.current.has(cacheKey) || audioUndecodableRef.current.has(cacheKey)) continue;
+        const decoded = audioBufferCacheRef.current.get(cacheKey);
+        if (decoded && needsWholeSound(clip)) jobs.push(clipAudio(decoded, clip).then(() => undefined));
+        if (decoded || audioUndecodableRef.current.has(cacheKey)) continue;
         const pending = audioDecodeInFlightRef.current.get(cacheKey);
         if (pending) { jobs.push(pending); continue; }
 
@@ -1461,13 +1230,10 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           const mediaBlob = await resolveMediaBlob(mediaItem, clip.startTime, true);
           if (!mediaBlob) return;
           try {
-            const audioBuffer = await loadAudioBuffer(
-              audioContext,
-              mediaBlob,
-              clip.audioTrackIndex ?? 0,
-            );
-            if (audioBuffer) audioBufferCacheRef.current.set(cacheKey, audioBuffer);
-            else audioUndecodableRef.current.add(cacheKey);
+            const audioBuffer = await decodeAudio(mediaBlob, audioContext, clip.audioTrackIndex ?? 0);
+            if (!audioBuffer) { audioUndecodableRef.current.add(cacheKey); return; }
+            audioBufferCacheRef.current.set(cacheKey, audioBuffer);
+            await clipAudio(audioBuffer, clip);
           } catch {
             audioUndecodableRef.current.add(cacheKey); // no audio track — scheduler skips it
           }
@@ -1501,18 +1267,18 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   }, [restingAt, project.timeline, preDecodeAudioWindow]);
 
   /**
-   * What can make a sound, with nested sequences expanded (offset, trimmed,
-   * group volume applied). Memoised per (tracks, compounds) so the scheduler,
-   * which asks every tick, does the work once per edit.
+   * What is heard, as the export hears it (heard-timeline.ts). Memoised per
+   * (tracks, compounds) so the scheduler, which asks every tick, does the work
+   * once per edit.
    */
   const audibleCacheRef = useRef<{ tracks: unknown; compounds: unknown; result: Track[] } | null>(null);
   const audibleTracks = useCallback((): Track[] => {
     const liveTracks = timelineTracksRef.current;
     const proj = useProjectStore.getState().project;
-    if (!proj?.compoundClips?.length) return liveTracks;
+    if (!proj) return liveTracks;
     const hit = audibleCacheRef.current;
     if (hit && hit.tracks === liveTracks && hit.compounds === proj.compoundClips) return hit.result;
-    const result = flattenCompoundAudio({
+    const result = heardTimeline({
       ...proj,
       timeline: { ...proj.timeline, tracks: liveTracks },
     }).tracks;
@@ -1523,8 +1289,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const lastLookaheadRef = useRef(-Infinity);
   const getAudioClipsForScheduler = useCallback(
     (time: number): AudioClipSchedule[] => {
-      const projectStore = useProjectStore.getState();
-
       /**
        * NESTED SEQUENCES ARE FLATTENED BEFORE SCHEDULING.
        *
@@ -1559,63 +1323,33 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
 
           const cacheKey = getAudioBufferCacheKey(clip.mediaId, clip.audioTrackIndex);
           const streamed = !needsWholeSound(clip) && isStreamedAudio(getMediaItem(clip.mediaId), cacheKey);
-          const audioBuffer = streamed ? null : audioBufferCacheRef.current.get(cacheKey);
+          const audioBuffer = streamed ? null : audioBufferCacheRef.current.get(cacheKey) ?? null;
           if (!audioBuffer && !streamed) {
             continue;
           }
 
-          // A clip from inside a nested sequence (`inst::inner`) is not on the
-          // master: its own flattened copy carries the fades and the volume
-          // line (already re-timed to the instance window). Looking it up by
-          // id dropped them, so a nest's fades and ducking were inaudible.
-          const clipData = projectStore.getClip(clip.id) ?? clip;
-          const audioEffects = (clipData?.audioEffects || []).filter(
-            (e: Effect) => e.enabled,
-          );
-          /**
-           * MUTED MEANS SILENT — the same rule the export applies (audio-engine
-           * getClipsInRange). A muted clip is still SCHEDULED, at zero gain and
-           * with no volume line (a curve would replace the gain), so muting
-           * one mid-playback reaches the source already playing through
-           * updateClipGain, and unmuting brings it straight back. The flattened
-           * copy of a nested clip carries its instance's mute too.
-           */
-          const isMuted = clip.muted === true || clipData?.muted === true;
-
           const retimed = !!audioBuffer && isRetimed({ ...clip, clipId: clip.id });
+          const sound = audioBuffer && clipAudioNow(audioBuffer, clip);
+          if (!sound && !streamed) continue;
 
           schedules.push({
             clipId: clip.id,
             trackId: track.id,
             audioBuffer: retimed
-              ? cachedRetimedAudio(getRealtimeAudioGraph().getAudioContext(), audioBuffer!, {
+              ? cachedRetimedAudio(sound!, {
                   clipId: clip.id, inPoint: clip.inPoint || 0, duration: clip.duration,
                   speed: clip.speed, reversed: clip.reversed,
                 })
-              : audioBuffer!,
+              : sound!,
             startTime: clip.startTime,
             endTime: clipEnd,
             mediaOffset: retimed ? 0 : clip.inPoint || 0,
-            volume: isMuted ? 0 : (clip.volume ?? 1),
-            pan: 0,
-            effects: audioEffects,
+            pan: clipPan(clip),
             speed: retimed ? 1 : clip.speed ?? 1,
-            // Volume keyframes + fades → scheduled gain envelope (live).
-            // SOURCE: the NATIVE clip.keyframes rows with property "volume"
-            // (value = gain, 1 = unity) — the SAME store the Inspector's
-            // Keyframes panel and the timeline VOL overlay edit. Do NOT read
-            // a separate clip.automation.volume here; that parallel store was
-            // removed to keep timeline / inspector / agent in sync.
-            automationVolume: isMuted ? [] : (clipData?.keyframes ?? [])
-              .filter((k) => k.property === "volume")
-              .map((k) => ({
-                time: k.time,
-                value: typeof k.value === "number" ? k.value : 1,
-              }))
-              .sort((a, b) => a.time - b.time),
-            fadeIn: clipData?.fade?.fadeIn,
-            fadeOut: clipData?.fade?.fadeOut,
-          } as AudioClipSchedule);
+            // The export's own rules (clip-levels.ts). A muted clip is still
+            // scheduled, silent, so unmuting one mid-playback brings it back.
+            ...clipLevels(clip),
+          });
           if (streamed) {
             // Replace the whole-clip entry with its decoded pieces.
             const whole = schedules.pop()!;
@@ -1654,11 +1388,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   useEffect(() => {
     if (!isPlaying) return;
     const graph = audioGraphRef.current;
-    if (!graph || typeof (graph as any).updateClipGain !== "function") return;
+    if (!graph) return;
     try {
       const t = getMasterClock().currentTime;
       for (const s of getAudioClipsForScheduler(t)) {
-        (graph as any).updateClipGain(s);
+        graph.updateClipGain(s);
       }
     } catch { /* best-effort live update */ }
   }, [isPlaying, project.modifiedAt, getAudioClipsForScheduler]);
@@ -2441,19 +2175,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       const audioGraph = audioGraphRef.current;
       audioGraph.setPreviewMuted(isMuted);
 
-      const tracksWithAudio = timelineTracksRef.current.filter(
-        (t) => (t.type === "audio" || t.type === "video") && !t.hidden,
-      );
-      for (const audioTrack of tracksWithAudio) {
-        audioGraph.createTrack({
-          trackId: audioTrack.id,
-          volume: 1,
-          pan: 0,
-          muted: audioTrack.muted || false,
-          solo: audioTrack.solo || false,
-          effects: [],
-        });
-      }
+      syncMix(audioGraph);
 
       await audioGraph.resume();
       audioGraph.seekTo(startPosition);
@@ -3115,19 +2837,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       const audioGraph = audioGraphRef.current;
       audioGraph.setPreviewMuted(isMuted);
 
-      const tracksWithAudio = timelineTracksRef.current.filter(
-        (t) => (t.type === "audio" || t.type === "video") && !t.hidden,
-      );
-      for (const track of tracksWithAudio) {
-        audioGraph.createTrack({
-          trackId: track.id,
-          volume: 1,
-          pan: 0,
-          muted: track.muted || false,
-          solo: track.solo || false,
-          effects: [],
-        });
-      }
+      syncMix(audioGraph);
 
       await audioGraph.resume();
 
@@ -3926,7 +3636,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     getMediaItem,
     cleanupPlaybackResources,
     cleanupAudioResources,
-    setupAudioFromAudioTrack,
     preDecodeAllAudioBuffers,
     getAudioClipsForScheduler,
     isMuted,
