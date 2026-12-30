@@ -4,7 +4,7 @@
  * `audio-effects` surface all go through here; the sound itself is made in
  * core's audio-effects-engine.
  */
-import type { Effect } from "@openreel/core";
+import { currentSound, type Effect } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
 
 const n = (minimum: number, maximum: number, description: string) => ({ type: "number", minimum, maximum, description });
@@ -86,7 +86,7 @@ export function setClipAudioEffect(
     return ok ? there.id : null;
   }
   const id = `${type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-  const effect = { id, type, enabled: enabled ?? true, params: filled({ ...AUDIO_EFFECTS[type].defaults, ...params }) } as Effect;
+  const effect = { id, type, enabled: enabled ?? true, params: filled({ ...AUDIO_EFFECTS[type].defaults, ...params, ...currentSound(type) }) } as Effect;
   return store.addAudioEffect(clipId, effect) ? id : null;
 }
 

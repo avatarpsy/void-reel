@@ -56,10 +56,32 @@ describe("clip-transitions · sound", () => {
 
   it("other transitions keep their options and change the sound only when asked", async () => {
     await run({ type: "wipe", params: { direction: "up" } });
-    expect(now().params).toEqual({ direction: "up" });
+    expect(now().params).toEqual({ direction: "up", v: 2 });
     load([clip("a", 0), clip("b", 4, "s")]);
     await run({ type: "crossfade" });
     expect(now().params.sound).toBeUndefined();
+  });
+
+  it("takes its look mark, a direction and the sound together, and reads back without the mark", async () => {
+    await run({ type: "crossfade" });
+    expect(now().params).toEqual({ sound: true, v: 2 });
+    await run({ type: "crossfade", params: { sound: false } });
+    expect(now().params).toEqual({ sound: false, v: 2 });
+    expect(await run({ type: "wipe", params: { direction: "up", sound: true } })).toMatchObject({ ok: true });
+    expect(now().params).toEqual({ direction: "up", sound: true, v: 2 });
+    expect(reaches()).toBeGreaterThan(4);
+    const read = surface.read!({ id: "a", kind: "video", trackId: "v", raw: {} } as never, { project: st().project, store: st() } as never);
+    expect(read).toMatchObject([{ params: { direction: "up", sound: true } }]);
+    expect(JSON.stringify(read)).not.toContain('"v"');
+    expect(await run({ type: "wipe", params: { sound: "yes" } })).toMatchObject({ ok: false });
+    expect(await run({ type: "wipe", params: { loudness: 1 } })).toMatchObject({ ok: false, error: expect.stringContaining("sound") });
+  });
+
+  it("leaves a crossfade saved before this as it was saved, look and sound", () => {
+    const old = { id: "old", clipAId: "a", clipBId: "b", type: "crossfade", duration: 1, params: {} };
+    load([clip("a", 0), clip("b", 4)], [old]);
+    expect(now()).toEqual(old);
+    expect(reaches()).toBe(4);
   });
 
   it("says so when no recording goes on past the cut", async () => {

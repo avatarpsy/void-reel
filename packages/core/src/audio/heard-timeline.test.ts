@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Clip, Effect, Project, Transition } from "../types";
-import { clipLevels, gainAt } from "./clip-levels";
+import { currentSound } from "./audio-effects-engine";
+import { clipLevels, gainAt, scheduleGain } from "./clip-levels";
 import { heardTimeline } from "./heard-timeline";
 
 const clip = (id: string, startTime: number, duration: number, inPoint: number, more: Partial<Clip> = {}): Clip =>
@@ -14,7 +15,7 @@ const heard = (p: Project) => heardTimeline(p).tracks[0].clips;
 const at = (c: Clip, t: number) => gainAt(clipLevels(c), c.duration, t - c.startTime);
 const fade = (params: Record<string, unknown> = { sound: true }, duration = 1) =>
   [{ id: "x", clipAId: "a", clipBId: "b", type: "crossfade" as const, duration, params }];
-const reverb: Effect = { id: "r", type: "reverb", enabled: true, params: { roomSize: 0.5, wetLevel: 0.5 } };
+const reverb: Effect = { id: "r", type: "reverb", enabled: true, params: { roomSize: 0.5, wetLevel: 0.5, ...currentSound("reverb") } };
 
 describe("sound under a crossfade", () => {
   const a = clip("a", 0, 4, 2), b = clip("b", 4, 4, 3);
@@ -82,10 +83,50 @@ describe("what rings after a clip", () => {
     expect(rings(project([first, next({ inPoint: 5 })]))).toEqual(["a|ring", "a2|ring"]);
   });
 
+  it("stays away from an effect saved before effects rang on", () => {
+    const old = (type: string): Effect => ({ id: type, type, enabled: true, params: { wetLevel: 0.5, time: 0.5 } });
+    expect(heard(project([clip("a", 1, 4, 0, { audioEffects: [old("reverb"), old("delay")] })]))).toHaveLength(1);
+    const [, ring] = heard(project([clip("a", 1, 4, 0, { audioEffects: [old("delay"), reverb] })]));
+    expect(ring.duration).toBe(2.25);
+  });
+
   it("ends an endless echo", () => {
-    const echo: Effect = { id: "d", type: "delay", enabled: true, params: { time: 2, feedback: 0.95, wetLevel: 0.5 } };
+    const echo: Effect = { id: "d", type: "delay", enabled: true, params: { time: 2, feedback: 0.95, wetLevel: 0.5, ...currentSound("delay") } };
     const [, ring] = heard(project([clip("a", 0, 4, 0, { audioEffects: [echo] })]));
     expect(ring.duration).toBe(10);
     expect(ring.fade?.fadeOut).toBe(5);
+  });
+});
+
+describe("a clip rendered in pieces", () => {
+  // Music under a whole film: ducked by a volume line, 1.5 s fade in, 4 s fade out.
+  const film = clip("a", 0, 136.91, 0, {
+    fade: { fadeIn: 1.5, fadeOut: 4 },
+    keyframes: [[29.3, 0.282], [30.2, 0.94], [30.8, 0.282], [133.26, 0.282], [134.16, 0.94]].map(([time, value]) => ({ id: `${time}`, time, property: "volume", easing: "linear", value })) as Clip["keyframes"],
+  });
+  const levels = clipLevels(film);
+  /** The level at `t` when the film is rendered in windows of `size` seconds. */
+  const played = (t: number, size: number) => {
+    const from = Math.floor(t / size) * size;
+    const line: [number, number][] = [];
+    const param = { cancelScheduledValues() {}, setValueAtTime: (v: number, at: number) => line.push([at, v]), linearRampToValueAtTime: (v: number, at: number) => line.push([at, v]) };
+    scheduleGain(param as unknown as AudioParam, levels, film.duration, from, Math.min(from + size, film.duration), 0);
+    const i = line.findIndex(([at]) => at >= t - from);
+    const [[t0, a], [t1, b]] = [line[Math.max(0, i - 1)], line[i]];
+    return t1 > t0 ? a + ((b - a) * (t - from - t0)) / (t1 - t0) : b;
+  };
+
+  it("fades where the clip fades, not at the edge of every piece", () => {
+    for (const t of [14.5, 15.2, 28, 29, 29.9, 30.1, 45, 119, 120.5]) {
+      expect(played(t, 15)).toBeCloseTo(gainAt(levels, film.duration, t), 3);
+    }
+    expect(played(29, 15)).toBeCloseTo(0.282);
+  });
+
+  it("keeps the fade out at the end of the film", () => {
+    expect(played(132, 15)).toBeCloseTo(0.282);
+    expect(played(134.16, 15)).toBeCloseTo(0.94 * (2.75 / 4), 2);
+    expect(played(135.91, 15)).toBeCloseTo(0.94 / 4, 2);
+    expect(played(136.9, 15)).toBeLessThan(0.01);
   });
 });

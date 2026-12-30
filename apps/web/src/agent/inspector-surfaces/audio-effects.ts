@@ -4,6 +4,7 @@
  * (services/clip-audio-effects.ts).
  */
 
+import { endsWithClip } from "@openreel/core";
 import type { InspectorSurface } from "./types";
 import { checkValue } from "./validate-config";
 import { AUDIO_EFFECTS, EQ_BAND_TYPES, setClipAudioEffect } from "../../services/clip-audio-effects";
@@ -37,7 +38,7 @@ export const surface: InspectorSurface<AudioEffectsConfig> = {
           params: {
             type: "object",
             description:
-              "noiseReduction {reduction 0..1: good on steady room noise, weak on traffic. In the pauses, measured on real recordings at 0.5 / 1: air conditioner 12 / 18 dB less, ceiling fan 8 / 10, busy street 5.5 / 6. 0.5 leaves the voice as it was, 1 may thin soft consonants. Do not promise a clean voice from a street recording}; eq {bands:[{type: " + EQ_BAND_TYPES.join("|") + ", frequency Hz, gain -24..24 dB, q}]}; compressor {threshold dB, ratio, attack s, release s, knee dB}; gate {threshold dB, reduction dB, attack s, release s}; limiter {ceiling dB}; reverb {roomSize, damping, wetLevel, dryLevel 0..1, preDelay ms}; delay {time s, feedback 0..0.95, wetLevel 0..1} (reverb and delay ring on after the clip, until the film ends); gain {value 0..4, 1 = unchanged}.",
+              "noiseReduction {reduction 0..1: good on steady room noise, weak on traffic. In the pauses, measured on real recordings at 0.5 / 1: air conditioner 12 / 18 dB less, ceiling fan 8 / 10, busy street 5.5 / 6. 0.5 leaves the voice as it was, 1 may thin soft consonants. Do not promise a clean voice from a street recording}; eq {bands:[{type: " + EQ_BAND_TYPES.join("|") + ", frequency Hz, gain -24..24 dB, q}]}; compressor {threshold dB, ratio, attack s, release s, knee dB}; gate {threshold dB, reduction dB, attack s, release s}; limiter {ceiling dB}; reverb {roomSize, damping, wetLevel, dryLevel 0..1, preDelay ms}; delay {time s, feedback 0..0.95, wetLevel 0..1} (reverb and delay added now ring on after the clip, until the film ends; one that reads endsWithClip: true was saved before that and stops with its clip: remove it and add it again to let it ring on); gain {value 0..4, 1 = unchanged}.",
           },
         },
         description: "For op=add.",
@@ -96,6 +97,9 @@ export const surface: InspectorSurface<AudioEffectsConfig> = {
   read: (clip, ctx) => {
     const fx: Effect[] = (ctx.store as any).getAudioEffects?.(clip.id) ?? [];
     if (fx.length === 0) return null;
-    return fx.map((e) => ({ id: e.id, type: e.type, enabled: e.enabled !== false, params: e.params ?? {} }));
+    return fx.map(({ id, type, enabled, params = {} }) => {
+      const { v: _v, ...settings } = params;
+      return { id, type, enabled: enabled !== false, params: settings, ...(endsWithClip({ type, params }) ? { endsWithClip: true } : {}) };
+    });
   },
 };

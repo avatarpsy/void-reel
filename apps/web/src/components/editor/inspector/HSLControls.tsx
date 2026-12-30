@@ -1,12 +1,8 @@
 import React, { useCallback, useState, useMemo } from "react";
 import { RotateCcw } from "lucide-react";
-import type { HSLValues } from "@openreel/core";
+import { DEFAULT_HSL, type HSLValues } from "@openreel/core";
 
-export const DEFAULT_HSL_VALUES: HSLValues = {
-  hue: [0, 0, 0, 0, 0, 0, 0, 0],
-  saturation: [0, 0, 0, 0, 0, 0, 0, 0],
-  luminance: [0, 0, 0, 0, 0, 0, 0, 0],
-};
+export const DEFAULT_HSL_VALUES: HSLValues = DEFAULT_HSL;
 
 const COLOR_RANGES = [
   { key: "reds", label: "R", fullLabel: "Reds", color: "#ef4444", index: 0 },

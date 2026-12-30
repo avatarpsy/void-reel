@@ -44,6 +44,7 @@ import { ActionHistory } from "./action-history";
 import { InverseActionGenerator } from "./inverse-action-generator";
 import { createIdGenerator, type IdGenerator } from "./id-generator";
 import { createSerialQueue, type EnqueueFn } from "../utils/serial-queue";
+import { TRANSITION_VERSION } from "../video/transition-looks";
 
 /**
  * A DELETED CLIP IS AN ABSENCE — AND AN ADDITIVE MERGE CANNOT SEE ABSENCES.
@@ -1569,7 +1570,7 @@ export class ActionExecutor {
               clipBId: params.clipBId,
               type: params.transitionType,
               duration: params.duration,
-              params: params.params ?? {},
+              params: { ...params.params, v: TRANSITION_VERSION },
             };
             track.transitions = [...(track.transitions || []), newTransition];
           }

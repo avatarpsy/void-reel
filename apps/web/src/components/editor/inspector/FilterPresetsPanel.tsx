@@ -6,11 +6,13 @@ import { useUIStore } from "../../../stores/ui-store";
 import { toast } from "../../../stores/notification-store";
 import {
   FILTER_PRESETS,
+  filterEffects,
   FILTER_CATEGORIES,
   getPresetsByCategory,
   type FilterPreset,
   type FilterCategory,
 } from "@openreel/core";
+import type { VideoEffectType } from "../../../bridges/effects-bridge";
 
 const CATEGORY_ICONS: Record<string, React.ElementType> = {
   cinematic: Film,
@@ -94,6 +96,7 @@ export const FilterPresetsPanel: React.FC<FilterPresetsPanelProps> = ({
   const addVideoEffect = useProjectStore((state) => state.addVideoEffect);
   const getVideoEffects = useProjectStore((state) => state.getVideoEffects);
   const removeVideoEffect = useProjectStore((state) => state.removeVideoEffect);
+  const updateVideoEffect = useProjectStore((state) => state.updateVideoEffect);
 
   const [selectedCategory, setSelectedCategory] =
     useState<FilterCategory>("cinematic");
@@ -115,14 +118,29 @@ export const FilterPresetsPanel: React.FC<FilterPresetsPanelProps> = ({
         removeVideoEffect(targetClipId, effect.id);
       });
 
-      preset.effects.forEach((filterEffect) => {
-        addVideoEffect(targetClipId, filterEffect.type, filterEffect.params);
+      filterEffects(preset).forEach((filterEffect) => {
+        addVideoEffect(targetClipId, filterEffect.type as VideoEffectType, filterEffect.params);
       });
+      setIntensityValue(100);
 
       setAppliedPresetId(preset.id);
       toast.success("Filter Applied", `${preset.name} preset applied`);
     },
     [targetClipId, addVideoEffect, getVideoEffects, removeVideoEffect],
+  );
+
+  const handleIntensity = useCallback(
+    (value: number) => {
+      setIntensityValue(value);
+      const preset = FILTER_PRESETS.find((p) => p.id === appliedPresetId);
+      if (!targetClipId || !preset) return;
+      const chain = getVideoEffects(targetClipId);
+      for (const part of filterEffects(preset, value / 100)) {
+        const effect = chain.find((e) => e.type === part.type);
+        if (effect) updateVideoEffect(targetClipId, effect.id, part.params);
+      }
+    },
+    [targetClipId, appliedPresetId, getVideoEffects, updateVideoEffect],
   );
 
   const handleClearEffects = useCallback(() => {
@@ -204,7 +222,7 @@ export const FilterPresetsPanel: React.FC<FilterPresetsPanelProps> = ({
             max={100}
             step={1}
             value={[intensityValue]}
-            onValueChange={(value) => setIntensityValue(value[0])}
+            onValueChange={(value) => handleIntensity(value[0])}
           />
           <button
             onClick={handleClearEffects}

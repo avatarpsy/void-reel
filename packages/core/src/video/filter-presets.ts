@@ -1,32 +1,34 @@
-export type FilterEffectType =
-  | "brightness"
-  | "contrast"
-  | "saturation"
-  | "hue"
-  | "blur"
-  | "sharpen"
-  | "vignette"
-  | "grain";
-
-export interface FilterEffectParams {
-  brightness: { value: number };
-  contrast: { value: number };
-  saturation: { value: number };
-  hue: { rotation: number };
-  blur: { radius: number; type: "gaussian" | "box" | "motion"; angle?: number };
-  sharpen: { amount: number; radius: number; threshold: number };
-  vignette: {
-    amount: number;
-    midpoint: number;
-    roundness: number;
-    feather: number;
-  };
-  grain: { amount: number; size: number; roughness: number; colored: boolean };
+/** One effect of the chain, in the units the renderer reads: brightness, warmth, tint, vignette, grain and sharpen in percent. */
+export interface FilterEffect {
+  readonly type: string;
+  readonly params: Readonly<Record<string, number>>;
 }
 
-export interface FilterEffect {
-  readonly type: FilterEffectType;
-  readonly params: FilterEffectParams[FilterEffectType];
+/** What each strength-carrying number is when the effect does nothing. */
+const UNTOUCHED: Record<string, Record<string, number>> = {
+  brightness: { value: 0 },
+  contrast: { value: 1 },
+  saturation: { value: 1 },
+  temperature: { value: 0, shadows: 0 },
+  tint: { value: 0 },
+  tonal: { shadows: 0 },
+  vignette: { amount: 0 },
+  grain: { amount: 0 },
+  sharpen: { amount: 0 },
+  blur: { radius: 0 },
+  glow: { intensity: 0 },
+  "chromatic-aberration": { amount: 0 },
+};
+
+/** A preset's effects at part of their strength: 0 = nothing, 1 = the preset itself. */
+export function filterEffects(preset: FilterPreset, strength = 1): FilterEffect[] {
+  return preset.effects.map(({ type, params }) => ({
+    type,
+    params: Object.fromEntries(Object.entries(params).map(([key, full]) => {
+      const none = UNTOUCHED[type]?.[key];
+      return [key, none === undefined ? full : none + (full - none) * strength];
+    })),
+  }));
 }
 
 export interface FilterPreset {
@@ -45,12 +47,10 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "cinematic",
     description: "Classic Hollywood color grade",
     effects: [
-      { type: "contrast", params: { value: 1.15 } },
+      { type: "contrast", params: { value: 1.08 } },
       { type: "saturation", params: { value: 1.1 } },
-      {
-        type: "vignette",
-        params: { amount: 0.25, midpoint: 0.5, roundness: 0.5, feather: 0.8 },
-      },
+      { type: "temperature", params: { value: 24, shadows: -40 } },
+      { type: "vignette", params: { amount: 22, midpoint: 0.5, feather: 0.35 } },
     ],
   },
   {
@@ -60,16 +60,10 @@ export const FILTER_PRESETS: FilterPreset[] = [
     description: "High contrast black & white",
     effects: [
       { type: "saturation", params: { value: 0 } },
-      { type: "contrast", params: { value: 1.4 } },
-      { type: "brightness", params: { value: -0.05 } },
-      {
-        type: "vignette",
-        params: { amount: 0.4, midpoint: 0.4, roundness: 0.5, feather: 0.6 },
-      },
-      {
-        type: "grain",
-        params: { amount: 0.15, size: 1.5, roughness: 0.5, colored: false },
-      },
+      { type: "contrast", params: { value: 1.3 } },
+      { type: "brightness", params: { value: -4 } },
+      { type: "vignette", params: { amount: 50, midpoint: 0.55, feather: 0.35 } },
+      { type: "grain", params: { amount: 18, size: 1 } },
     ],
   },
   {
@@ -78,10 +72,10 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "cinematic",
     description: "Bold, punchy Hollywood look",
     effects: [
-      { type: "contrast", params: { value: 1.2 } },
-      { type: "saturation", params: { value: 1.15 } },
-      { type: "brightness", params: { value: 0.05 } },
-      { type: "sharpen", params: { amount: 0.3, radius: 1, threshold: 10 } },
+      { type: "contrast", params: { value: 1.15 } },
+      { type: "saturation", params: { value: 1.12 } },
+      { type: "temperature", params: { value: 10, shadows: -14 } },
+      { type: "sharpen", params: { amount: 25 } },
     ],
   },
   {
@@ -92,11 +86,10 @@ export const FILTER_PRESETS: FilterPreset[] = [
     effects: [
       { type: "saturation", params: { value: 0.85 } },
       { type: "contrast", params: { value: 0.9 } },
-      { type: "brightness", params: { value: 0.05 } },
-      {
-        type: "grain",
-        params: { amount: 0.2, size: 2, roughness: 0.6, colored: true },
-      },
+      { type: "brightness", params: { value: 4 } },
+      { type: "temperature", params: { value: 24 } },
+      { type: "tint", params: { value: 10 } },
+      { type: "grain", params: { amount: 24, size: 2 } },
     ],
   },
   {
@@ -105,12 +98,11 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "vintage",
     description: "Classic instant photo look",
     effects: [
-      { type: "contrast", params: { value: 1.1 } },
-      { type: "saturation", params: { value: 0.9 } },
-      {
-        type: "vignette",
-        params: { amount: 0.3, midpoint: 0.5, roundness: 0.3, feather: 0.85 },
-      },
+      { type: "saturation", params: { value: 0.88 } },
+      { type: "contrast", params: { value: 0.95 } },
+      { type: "temperature", params: { value: 12 } },
+      { type: "tonal", params: { shadows: 0.3 } },
+      { type: "vignette", params: { amount: 25, midpoint: 0.5, feather: 0.35 } },
     ],
   },
   {
@@ -120,12 +112,10 @@ export const FILTER_PRESETS: FilterPreset[] = [
     description: "Nostalgic VHS tape effect",
     effects: [
       { type: "saturation", params: { value: 0.8 } },
-      { type: "contrast", params: { value: 1.15 } },
-      { type: "blur", params: { radius: 0.5, type: "gaussian" } },
-      {
-        type: "grain",
-        params: { amount: 0.25, size: 2.5, roughness: 0.7, colored: true },
-      },
+      { type: "contrast", params: { value: 1.08 } },
+      { type: "blur", params: { radius: 1 } },
+      { type: "chromatic-aberration", params: { amount: 3 } },
+      { type: "grain", params: { amount: 28, size: 2.5 } },
     ],
   },
   {
@@ -134,9 +124,11 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "vintage",
     description: "Classic sepia tone",
     effects: [
-      { type: "saturation", params: { value: 0.3 } },
-      { type: "contrast", params: { value: 1.05 } },
-      { type: "brightness", params: { value: 0.1 } },
+      { type: "saturation", params: { value: 0 } },
+      { type: "contrast", params: { value: 1.04 } },
+      { type: "brightness", params: { value: 3 } },
+      { type: "temperature", params: { value: 36 } },
+      { type: "tint", params: { value: 12 } },
     ],
   },
   {
@@ -145,10 +137,10 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "mood",
     description: "Soft, ethereal atmosphere",
     effects: [
-      { type: "brightness", params: { value: 0.1 } },
-      { type: "saturation", params: { value: 0.85 } },
-      { type: "blur", params: { radius: 1, type: "gaussian" } },
-      { type: "contrast", params: { value: 0.9 } },
+      { type: "brightness", params: { value: 4 } },
+      { type: "saturation", params: { value: 0.9 } },
+      { type: "contrast", params: { value: 0.94 } },
+      { type: "glow", params: { radius: 24, intensity: 0.6 } },
     ],
   },
   {
@@ -157,13 +149,11 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "mood",
     description: "Dark, atmospheric feel",
     effects: [
-      { type: "brightness", params: { value: -0.15 } },
-      { type: "contrast", params: { value: 1.25 } },
-      { type: "saturation", params: { value: 0.75 } },
-      {
-        type: "vignette",
-        params: { amount: 0.35, midpoint: 0.4, roundness: 0.5, feather: 0.7 },
-      },
+      { type: "brightness", params: { value: -6 } },
+      { type: "contrast", params: { value: 1.12 } },
+      { type: "saturation", params: { value: 0.72 } },
+      { type: "temperature", params: { value: -6, shadows: -24 } },
+      { type: "vignette", params: { amount: 40, midpoint: 0.5, feather: 0.35 } },
     ],
   },
   {
@@ -172,9 +162,9 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "mood",
     description: "Warm sunset lighting",
     effects: [
-      { type: "brightness", params: { value: 0.1 } },
-      { type: "saturation", params: { value: 1.2 } },
-      { type: "contrast", params: { value: 1.05 } },
+      { type: "brightness", params: { value: 3 } },
+      { type: "saturation", params: { value: 1.12 } },
+      { type: "temperature", params: { value: 34 } },
     ],
   },
   {
@@ -183,9 +173,9 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "mood",
     description: "Cool, icy atmosphere",
     effects: [
-      { type: "saturation", params: { value: 0.9 } },
-      { type: "brightness", params: { value: 0.05 } },
-      { type: "contrast", params: { value: 1.1 } },
+      { type: "saturation", params: { value: 0.85 } },
+      { type: "contrast", params: { value: 1.05 } },
+      { type: "temperature", params: { value: -34 } },
     ],
   },
   {
@@ -195,8 +185,8 @@ export const FILTER_PRESETS: FilterPreset[] = [
     description: "Punchy, saturated colors",
     effects: [
       { type: "saturation", params: { value: 1.4 } },
-      { type: "contrast", params: { value: 1.15 } },
-      { type: "brightness", params: { value: 0.05 } },
+      { type: "contrast", params: { value: 1.08 } },
+      { type: "brightness", params: { value: 2 } },
     ],
   },
   {
@@ -207,7 +197,7 @@ export const FILTER_PRESETS: FilterPreset[] = [
     effects: [
       { type: "saturation", params: { value: 0.6 } },
       { type: "contrast", params: { value: 0.95 } },
-      { type: "brightness", params: { value: 0.05 } },
+      { type: "brightness", params: { value: 3 } },
     ],
   },
   {
@@ -227,8 +217,8 @@ export const FILTER_PRESETS: FilterPreset[] = [
     description: "Dramatic black & white",
     effects: [
       { type: "saturation", params: { value: 0 } },
-      { type: "contrast", params: { value: 1.5 } },
-      { type: "brightness", params: { value: -0.05 } },
+      { type: "contrast", params: { value: 1.45 } },
+      { type: "brightness", params: { value: -4 } },
     ],
   },
   {
@@ -237,12 +227,12 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "stylized",
     description: "Neon-lit futuristic look",
     effects: [
+      { type: "contrast", params: { value: 1.15 } },
       { type: "saturation", params: { value: 1.3 } },
-      { type: "contrast", params: { value: 1.3 } },
-      {
-        type: "vignette",
-        params: { amount: 0.3, midpoint: 0.45, roundness: 0.5, feather: 0.75 },
-      },
+      { type: "temperature", params: { value: -10, shadows: -55 } },
+      { type: "tint", params: { value: 28 } },
+      { type: "glow", params: { radius: 16, intensity: 0.4 } },
+      { type: "vignette", params: { amount: 30, midpoint: 0.5, feather: 0.35 } },
     ],
   },
   {
@@ -251,9 +241,9 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "stylized",
     description: "Bold, graphic novel style",
     effects: [
-      { type: "contrast", params: { value: 1.5 } },
-      { type: "saturation", params: { value: 1.4 } },
-      { type: "sharpen", params: { amount: 0.5, radius: 1.5, threshold: 5 } },
+      { type: "contrast", params: { value: 1.35 } },
+      { type: "saturation", params: { value: 1.45 } },
+      { type: "sharpen", params: { amount: 80 } },
     ],
   },
   {
@@ -262,10 +252,9 @@ export const FILTER_PRESETS: FilterPreset[] = [
     category: "stylized",
     description: "Romantic soft focus effect",
     effects: [
-      { type: "brightness", params: { value: 0.15 } },
-      { type: "blur", params: { radius: 1.5, type: "gaussian" } },
-      { type: "contrast", params: { value: 0.85 } },
-      { type: "saturation", params: { value: 0.9 } },
+      { type: "brightness", params: { value: -3 } },
+      { type: "saturation", params: { value: 0.95 } },
+      { type: "glow", params: { radius: 40, intensity: 1 } },
     ],
   },
 ];

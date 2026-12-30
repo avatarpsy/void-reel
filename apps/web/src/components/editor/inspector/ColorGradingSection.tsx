@@ -10,6 +10,8 @@ import type {
 import {
   DEFAULT_COLOR_WHEELS,
   DEFAULT_HSL,
+  hslToEdit,
+  wheelsToEdit,
   DEFAULT_CURVES,
 } from "@openreel/core";
 import { ColorWheelsControl } from "./ColorWheelsControl";
@@ -64,11 +66,11 @@ export const ColorGradingSection: React.FC<ColorGradingSectionProps> = ({
   );
 
   const colorWheelValues: ColorWheelValues = useMemo(() => {
-    return colorGrading.colorWheels || { ...DEFAULT_COLOR_WHEELS };
+    return wheelsToEdit(colorGrading.colorWheels);
   }, [colorGrading.colorWheels]);
 
   const hslValues: HSLValues = useMemo(() => {
-    return colorGrading.hsl || { ...DEFAULT_HSL };
+    return hslToEdit(colorGrading.hsl);
   }, [colorGrading.hsl]);
 
   const curvesValues: CurvesValues = useMemo(() => {

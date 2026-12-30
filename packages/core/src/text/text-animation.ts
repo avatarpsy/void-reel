@@ -26,6 +26,22 @@ export interface CharacterAnimationState {
   readonly rotation: number;
 }
 
+/**
+ * Animations made or changed since slides followed their names, wave and split
+ * moved, and pop, scale and flip kept the title's own size carry this version.
+ * One saved without it plays as it always did.
+ */
+const ANIMATION_VERSION = 2;
+const isCurrentAnimation = (params: TextAnimationParams): boolean => (params.v ?? 0) >= ANIMATION_VERSION;
+
+/** The title at a share of its own size; null leaves a side alone. */
+const scaledBy = (clip: TextClip, params: TextAnimationParams, x: number | null, y: number | null) => {
+  const { scale } = clip.transform;
+  const side = (share: number | null, own: number) =>
+    share === null ? own : isCurrentAnimation(params) ? share * own : share;
+  return { x: side(x, scale.x), y: side(y, scale.y) };
+};
+
 export class TextAnimationEngine {
   private animationEngine: AnimationEngine;
 
@@ -94,6 +110,7 @@ export class TextAnimationEngine {
     let scaleY = transform.scale.y;
     let rotation = transform.rotation;
     let opacity = transform.opacity;
+    let blur = 0;
 
     const propertyGroups = new Map<string, typeof keyframes>();
     for (const kf of keyframes!) {
@@ -125,6 +142,9 @@ export class TextAnimationEngine {
           case "rotation":
             rotation = result.value;
             break;
+          case "blur":
+            blur = Math.max(0, result.value);
+            break;
         }
       }
     }
@@ -135,6 +155,7 @@ export class TextAnimationEngine {
       rotation,
       opacity,
       anchor: { ...transform.anchor },
+      ...(blur > 0 && { blur }),
     };
 
     return {
@@ -253,10 +274,11 @@ export class TextAnimationEngine {
     params: TextAnimationParams,
   ): AnimatedTextState {
     const { style, transform, text } = clip;
+    const own = isCurrentAnimation(params) ? transform.opacity : 1;
     const startOpacity = params.fadeOpacity?.start ?? 0;
     const endOpacity = params.fadeOpacity?.end ?? 1;
     let opacity = startOpacity + (endOpacity - startOpacity) * inProgress;
-    opacity = opacity * (1 - outProgress);
+    opacity = own * opacity * (1 - outProgress);
 
     return {
       opacity,
@@ -274,7 +296,9 @@ export class TextAnimationEngine {
     direction: "left" | "right" | "up" | "down",
   ): AnimatedTextState {
     const { style, transform, text } = clip;
-    const distance = params.slideDistance ?? 0.2; // Normalized distance
+    // The name says which way the text travels: slide-up rises from below.
+    // Animations saved before `v` moved the opposite way and still do.
+    const distance = (params.slideDistance ?? 0.2) * (isCurrentAnimation(params) ? -1 : 1);
 
     let offsetX = 0;
     let offsetY = 0;
@@ -327,7 +351,7 @@ export class TextAnimationEngine {
 
     const newTransform: Transform = {
       ...transform,
-      scale: { x: scale, y: scale },
+      scale: scaledBy(clip, params, scale, scale),
       opacity,
     };
 
@@ -442,7 +466,9 @@ export class TextAnimationEngine {
     time: number,
   ): AnimatedTextState {
     const { style, transform, text } = clip;
-    const amplitude = params.waveAmplitude ?? 0.02;
+    const now = isCurrentAnimation(params);
+    // The amplitude is a share of the frame, about 15 letters high.
+    const amplitude = (params.waveAmplitude ?? 0.02) * (now ? 15 * style.fontSize : 1);
     const frequency = params.waveFrequency ?? 2;
 
     const opacity = transform.opacity * inProgress * (1 - outProgress);
@@ -455,7 +481,8 @@ export class TextAnimationEngine {
         return {
           char,
           index,
-          opacity: opacity,
+          // The clip's opacity already holds the fade.
+          opacity: now ? 1 : opacity,
           offsetX: 0,
           offsetY: waveOffset,
           scale: 1,
@@ -530,7 +557,7 @@ export class TextAnimationEngine {
 
     const newTransform: Transform = {
       ...transform,
-      scale: { x: scale, y: scale },
+      scale: scaledBy(clip, params, scale, scale),
       opacity,
     };
 
@@ -554,8 +581,14 @@ export class TextAnimationEngine {
     const speed = params.glitchSpeed ?? 10;
 
     const glitchActive = Math.sin(time * speed) > 0.7;
-    const glitchOffsetX = glitchActive ? (Math.random() - 0.5) * intensity : 0;
-    const glitchSkew = glitchActive ? (Math.random() - 0.5) * 5 : 0;
+    // The same jump at the same moment every time, so the file shows what the
+    // screen showed.
+    const jump = (n: number) => {
+      const x = Math.sin(Math.floor(time * 30 + 0.001) * 12.9898 + n * 78.233) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    const glitchOffsetX = glitchActive ? (jump(1) - 0.5) * intensity : 0;
+    const glitchSkew = glitchActive ? (jump(2) - 0.5) * 5 : 0;
 
     const opacity = transform.opacity * inProgress * (1 - outProgress);
 
@@ -572,7 +605,7 @@ export class TextAnimationEngine {
     const newStyle: TextStyle = {
       ...style,
       letterSpacing:
-        style.letterSpacing + (glitchActive ? Math.random() * 2 : 0),
+        style.letterSpacing + (glitchActive ? jump(3) * 2 : 0),
     };
 
     return {
@@ -592,7 +625,9 @@ export class TextAnimationEngine {
     const { style, transform, text } = clip;
     const direction = params.splitDirection ?? "horizontal";
 
-    const splitOffset = 0.1 * (1 - inProgress) + 0.1 * outProgress;
+    const now = isCurrentAnimation(params);
+    const splitOffset =
+      0.1 * (now ? 25 * style.fontSize : 1) * (1 - inProgress + outProgress);
     const opacity = transform.opacity * inProgress * (1 - outProgress);
 
     const characterStates: CharacterAnimationState[] = text
@@ -607,7 +642,7 @@ export class TextAnimationEngine {
         return {
           char,
           index,
-          opacity,
+          opacity: now ? 1 : opacity,
           offsetX: offset.x,
           offsetY: offset.y,
           scale: 1,
@@ -641,8 +676,8 @@ export class TextAnimationEngine {
       ...transform,
       scale:
         axis === "y"
-          ? { x: scaleValue, y: transform.scale.y }
-          : { x: transform.scale.x, y: scaleValue },
+          ? scaledBy(clip, params, scaleValue, null)
+          : scaledBy(clip, params, null, scaleValue),
       opacity,
     };
 
@@ -695,7 +730,7 @@ export class TextAnimationEngine {
       .map((char, index) => ({
         char,
         index,
-        opacity,
+        opacity: isCurrentAnimation(params) ? 1 : opacity,
         offsetX: 0,
         offsetY: 0,
         scale: 1,
@@ -726,7 +761,7 @@ export class TextAnimationEngine {
 
     return {
       preset,
-      params: { ...defaultParams, ...params },
+      params: { ...defaultParams, ...params, v: ANIMATION_VERSION },
       inDuration,
       outDuration,
     };

@@ -233,13 +233,28 @@ export function playableAudio(clipId: string, buffer: AudioBuffer, effects: Read
   return entry?.done.get(entry.heard.get(clipId) ?? "") ?? buffer;
 }
 
+/**
+ * Reverb and delay added since they ring on after their clip carry this
+ * version. One saved without it stops with the clip, as it did when it was
+ * saved, also when its settings are changed later.
+ */
+const RING_VERSION = 2;
+const RINGING = new Set(["reverb", "delay"]);
+/** What to add to the settings of an effect that is added now. */
+export const currentSound = (type: string): { v?: number } => (RINGING.has(type) ? { v: RING_VERSION } : {});
+/** True for a reverb or delay that stops with its clip. */
+export const endsWithClip = ({ type, params }: Pick<Effect, "type" | "params">): boolean =>
+  RINGING.has(type) && !(Number(params.v) >= RING_VERSION);
+
 const LONGEST_RING_SEC = 10;
 
 /** How long a chain is still heard after the sound stops: to the end of the
  *  room, and until the echoes are 60 dB down. */
 export function ringOf(effects: ReadonlyArray<Effect>): { seconds: number; fadeOut: number } {
   let seconds = 0;
-  for (const { type, params } of effects) {
+  for (const effect of effects) {
+    if (endsWithClip(effect)) continue;
+    const { type, params } = effect;
     const p = params as Record<string, number>;
     if (type === "reverb" && clamp(p.wetLevel, 0.5, 0, 1) > 0) {
       seconds += roomSeconds(clamp(p.roomSize, 0.5, 0, 1)) + clamp(p.preDelay, 0, 0, 100) / 1000;
@@ -256,7 +271,7 @@ export function ringOf(effects: ReadonlyArray<Effect>): { seconds: number; fadeO
  *  chain, from the moment it ends. */
 async function renderRing(buffer: AudioBuffer, clip: Clip): Promise<AudioBuffer> {
   const effects = activeAudioEffects(clip);
-  const first = effects.findIndex((e) => e.type === "reverb" || e.type === "delay");
+  const first = effects.findIndex((e) => RINGING.has(e.type) && !endsWithClip(e));
   const { seconds } = ringOf(effects);
   let heard = await processedAudio(buffer, effects.slice(0, first));
   const rate = heard.sampleRate;

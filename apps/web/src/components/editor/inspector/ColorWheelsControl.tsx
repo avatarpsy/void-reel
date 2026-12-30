@@ -1,15 +1,8 @@
 import React, { useCallback, useRef, useMemo } from "react";
 import { RotateCcw } from "lucide-react";
-import type { ColorWheelValues } from "@openreel/core";
+import { DEFAULT_COLOR_WHEELS, type ColorWheelValues } from "@openreel/core";
 
-export const DEFAULT_COLOR_WHEEL_VALUES: ColorWheelValues = {
-  shadows: { r: 0, g: 0, b: 0 },
-  midtones: { r: 0, g: 0, b: 0 },
-  highlights: { r: 0, g: 0, b: 0 },
-  shadowsLift: 0,
-  midtonesGamma: 1,
-  highlightsGain: 1,
-};
+export const DEFAULT_COLOR_WHEEL_VALUES: ColorWheelValues = DEFAULT_COLOR_WHEELS;
 
 interface ColorWheelsControlProps {
   values: ColorWheelValues;

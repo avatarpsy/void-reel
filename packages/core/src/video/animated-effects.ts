@@ -14,6 +14,7 @@
 import type { Effect, Keyframe } from "../types/timeline";
 import { keyframeEngine } from "./keyframe-engine";
 import { placeMasks } from "./picture-effects";
+import { currentLook } from "./picture-looks";
 
 const EFFECT_KEYFRAME_PROPS = ["effect.brightness", "effect.contrast", "effect.saturation", "effect.blur"];
 
@@ -74,7 +75,7 @@ export function animateEffects(
     seen.add(effect.type);
     return {
       ...effect,
-      params: { ...effect.params, [animated.paramKey]: animated.value },
+      params: { ...effect.params, [animated.paramKey]: animated.value, ...currentLook(effect.type) },
     };
   });
 
@@ -87,7 +88,7 @@ export function animateEffects(
       id: `kf-synth-${clipId}-${effectType}`,
       type: effectType as Effect["type"],
       enabled: true,
-      params: { [paramKey]: value },
+      params: { [paramKey]: value, ...currentLook(effectType) },
     } as Effect);
   }
 
