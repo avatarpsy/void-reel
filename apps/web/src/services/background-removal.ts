@@ -10,7 +10,7 @@ import { CutoutCancelled, MODEL, cutOutPicture, cutOutVideo, cutoutIsHere, holeI
 import { useProjectStore } from "../stores/project-store";
 import { asUndoStep } from "./clip-engine-state";
 import { fetchMediaBytes } from "./media-fetch-scheduler";
-import { materializeProjectMedia } from "./materialize-media";
+import { MaterializeError, materializeProjectMedia } from "./materialize-media";
 import { useProcessingStore } from "./processing-manager";
 
 const store = () => useProjectStore.getState();
@@ -108,6 +108,12 @@ export function backgroundRemovalOf(clipId: string): BackgroundRemoval | null {
     if (!covered) notes.push("The clip now shows footage that was not cut out yet. Its background shows there until you run it again.");
     if (!follows) notes.push("The masks changed after the cutout was made. Run it again so it follows them.");
   }
+  const why = useCutoutJobs.getState().onlyHere[params.matteId!];
+  if (why) {
+    const said = `The cutout is on this computer only, so on another device the background shows. ${why}`;
+    notes.push(said);
+    advice.push(said);
+  }
   return { ...params, enabled: effect.enabled !== false, notes, advice: advice[0] ?? "", again, kept: record?.kept ?? 0, parts };
 }
 
@@ -134,8 +140,8 @@ export interface CutoutJob {
   cancel: () => void;
 }
 
-/** What is being cut out now, by clip. */
-export const useCutoutJobs = create<{ jobs: Record<string, CutoutJob> }>(() => ({ jobs: {} }));
+/** What is being cut out now, by clip, and why a matte could not be saved online, by its media id. */
+export const useCutoutJobs = create<{ jobs: Record<string, CutoutJob>; onlyHere: Record<string, string> }>(() => ({ jobs: {}, onlyHere: {} }));
 const running = new Map<string, Promise<string>>();
 
 const setJob = (clipId: string, patch: Partial<CutoutJob> | null) =>
@@ -255,6 +261,10 @@ async function keep(of: MediaItem, { matte, ...found }: Cutout, masks: string): 
     },
   }));
   // Footage that opens on the person's other devices needs its cutout there too.
-  if (of.originalUrl) void materializeProjectMedia(item.id).catch((error) => console.warn("[cutout] kept on this device only:", error));
+  if (of.originalUrl) void materializeProjectMedia(item.id, { madeHere: true }).catch((error) => {
+    console.warn("[cutout] kept on this device only:", error);
+    const why = error instanceof MaterializeError ? error.message : "It could not be saved online.";
+    useCutoutJobs.setState(({ onlyHere }) => ({ onlyHere: { ...onlyHere, [item.id]: why } }));
+  });
   return item.id;
 }

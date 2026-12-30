@@ -1617,7 +1617,10 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               break;
             }
             try {
-              const { materializeProjectMedia } = await import("./services/materialize-media");
+              const { ONLY_HERE, materializeProjectMedia, reachableUrl } = await import("./services/materialize-media");
+              const item = useProjectStore.getState().project.mediaLibrary.items.find((x) => x.id === mediaId);
+              // The save would ask the person with a box that stops this whole page: the agent is told instead.
+              if (item && !reachableUrl(item)) throw new Error(ONLY_HERE);
               const m = await materializeProjectMedia(mediaId);
               reply({ type: "voidspace:media-materialized", requestId: msg.requestId, ok: true, ...m });
             } catch (err: any) {
@@ -2132,6 +2135,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               };
               const sfxMediaId = `media-sfx-${stableHashFn(url)}`;
               let item = proj.mediaLibrary?.items?.find((m: any) => m.id === sfxMediaId);
+              let unsaved = "";
               if (!item) {
                 // Fetch the audio blob so the export-time engine can
                 // decode it; without a blob the renderer silently drops
@@ -2167,16 +2171,20 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                       duration, fileSize: sfxBlob.size, sampleRate: 44100, channels: 2,
                     } as any);
                   } catch (e) { console.warn("[sfx] IndexedDB save failed:", e); }
-                  try {
+                  // What the person recorded has its own stored address already. A made sound is saved without a question.
+                  if (!/(\/|%2F|kind=)recordings\b/i.test(url)) try {
                     const { saveMediaToCloud } = await import("./services/cloud-save");
+                    let why = "";
                     const ext = (sfxBlob.type || "").includes("wav") ? "wav" : "mp3";
                     const saved = await saveMediaToCloud(
                       sfxBlob,
                       typeof label === "string" && label ? label : "sfx",
                       ext,
                       "sfx",
+                      { madeHere: true, onRefused: (w) => { why = w; } },
                     );
                     if (saved?.url) durableUrl = saved.url; // the person's cloud copy
+                    else unsaved = why === "storage_full" ? "Your storage is full, so the sound is not kept online" : "The sound could not be saved online";
                   } catch (e) { console.warn("[sfx] cloud save failed:", e); }
                 }
                 const newItem: any = {
@@ -2276,7 +2284,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 }, volStore.project);
                 useProjectStore.setState({ project: { ...volStore.project, modifiedAt: Date.now() } });
               }
-              reply({ type: "voidspace:sfx-clip-added", requestId: msg.requestId, ok: true, clipId: newClip?.id ?? null, mediaId: sfxMediaId, trackId: targetTrack });
+              reply({ type: "voidspace:sfx-clip-added", requestId: msg.requestId, ok: true, clipId: newClip?.id ?? null, mediaId: sfxMediaId, trackId: targetTrack, ...(unsaved ? { note: unsaved } : {}) });
             } catch (err: any) {
               reply({ type: "voidspace:error", requestId: msg.requestId, error: err?.message ?? String(err) });
             }

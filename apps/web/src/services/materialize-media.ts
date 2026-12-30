@@ -11,6 +11,7 @@
  * message and the graphic inspector's image/video slots both use it.
  */
 import { useProjectStore } from "../stores/project-store";
+import type { CloudSaveOptions } from "./cloud-save-host";
 import { loadMediaBlobForProject } from "./media-storage";
 
 export interface MaterializedMedia {
@@ -21,14 +22,23 @@ export interface MaterializedMedia {
 
 export class MaterializeError extends Error {}
 
-export async function materializeProjectMedia(mediaId: string): Promise<MaterializedMedia> {
+/** The address something outside this browser can already read it at, or "". */
+export function reachableUrl(item: { originalUrl?: unknown } | undefined): string {
+  const url = typeof item?.originalUrl === "string" ? item.originalUrl : "";
+  return /^https?:\/\//i.test(url) || url.includes("/api/studio/local-asset") ? url : "";
+}
+
+/** What the agent is told instead of a question to the person that would stop the page. */
+export const ONLY_HERE =
+  "This file is only on this computer, and putting it online is for the person to do. Ask them to open the Library tab of the editor and add the file there with Add; then put that one on the timeline and use it.";
+
+export async function materializeProjectMedia(mediaId: string, { madeHere }: Pick<CloudSaveOptions, "madeHere"> = {}): Promise<MaterializedMedia> {
   const proj = useProjectStore.getState().project;
   const item: any = (proj.mediaLibrary?.items ?? []).find((m: any) => m.id === mediaId);
   if (!item) throw new MaterializeError("no media found for that id");
 
-  const existing = typeof item.originalUrl === "string" ? item.originalUrl : "";
-  const reachable = !!existing && (/^https?:\/\//i.test(existing) || existing.includes("/api/studio/local-asset"));
-  if (reachable) return { url: existing, durationSec: item.duration ?? null, alreadyUploaded: true };
+  const existing = reachableUrl(item);
+  if (existing) return { url: existing, durationSec: item.duration ?? null, alreadyUploaded: true };
 
   const blob = await loadMediaBlobForProject(proj.id, mediaId);
   if (!blob) throw new MaterializeError("media bytes not found in local storage");
@@ -49,14 +59,19 @@ export async function materializeProjectMedia(mediaId: string): Promise<Material
     return "webm"; // webcam/screen MediaRecorder default
   };
   const { saveMediaToCloud } = await import("./cloud-save");
+  let refused = "";
   const saved = await saveMediaToCloud(
     blob,
     item.name || "media",
     guessExt(),
     item.type === "image" ? "image" : "recordings",
+    { madeHere, onRefused: (why) => { refused = why; } },
   );
   if (!saved?.url) {
-    throw new MaterializeError("Could not save the media. Open and save the project first, then try again.");
+    throw new MaterializeError(refused === "storage_full"
+      ? "Your storage is full. Free some space or add storage first."
+      : refused === "signed_out" ? "You are signed out. Sign in first."
+        : "Could not save the media. Open and save the project first, then try again.");
   }
   useProjectStore.setState((s: any) => ({
     project: {
