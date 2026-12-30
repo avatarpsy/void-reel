@@ -25,6 +25,14 @@ export interface CloudSaveOptions {
    * Never set it for an agent-initiated save.
    */
   confirmed?: boolean;
+  /**
+   * The editor made this file itself, for a project the person already has in their cloud: the matte of a cutout, a
+   * sound the agent added. The website then saves it without its question, which is a `window.confirm` that stops the
+   * whole page until somebody answers (30 Dec 2026). Never for what the person recorded or brought in.
+   */
+  madeHere?: boolean;
+  /** Why nothing was stored, when the server said. */
+  onRefused?: (reason: "storage_full" | "signed_out" | "failed") => void;
 }
 
 type HostSave = (
@@ -37,6 +45,8 @@ type HostSave = (
     title?: string;
     onProgress?: (fraction: number) => void;
     confirmed?: boolean;
+    madeHere?: boolean;
+    onRefused?: CloudSaveOptions["onRefused"];
   },
 ) => Promise<{ url: string } | null>;
 
@@ -85,6 +95,8 @@ export async function saveMediaToCloudFor(
       title: label,
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
       ...(opts.confirmed ? { confirmed: true } : {}),
+      ...(opts.madeHere ? { madeHere: true } : {}),
+      ...(opts.onRefused ? { onRefused: opts.onRefused } : {}),
     });
     return saved?.url ? { url: saved.url } : null;
   } catch (e) {

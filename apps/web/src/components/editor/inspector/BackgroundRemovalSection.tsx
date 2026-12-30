@@ -46,6 +46,7 @@ const PRESET_COLORS = [
 export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> = ({ clipId }) => {
   useProjectStore((s) => s.project);
   const job = useCutoutJobs((s) => s.jobs[clipId]);
+  useCutoutJobs((s) => s.onlyHere);
   const settings = { ...CUTOUT_DEFAULTS, enabled: false, backgroundImageId: undefined, inFront: false as boolean | string, notes: [] as string[], kept: 0, parts: "", ...backgroundRemovalOf(clipId) };
   const [first, setFirst] = useState("");
   useEffect(() => { void firstUse().then(setFirst); }, [job]);
