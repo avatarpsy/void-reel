@@ -273,10 +273,6 @@ export interface ProjectState {
     rotate3d: { x: number; y: number; z: number },
   ) => boolean;
   updateClipPerspective: (clipId: string, perspective: number) => boolean;
-  updateClipTransformStyle: (
-    clipId: string,
-    transformStyle: "flat" | "preserve-3d",
-  ) => boolean;
   updateClipEmphasisAnimation: (
     clipId: string,
     emphasisAnimation: import("@openreel/core").EmphasisAnimation,
@@ -847,7 +843,7 @@ export const captionClips = ({ project, getAllTextClips }: Pick<ProjectState, "p
 /** Edits a panel makes straight on a clip, and the name each has in the history. */
 const PANEL_EDITS = {
   updateClipTransform: "Transform", updateClipBlendMode: "Blend mode", updateClipBlendOpacity: "Opacity",
-  updateClipEmphasisAnimation: "Animation", updateClipPerspective: "Perspective", updateClipTransformStyle: "3D style",
+  updateClipEmphasisAnimation: "Animation", updateClipPerspective: "Perspective",
   updateClipRotate3D: "3D rotation", updateClipKeyframes: "Keyframes", updateTextClipKeyframes: "Keyframes",
   updateTextContent: "Edit text", updateTextStyle: "Text style", updateTextAnimation: "Text animation",
   applyTextAnimationPreset: "Text animation", updateTextTransform: "Move title", deleteTextClip: "Delete title",
@@ -2966,7 +2962,6 @@ export const useProjectStore = create<ProjectState>()(
 
       updateClipRotate3D: (clipId, rotate3d) => get().updateClipTransform(clipId, { rotate3d }),
       updateClipPerspective: (clipId, perspective) => perspective >= 0 && get().updateClipTransform(clipId, { perspective }),
-      updateClipTransformStyle: (clipId, transformStyle) => get().updateClipTransform(clipId, { transformStyle }),
 
       // Undo/Redo
       undo: async (floorArg?: unknown, clipFloor = 0) => {

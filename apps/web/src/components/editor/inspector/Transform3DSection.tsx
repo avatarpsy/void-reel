@@ -1,13 +1,6 @@
 import React, { useCallback, useMemo } from "react";
 import { useProjectStore } from "../../../stores/project-store";
-import {
-  LabeledSlider as Slider,
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectContent,
-  SelectItem,
-} from "@openreel/ui";
+import { LabeledSlider as Slider } from "@openreel/ui";
 
 interface Transform3DSectionProps {
   clipId: string;
@@ -24,7 +17,6 @@ export const Transform3DSection: React.FC<Transform3DSectionProps> = ({
     getStickerClip,
     updateClipRotate3D,
     updateClipPerspective,
-    updateClipTransformStyle,
     project,
   } = useProjectStore();
 
@@ -52,7 +44,6 @@ export const Transform3DSection: React.FC<Transform3DSectionProps> = ({
 
   const rotate3d = clip?.transform.rotate3d ?? { x: 0, y: 0, z: 0 };
   const perspective = clip?.transform.perspective ?? 1000;
-  const transformStyle = clip?.transform.transformStyle ?? "flat";
 
   const handleRotateXChange = useCallback(
     (x: number) => {
@@ -80,13 +71,6 @@ export const Transform3DSection: React.FC<Transform3DSectionProps> = ({
       updateClipPerspective(clipId, value);
     },
     [clipId, updateClipPerspective],
-  );
-
-  const handleTransformStyleChange = useCallback(
-    (style: "flat" | "preserve-3d") => {
-      updateClipTransformStyle(clipId, style);
-    },
-    [clipId, updateClipTransformStyle],
   );
 
   if (!clip) {
@@ -138,30 +122,6 @@ export const Transform3DSection: React.FC<Transform3DSectionProps> = ({
           step={10}
           unit="px"
         />
-
-        <div className="space-y-1">
-          <span className="text-[10px] text-text-secondary">
-            Transform Style
-          </span>
-          <Select
-            value={transformStyle}
-            onValueChange={(v) => handleTransformStyleChange(v as "flat" | "preserve-3d")}
-          >
-            <SelectTrigger className="w-full bg-background-tertiary border-border text-text-primary">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className="bg-background-secondary border-border">
-              <SelectItem value="flat">Flat</SelectItem>
-              <SelectItem value="preserve-3d">Preserve 3D</SelectItem>
-            </SelectContent>
-          </Select>
-          <p className="text-[9px] text-text-muted">
-            {transformStyle === "flat" &&
-              "Flattens children into the plane of this element"}
-            {transformStyle === "preserve-3d" &&
-              "Children positioned in 3D space"}
-          </p>
-        </div>
 
       {(rotate3d.x !== 0 || rotate3d.y !== 0 || rotate3d.z !== 0) && (
         <div className="p-2 bg-primary/5 border border-primary/20 rounded-lg">

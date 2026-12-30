@@ -236,6 +236,7 @@ export interface Transform {
   readonly perspective?: number;
   /** A title or graphic tilted since perspective is drawn on them. Without it: squeezed only, the look it was saved with. */
   readonly depth?: boolean;
+  /** Old projects carry it. Nothing is nested in a clip, so it never changed a picture. */
   readonly transformStyle?: "flat" | "preserve-3d";
   readonly crop?: {
     x: number;

@@ -187,7 +187,6 @@ export const STORE_ACTIONS: Record<string, string> = {
   ...rows("view", "openSequence closeSequenceTab"),
   slideClip: "surface:clip-edits",
   ...rows("surface:transform", "updateClipPerspective updateClipRotate3D"),
-  updateClipTransformStyle: "none: nothing is nested inside a clip, so it changes nothing",
   ...rows("none: the same as surface:captions-file", "importSRT exportSRT"),
   applySubtitleStylePreset: "none: surface:caption-style has richer looks",
   ...rows("none: edits the old subtitle list, which the loader empties. Captions are text clips now", "removeSubtitle updateSubtitle"),
