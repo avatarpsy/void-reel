@@ -81,8 +81,15 @@ describe("gate", () => {
   it("turns down what lies between the words, by the amount asked", () => {
     const d = tone(3, 300, 0.3).map((v, i) => (i < RATE || i >= 2 * RATE ? v : v * 0.01));
     const [out] = gate([d], RATE, { threshold: -40, reduction: 20, attack: 0.005, release: 0.1 });
-    expect(rms(out, 1.5 * RATE, 1.9 * RATE) - rms(d, 1.5 * RATE, 1.9 * RATE)).toBeCloseTo(-20, 0);
+    expect(rms(out, 1.5 * RATE, 1.85 * RATE) - rms(d, 1.5 * RATE, 1.85 * RATE)).toBeCloseTo(-20, 0);
     expect(rms(out, 2 * RATE, 2.1 * RATE)).toBeCloseTo(rms(d, 2 * RATE, 2.1 * RATE), 0);
+  });
+
+  it("keeps the soft start of a word", () => {
+    // 80 ms of a soft "s" under the threshold, then the vowel.
+    const d = tone(2, 300, 0.3).map((v, i) => (i < RATE ? 0 : i < 1.08 * RATE ? v * 0.02 : v));
+    const [out] = gate([d], RATE, { threshold: -40, reduction: 30, attack: 0.005, release: 0.1 });
+    expect(rms(out, 1.001 * RATE, 1.07 * RATE)).toBeCloseTo(rms(d, 1.001 * RATE, 1.07 * RATE), 0);
   });
 });
 

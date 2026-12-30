@@ -100,8 +100,11 @@ export interface GateOptions {
   release: number;
 }
 
-/** Turns the sound down between words. It opens ahead of a word by the attack
- *  time, so no first letter is lost. */
+/** A word often starts with a consonant far softer than what opens the gate. */
+const BEFORE_WORD_SEC = 0.1;
+
+/** Turns the sound down between words. It is open before a word begins, so no
+ *  first letter is lost. */
 export function gate(channels: Float32Array[], sampleRate: number, options: GateOptions): Float32Array[] {
   const open = Math.pow(10, options.threshold / 20);
   const close = open / 2;
@@ -109,8 +112,8 @@ export function gate(channels: Float32Array[], sampleRate: number, options: Gate
   const attack = 1 - Math.exp(-3 / Math.max(1, sampleRate * options.attack));
   const release = 1 - Math.exp(-3 / Math.max(1, sampleRate * options.release));
   const fall = Math.exp(-1 / (sampleRate * 0.02));
-  const hold = Math.round(sampleRate * 0.08);
-  const ahead = Math.round(sampleRate * options.attack);
+  const hold = Math.round(sampleRate * (options.attack + BEFORE_WORD_SEC + 0.08));
+  const ahead = Math.round(sampleRate * (options.attack + BEFORE_WORD_SEC));
   const length = channels[0].length;
   const out = channels.map(() => new Float32Array(length));
   let level = 0;
