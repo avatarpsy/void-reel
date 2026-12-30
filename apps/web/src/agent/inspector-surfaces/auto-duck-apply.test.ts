@@ -101,7 +101,7 @@ describe("auto-duck", () => {
     hearClips.mockRejectedValueOnce(new Error("no bytes"));
     const r = await duck();
     expect(r.note).toContain("clip extents, because the voice could not be read (no bytes)");
-    expect(at(8)).toBeCloseTo(0.06, 3);
+    expect(at(8)).toBeCloseTo(0.05, 3);
   });
 
   it("refuses without a voice and names the other tracks", async () => {

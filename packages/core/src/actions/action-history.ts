@@ -96,6 +96,7 @@ export class ActionHistory {
   private listeners: Set<() => void> = new Set();
   private lastActionTime: number = 0;
   private autoGroupWindow: number = 100;
+  private groupCount = 0;
   /** When the pointer went down, while it is still down. */
   private heldSince: number | null = null;
   /** Names the open sequence for each new entry; set by the editor's store. */
@@ -137,7 +138,7 @@ export class ActionHistory {
     let groupId = this.currentGroupId;
     if (shouldAutoGroup && !groupId) {
       const lastEntry = this.undoStack[this.undoStack.length - 1];
-      groupId = lastEntry.groupId?.startsWith("auto-") ? lastEntry.groupId : `auto-${now}`;
+      groupId = sameDrag && lastEntry.groupId?.startsWith("auto-") ? lastEntry.groupId : `auto-${now}`;
       if (!lastEntry.groupId) {
         this.undoStack[this.undoStack.length - 1] = { ...lastEntry, groupId };
       }
@@ -172,7 +173,7 @@ export class ActionHistory {
   }
 
   beginGroup(_description?: string): string {
-    this.currentGroupId = `group-${Date.now()}`;
+    this.currentGroupId = `group-${Date.now()}-${++this.groupCount}`;
     return this.currentGroupId;
   }
 

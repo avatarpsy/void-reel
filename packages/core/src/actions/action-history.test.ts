@@ -147,6 +147,12 @@ describe("one drag is one undo step", () => {
     h.push(action, action);
   };
 
+  it("and two groups made in the same millisecond are two", () => {
+    const h = new ActionHistory();
+    for (const label of ["a", "b"]) { h.beginGroup(label); move(h); h.endGroup(); }
+    expect(h.undoGroup()).toHaveLength(1);
+  });
+
   it("however many moves it has and however slow it is", () => {
     vi.useFakeTimers();
     const h = new ActionHistory();
