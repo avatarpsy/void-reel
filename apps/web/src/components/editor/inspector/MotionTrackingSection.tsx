@@ -55,7 +55,7 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
   const media = useProjectStore((s) => (clip ? s.getMediaItem(clip.mediaId)?.metadata : undefined));
   const job = useTracking((s) => s.jobs[clipId]);
   const found = useTracking((s) => s.tracks[clipId]);
-  const applied = useTracking((s) => s.applied);
+  useTracking((s) => s.applied);
   const followers = clip ? followersOf(clip) : [];
 
   const [region, setRegion] = useState(START);
@@ -73,8 +73,8 @@ export const MotionTrackingSection: React.FC<MotionTrackingSectionProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const hasTrackingData = !!found && !again;
-  const target = followers.find((f) => f.id === chosen) ?? followers.find((f) => stillOn(clipId, applied[f.id])) ?? (followers.length === 1 ? followers[0] : undefined);
-  const isApplied = !!target && stillOn(clipId, applied[target.id]);
+  const target = followers.find((f) => f.id === chosen) ?? followers.find((f) => stillOn(clipId, f)) ?? (followers.length === 1 ? followers[0] : undefined);
+  const isApplied = !!target && stillOn(clipId, target);
   const pw = media?.width || settings.width, ph = media?.height || settings.height;
   const box: TrackedBox = { x: (region.x + region.width / 2) / pw, y: (region.y + region.height / 2) / ph, width: region.width / pw, height: region.height / ph };
 

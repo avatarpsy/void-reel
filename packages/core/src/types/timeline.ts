@@ -150,6 +150,24 @@ export const isAdjustmentClip = (clip: { mediaId?: string }): boolean => clip.me
 export const needsFullRender = (clip: Parameters<typeof compoundIdOfClip>[0] & Partial<Pick<Clip, "effects">>): boolean =>
   isAdjustmentClip(clip) || !!compoundIdOfClip(clip) || paintsTwice(clip);
 
+/** What keeps a title, graphic or clip on something in footage. Its keyframes are made from this. */
+export interface Pin {
+  /** The footage it was tracked in. */
+  readonly clipId: string;
+  readonly mediaId: string;
+  /** Where the thing is, `t` in source seconds, 0..1 of the footage's own picture, x,y its middle. */
+  readonly points: Array<{ t: number; x: number; y: number; width: number; height: number }>;
+  /** From the thing to the clip where it was marked, and the person's nudge, in shares of the frame. */
+  readonly beside: { x: number; y: number };
+  readonly offset: { x: number; y: number };
+  /** The thing's size and the clip's scale there. */
+  readonly size: number;
+  readonly scale: { x: number; y: number };
+  readonly followSize: boolean;
+  /** The position and size keyframes the clip had before. */
+  readonly before: Keyframe[];
+}
+
 export interface Clip {
   readonly id: string;
   readonly mediaId: string;
@@ -178,6 +196,7 @@ export interface Clip {
   readonly speed?: number;
   readonly reversed?: boolean;
   readonly emphasisAnimation?: EmphasisAnimation;
+  readonly pin?: Pin;
   /** Zero-based index of the audio track within the source media file to use for this clip.
    * Undefined or 0 means the primary/first audio track. */
   readonly audioTrackIndex?: number;

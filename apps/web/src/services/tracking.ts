@@ -2,22 +2,23 @@
  * Follows something in a clip's footage and hands the way it went to a mask of
  * that clip, or to a title, graphic or clip pinned to it. The panel and the
  * agent both come through here. What is saved is ordinary: a mask's motion
- * points, or position and size keyframes.
+ * points, or a pin with the position and size keyframes made from it (pins.ts).
  */
 import { create } from "zustand";
-import { PatchTracker, animateTransform, clipSourceTime, isAdjustmentClip, maskAt, withPath, type Clip, type GrayFrame, type Keyframe, type MaskParams, type MaskPlace, type PathPoint } from "@openreel/core";
+import { PatchTracker, animateTransform, clipSourceTime, isAdjustmentClip, maskAt, type Clip, type GrayFrame, type MaskParams, type MaskPlace, type Pin } from "@openreel/core";
 import type { CanvasSink } from "mediabunny";
-import { saidPath, storedPath } from "../agent/inspector-surfaces/position";
+import { saidPath } from "../agent/inspector-surfaces/position";
 import { useProjectStore } from "../stores/project-store";
 import { asUndoStep } from "./clip-engine-state";
 import { fetchMediaBytes } from "./media-fetch-scheduler";
 import { findClip } from "./motion-path";
 import { clipTimeOf, masksOf, toFramePixels, updateMask } from "./picture-tools";
+import { pinOf, pinnedKeyframes, setPinned, thingAt, wayOf as movesOf } from "./pins";
+import { placeAt, thinned, type TrackedBox } from "./track-path";
 
 const store = () => useProjectStore.getState();
 
-/** 0..1 of the clip's own picture, x,y its middle, like a mask. */
-export interface TrackedBox { x: number; y: number; width: number; height: number }
+export { placeAt, thinned, type TrackedBox };
 type Seen = TrackedBox & { t: number };
 
 export interface Track {
@@ -181,37 +182,6 @@ export function smoothed(points: Seen[], seconds: number, marked: number): Seen[
   return even.map((p) => ({ ...p, x: p.x + dx, y: p.y + dy }));
 }
 
-/** As few points as say the same: none left out is further off than `within` says. */
-export function thinned<T extends object>(points: T[], time: (p: T) => number, within: Partial<Record<keyof T, number>>): T[] {
-  const keep = new Set([0, points.length - 1]);
-  const split = (a: number, b: number) => {
-    let worst = 1, at = -1;
-    for (let i = a + 1; i < b; i++) {
-      const f = (time(points[i]) - time(points[a])) / (time(points[b]) - time(points[a]));
-      for (const k in within) {
-        const value = (p: T) => p[k] as number;
-        const off = Math.abs(value(points[i]) - value(points[a]) - (value(points[b]) - value(points[a])) * f) / within[k]!;
-        if (off > worst) [worst, at] = [off, i];
-      }
-    }
-    if (at < 0) return;
-    keep.add(at);
-    split(a, at);
-    split(at, b);
-  };
-  split(0, points.length - 1);
-  return points.filter((_, i) => keep.has(i));
-}
-
-/** Where the thing is at a source second; at an end it waits. */
-export const placeAt = (points: Seen[], t: number): Seen => {
-  const after = points.findIndex((p) => p.t >= t);
-  if (after <= 0) return points[after === 0 ? 0 : points.length - 1];
-  const a = points[after - 1], b = points[after], f = (t - a.t) / (b.t - a.t);
-  const mix = (k: keyof TrackedBox) => a[k] + (b[k] - a[k]) * f;
-  return { t, x: mix("x"), y: mix("y"), width: mix("width"), height: mix("height") };
-};
-
 export interface Use {
   /** Pixels of the frame, added to where it stands. */
   offset?: { x: number; y: number };
@@ -248,42 +218,28 @@ export function maskFollows(track: Track, maskId: string, { offset, followSize =
   return motion.length;
 }
 
-const SIZE = "kf-track-size-";
-
 /** The title, graphic or clip keeps its place beside the thing, for as long as both show. One undo step. */
 export function clipFollows(track: Track, clipId: string, { offset = { x: 0, y: 0 }, followSize = true, smoothing }: Use = {}): number {
   const footage = store().getClip(track.clipId), found = findClip(clipId);
   if (!footage || !found) throw new Error("The clip is gone.");
-  // Sizes an earlier run gave it go; ones of its own stay unless it follows the size now.
-  const pinned = { ...found.clip, keyframes: found.clip.keyframes.filter((k) => !k.id.startsWith(SIZE)) };
-  const { kind } = found, { settings } = store().project;
-  const begin = Math.max(pinned.startTime, footage.startTime), end = Math.min(pinned.startTime + pinned.duration, footage.startTime + footage.duration);
+  const { clip, kind } = found, { settings } = store().project;
+  const begin = Math.max(clip.startTime, footage.startTime), end = Math.min(clip.startTime + clip.duration, footage.startTime + footage.duration);
   if (clipId === track.clipId || end - begin < 0.05) throw new Error("It has to be another clip that shows at the same time as the tracked one.");
-  const points = evenOut(track, smoothing);
-  const thingAt = (time: number) => {
-    const local = time - footage.startTime;
-    const p = placeAt(points, clipSourceTime(footage, local));
-    const now = { ...footage, transform: animateTransform(footage.transform, footage.keyframes, local) };
-    return { ...toFramePixels(now, p, settings.width, settings.height), size: p.width * now.transform.scale.x };
-  };
-  const frame = kind === "video" ? undefined : settings;
+  // What an earlier pin made is not the clip's own.
+  const old = pinOf(clipId), before = old?.before ?? movesOf(clip.keyframes);
+  const points = thinned(evenOut(track, smoothing), (p) => p.t, { x: 0.0002, y: 0.0002, width: 0.0004 }).map(({ t, x, y, width, height }) => ({ t, x, y, width, height }));
   const mark = Math.max(begin, Math.min(end, footage.startTime + clipTimeOf(footage, track.marked)));
-  const own = animateTransform(pinned.transform, pinned.keyframes, mark - pinned.startTime, frame);
-  const [stood] = saidPath(kind, [{ time: 0, ...own.position, easing: "linear" }], settings), base = thingAt(mark);
-
-  const count = Math.max(1, Math.round((end - begin) * (settings.frameRate || 30)));
-  const way = Array.from({ length: count + 1 }, (_, i) => {
-    const time = begin + ((end - begin) * i) / count, at = thingAt(time), s = followSize ? at.size / base.size : 1;
-    return { time: time - pinned.startTime, x: at.x + (stood.x - base.x) * s + offset.x, y: at.y + (stood.y - base.y) * s + offset.y, s };
-  });
-  const fine = thinned(way, (p) => p.time, { x: 0.5, y: 0.5, ...(followSize ? { s: 0.004 } : {}) });
-  const path: PathPoint[] = fine.map(({ time, x, y }) => ({ time, x, y, easing: "linear" }));
-  const sizes: Keyframe[] = followSize ? (["x", "y"] as const).flatMap((axis) => fine.map(({ time, s }) => ({
-    id: `${SIZE}${axis}-${time.toFixed(4)}`, time, property: `scale.${axis}`, value: own.scale[axis] * s, easing: "linear" as const,
-  }))) : [];
-  const rest = withPath(pinned.keyframes, storedPath(kind, path, settings)).filter((k) => !followSize || !k.property.startsWith("scale."));
-  asUndoStep(clipId, "Pin to tracked object", () => store().updateClipKeyframes(clipId, [...rest, ...sizes]), true);
-  return fine.length;
+  const own = animateTransform(clip.transform, clip.keyframes, mark - clip.startTime, kind === "video" ? undefined : settings);
+  const [stood] = saidPath(kind, [{ time: 0, ...own.position, easing: "linear" }], settings), base = thingAt(footage, points, mark);
+  const share = (p: { x: number; y: number }) => ({ x: p.x / settings.width, y: p.y / settings.height });
+  const scale = !followSize && old?.followSize ? animateTransform(clip.transform, before, mark - clip.startTime).scale : own.scale;
+  const pin: Pin = {
+    clipId: track.clipId, mediaId: footage.mediaId, points, size: base.size, scale: { ...scale }, followSize,
+    beside: share({ x: stood.x - base.x, y: stood.y - base.y }), offset: share(offset), before,
+  };
+  const keyframes = pinnedKeyframes(clip, kind, pin)!;
+  asUndoStep(clipId, "Pin to tracked object", () => setPinned(clipId, keyframes, pin), true);
+  return keyframes.filter((k) => k.property === "position.x").length;
 }
 
 // ── Putting it on something, and taking it off again ───────────────────────
@@ -291,49 +247,49 @@ export function clipFollows(track: Track, clipId: string, { offset = { x: 0, y: 
 /** A mask of the tracked clip, or another clip. */
 export interface Target { kind: "mask" | "clip"; id: string }
 
-type Way = Partial<MaskParams> | Keyframe[];
-const isWay = (k: Keyframe) => /^(position|scale)\./.test(k.property);
-
-/** The part of a target that tracking writes. */
-function wayOf(clipId: string, target: Target): Way | null {
-  if (target.kind === "clip") return findClip(target.id)?.clip.keyframes.filter(isWay) ?? null;
-  const mask = masksOf(clipId).find((m) => m.id === target.id);
+type Place = Partial<MaskParams>;
+const placeOf = (clipId: string, maskId: string): Place | null => {
+  const mask = masksOf(clipId).find((m) => m.id === maskId);
   return mask ? { x: mask.x, y: mask.y, width: mask.width, height: mask.height, motion: mask.motion } : null;
-}
+};
 
-function giveBack(clipId: string, target: Target, way: Way): void {
-  if (!Array.isArray(way)) return void updateMask(clipId, target.id, { ...way, motion: way.motion });
-  const now = findClip(target.id)?.clip.keyframes ?? [];
-  store().updateClipKeyframes(target.id, [...now.filter((k) => !isWay(k)), ...way]);
-}
-
-export interface Applied { target: Target; before: Way; after: string }
+/** What a mask was before, for this sitting. A pinned clip keeps that in its pin. */
+export interface Applied { before: Place; after: string }
 
 /** Is what was put on still there? An undo takes it off too. */
-export const stillOn = (clipId: string, applied: Applied | undefined): applied is Applied =>
-  !!applied && JSON.stringify(wayOf(clipId, applied.target)) === applied.after;
+export function stillOn(clipId: string, target: Target): boolean {
+  if (target.kind === "clip") return pinOf(target.id)?.clipId === clipId;
+  const applied = useTracking.getState().applied[target.id];
+  return !!applied && JSON.stringify(placeOf(clipId, target.id)) === applied.after;
+}
 
 const stepFor = (clipId: string, target: Target) => (target.kind === "mask" ? clipId : target.id);
 
 /** Puts the last track of a clip on a target. Again with other settings it starts over, never on top of itself. */
 export function putOn(clipId: string, target: Target, use: Use): void {
-  const { tracks: { [clipId]: found }, applied: { [target.id]: old } } = useTracking.getState();
+  const found = useTracking.getState().tracks[clipId];
   if (!found) throw new Error("Nothing was tracked yet.");
   asUndoStep(stepFor(clipId, target), "Apply tracking", () => {
-    const again = stillOn(clipId, old);
-    if (again) giveBack(clipId, target, old.before);
-    const before = again ? old.before : structuredClone(wayOf(clipId, target));
+    takeOff(clipId, target);
+    if (target.kind === "clip") return void clipFollows(found, target.id, use);
+    const before = structuredClone(placeOf(clipId, target.id));
     if (!before) throw new Error("It is gone.");
-    if (target.kind === "mask") maskFollows(found, target.id, use);
-    else clipFollows(found, target.id, use);
-    const applied: Applied = { target, before, after: JSON.stringify(wayOf(clipId, target)) };
+    maskFollows(found, target.id, use);
+    const applied: Applied = { before, after: JSON.stringify(placeOf(clipId, target.id)) };
     useTracking.setState((s) => ({ applied: { ...s.applied, [target.id]: applied } }));
   });
 }
 
 export function takeOff(clipId: string, target: Target): void {
-  const old = useTracking.getState().applied[target.id];
-  if (stillOn(clipId, old)) asUndoStep(stepFor(clipId, old.target), "Remove tracking", () => giveBack(clipId, old.target, old.before));
+  if (!stillOn(clipId, target)) return;
+  asUndoStep(stepFor(clipId, target), "Remove tracking", () => {
+    if (target.kind === "clip") {
+      const { clip } = findClip(target.id)!, moves = movesOf(clip.keyframes);
+      return setPinned(target.id, [...clip.keyframes.filter((k) => !moves.includes(k)), ...pinOf(target.id)!.before], undefined);
+    }
+    const { before } = useTracking.getState().applied[target.id];
+    updateMask(clipId, target.id, { ...before, motion: before.motion });
+  });
 }
 
 // ── In words ───────────────────────────────────────────────────────────────
@@ -358,7 +314,7 @@ export interface TrackJob { done: number; cancel: () => void }
 export const useTracking = create<{
   jobs: Record<string, TrackJob>;
   tracks: Record<string, Track>;
-  /** By target. */
+  /** By mask. */
   applied: Record<string, Applied>;
   /** What the panel shows over the preview: the box being marked, or else the way that was found. */
   box: { clipId: string; marked?: TrackedBox } | null;

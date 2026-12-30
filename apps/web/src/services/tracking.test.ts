@@ -42,10 +42,10 @@ describe("what follows a tracked thing", () => {
     putOn("a", target, { offset: { x: 30, y: 0 } });
     putOn("a", target, { offset: { x: 40, y: 0 } });
     expect(x()).toBeCloseTo(40, 3);
-    expect(stillOn("a", useTracking.getState().applied.b)).toBe(true);
+    expect(stillOn("a", target)).toBe(true);
     takeOff("a", target);
     expect(clipNow("b").keyframes).toEqual([]);
-    expect(stillOn("a", useTracking.getState().applied.b)).toBe(false);
+    expect(stillOn("a", target)).toBe(false);
   });
 
   it("a clip keeps its distance from it, in the frame, where the footage itself is zoomed and moved", () => {

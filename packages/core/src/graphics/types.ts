@@ -15,6 +15,7 @@ export interface GraphicClip {
   readonly blendMode?: import("../video/types").BlendMode;
   readonly blendOpacity?: number;
   readonly emphasisAnimation?: EmphasisAnimation;
+  readonly pin?: import("../types/timeline").Pin;
 }
 
 export type GraphicType = "shape" | "svg" | "sticker" | "emoji";
