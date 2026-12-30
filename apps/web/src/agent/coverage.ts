@@ -76,7 +76,7 @@ export const PANELS: Record<string, string> = {
   TextAnimationSection: "surface:text-animation",
   TextSection: "surface:text-content + surface:text-style",
   TextToSpeechPanel: PAID,
-  Transform3DSection: "none: neither the paused preview nor the export draws it",
+  Transform3DSection: "surface:transform",
   VideoEffectsSection: "surface:video-effects",
   VoiceBrowser: PAID,
 };
@@ -186,7 +186,8 @@ export const STORE_ACTIONS: Record<string, string> = {
   setBeatGrid: "surface:beat-sync",
   ...rows("view", "openSequence closeSequenceTab"),
   slideClip: "surface:clip-edits",
-  ...rows("none: neither the paused preview nor the export draws it", "updateClipPerspective updateClipTransformStyle updateClipRotate3D"),
+  ...rows("surface:transform", "updateClipPerspective updateClipRotate3D"),
+  updateClipTransformStyle: "none: nothing is nested inside a clip, so it changes nothing",
   ...rows("none: the same as surface:captions-file", "importSRT exportSRT"),
   applySubtitleStylePreset: "none: surface:caption-style has richer looks",
   ...rows("none: edits the old subtitle list, which the loader empties. Captions are text clips now", "removeSubtitle updateSubtitle"),

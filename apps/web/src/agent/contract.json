@@ -28,7 +28,7 @@
   "text-content": {"required":["text"],"fields":["text"]},
   "text-style": {"required":[],"fields":["backgroundColor","color","fontFamily","fontSize","fontStyle","fontWeight","letterSpacing","lineHeight","shadowBlur","shadowColor","shadowOffsetX","shadowOffsetY","strokeColor","strokeWidth","textAlign","verticalAlign"]},
   "tracks": {"required":["op"],"fields":["hidden","locked","muted","name","op","pan","position","solo","trackId","type","volume"]},
-  "transform": {"required":[],"fields":["anchor","crop","fitMode","opacity","position","rotation","scale"]},
+  "transform": {"required":[],"fields":["anchor","crop","fitMode","opacity","perspective","position","rotate3d","rotation","scale"]},
   "video-effects": {"required":["op"],"fields":["effectId","effectIds","effectType","enabled","op","params"]},
   "volume-automation": {"required":[],"fields":["automationPoints","fadeIn","fadeOut"]}
 }

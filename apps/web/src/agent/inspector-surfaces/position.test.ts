@@ -138,3 +138,25 @@ describe("motion path", () => {
     expect(readMotionPath("film")!.line).toBe("smooth");
   });
 });
+
+describe("tilting in 3D", () => {
+  for (const [kind, id] of [["footage", () => "film"], ["a title", () => title], ["a shape", () => shape]] as const) {
+    it(`tilts ${kind}, one side at a time, and the read can be handed straight back`, async () => {
+      expect(await run("transform", { rotate3d: { y: 40 }, perspective: 600 }, id())).toMatchObject({ ok: true });
+      expect(await run("transform", { rotate3d: { x: -10 } }, id())).toMatchObject({ ok: true });
+      const now = read("transform", id());
+      expect(now).toMatchObject({ rotate3d: { x: -10, y: 40, z: 0 }, perspective: 600 });
+      expect(await run("transform", now, id())).toMatchObject({ ok: true });
+      expect(read("transform", id())).toEqual(now);
+    });
+  }
+});
+
+it("a title's move, tilt and look are in the project's own copy too, which undo reads", async () => {
+  await run("transform", { position: { x: 60, y: 0 } }, title);
+  await run("transform", { rotate3d: { x: 20 } }, title);
+  await run("blending", { blendMode: "screen" }, title);
+  const kept = st().project.textClips!.find((c) => c.id === title)!;
+  expect(kept).toEqual(st().getTextClip(title));
+  expect(kept.transform.rotate3d).toEqual({ x: 20, y: 0, z: 0 });
+});

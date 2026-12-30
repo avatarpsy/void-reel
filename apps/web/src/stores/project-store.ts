@@ -924,7 +924,7 @@ export const useProjectStore = create<ProjectState>()(
         (graphics?.getShapeClip(clipId) && graphics.updateShapeClip(clipId, patch)) ||
         (graphics?.getSVGClip(clipId) && graphics.updateSVGClip(clipId, patch)) ||
         (graphics?.getStickerClip(clipId) && graphics.updateStickerClip(clipId, patch));
-      if (done) set({ project: { ...project, modifiedAt: Date.now() } });
+      if (done) set({ project: { ...project, textClips: titles?.getAllTextClips() ?? project.textClips, modifiedAt: Date.now() } });
       return !!done;
     };
 
@@ -2860,9 +2860,8 @@ export const useProjectStore = create<ProjectState>()(
                 ...(transformUpdate.anchor || {}),
               },
             };
-            titleEngine.updateTextClip(clipId, { transform: newTransform });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
+            // The project's copy goes along: an agent's undo takes the state before from it.
+            return !!get().updateTextTransform(clipId, newTransform);
           }
         }
 
@@ -2959,214 +2958,9 @@ export const useProjectStore = create<ProjectState>()(
 
       updateClipEmphasisAnimation: (clipId: string, emphasisAnimation) => setClipLook(clipId, { emphasisAnimation }),
 
-      updateClipRotate3D: (
-        clipId: string,
-        rotate3d: { x: number; y: number; z: number },
-      ) => {
-        const { project } = get();
-
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = {
-            ...clip,
-            transform: { ...clip.transform, rotate3d },
-          };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, {
-              transform: { ...textClip.transform, rotate3d },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, {
-              transform: { ...shapeClip.transform, rotate3d },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, {
-              transform: { ...svgClip.transform, rotate3d },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
-      },
-
-      updateClipPerspective: (clipId: string, perspective: number) => {
-        const { project } = get();
-
-        if (perspective < 0) {
-          console.error("Perspective must be non-negative");
-          return false;
-        }
-
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = {
-            ...clip,
-            transform: { ...clip.transform, perspective },
-          };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, {
-              transform: { ...textClip.transform, perspective },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, {
-              transform: { ...shapeClip.transform, perspective },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, {
-              transform: { ...svgClip.transform, perspective },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
-      },
-
-      updateClipTransformStyle: (
-        clipId: string,
-        transformStyle: "flat" | "preserve-3d",
-      ) => {
-        const { project } = get();
-
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = {
-            ...clip,
-            transform: { ...clip.transform, transformStyle },
-          };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, {
-              transform: { ...textClip.transform, transformStyle },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, {
-              transform: { ...shapeClip.transform, transformStyle },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, {
-              transform: { ...svgClip.transform, transformStyle },
-            });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
-      },
+      updateClipRotate3D: (clipId, rotate3d) => get().updateClipTransform(clipId, { rotate3d }),
+      updateClipPerspective: (clipId, perspective) => perspective >= 0 && get().updateClipTransform(clipId, { perspective }),
+      updateClipTransformStyle: (clipId, transformStyle) => get().updateClipTransform(clipId, { transformStyle }),
 
       // Undo/Redo
       undo: async (floorArg?: unknown, clipFloor = 0) => {

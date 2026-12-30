@@ -14,7 +14,8 @@ import type {
   CaptionWord,
 } from "./types";
 import { DEFAULT_TEXT_STYLE, DEFAULT_TEXT_TRANSFORM } from "./types";
-import { textAnimationEngine } from "./text-animation";
+import { textAnimationEngine, type AnimatedTextState } from "./text-animation";
+import { drawTurned } from "../video/picture-draw";
 import { renderCaptionWordHighlight, wrapTextToWidth } from "./caption-word-renderer";
 
 export interface CreateTextClipOptions {
@@ -274,8 +275,8 @@ export class TitleEngine {
     time: number,
   ): TextMetrics {
     const animatedState = textAnimationEngine.getAnimatedState(clip, time, { width, height });
-    let { opacity, transform, style, visibleText, characterStates } =
-      animatedState;
+    let { opacity, transform } = animatedState;
+    const { style, visibleText } = animatedState;
 
     if (clip.emphasisAnimation && clip.emphasisAnimation.type !== "none") {
       const emphasisState = emphasisAt(
@@ -300,8 +301,22 @@ export class TitleEngine {
     if (opacity <= 0 || visibleText.length === 0) {
       return this.measureText("", clip.style, width);
     }
+    drawTurned(ctx, transform, width, height, (to, pose) =>
+      this.paintPosed(to, clip, width, height, time, { ...animatedState, opacity, transform: pose }));
+    return this.measureText(visibleText, style, width);
+  }
 
-    const metrics = this.measureText(visibleText, style, width);
+  /** The words themselves, in the state they have at that moment. */
+  private paintPosed(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    clip: TextClip,
+    width: number,
+    height: number,
+    time: number,
+    animatedState: AnimatedTextState,
+  ): void {
+    const { opacity, transform, style, characterStates } = animatedState;
+    let { visibleText } = animatedState;
 
     const posX = transform.position.x * width;
     const posY = transform.position.y * height;
@@ -438,8 +453,6 @@ export class TitleEngine {
         ctx.fillText(line, 0, y);
       }
     }
-
-    return metrics;
   }
 
   measureText(text: string, style: TextStyle, maxWidth?: number): TextMetrics {

@@ -75,25 +75,13 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   // It works now, but it is a second opacity: `transform` opacity (0-1) is the
   // same result, and one way to fade a clip is enough.
 
-  // ── 3D transforms: DELIBERATELY NOT EXPOSED ────────────────────────────────
-  // `perspective`, `transform-style` and `rotate3d` are honoured by the PREVIEW
-  // (canvas-renderers / threejs-layer-renderer) and dropped by the export:
-  // `video-engine.getAnimatedTransform` does not even carry them, and
-  // `drawFrameToContext` applies only position, rotation, scale, anchor, crop,
-  // opacity and blendMode.
-  //
-  // An agent tool whose effect is visible while editing and absent from the
-  // delivered file is worse than a missing one — the user approves what they
-  // saw and ships something else. If the export ever learns 3D, add them back
-  // here in the same commit.
-
   // ── Transform (position/scale/rotation/opacity) ──
   // Single surface accepting a partial Transform; the store's
   // `updateClipTransform` is itself partial-friendly.
   {
     name: "transform",
     description:
-      "Position, scale, rotation (degrees, 2D), opacity (0..1), anchor, crop and how the picture fits the frame. This is the surface the EXPORT honours, so it is the right one for reframing a shot or fading a clip. Pass only the fields to change.",
+      "Position, scale, rotation (degrees, 2D), a tilt in 3D, opacity (0..1), anchor, crop and how the picture fits the frame. This is the surface the EXPORT honours, so it is the right one for reframing a shot or fading a clip. Pass only the fields to change.",
     appliesTo: VISUAL_KINDS,
     storeMethod: "updateClipTransform",
     schema: {
@@ -102,6 +90,13 @@ const ENTRIES: ClipPropertyDescriptor[] = [
         position: { ...XY(), description: POSITION_WORDS },
         scale: { ...XY(), description: "1 = normal size." },
         rotation: { type: "number", description: "Degrees, clockwise." },
+        rotate3d: {
+          type: "object",
+          properties: { x: { type: "number", minimum: -360, maximum: 360 }, y: { type: "number", minimum: -360, maximum: 360 }, z: { type: "number", minimum: -360, maximum: 360 } },
+          additionalProperties: false,
+          description: "Degrees of tilt, like a card in space: x positive tips the top away, y positive turns the right side away, z spins it. All 0 = flat. To move it over time use `keyframes` with property rotate3d.x, .y or .z.",
+        },
+        perspective: { type: "number", minimum: 100, maximum: 5000, description: "How far away the eye is, in pixels, for rotate3d. 300 = strong, 1000 = normal (default), 2000 = slight." },
         opacity: { type: "number", minimum: 0, maximum: 1 },
         anchor: { ...XY(), description: "The point it scales and turns around, 0..1 of the clip. 0.5,0.5 = its centre." },
         crop: {
@@ -137,6 +132,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
     },
     toStoreArgs: (cfg, clip, ctx) => [{
       ...cfg,
+      ...(cfg.rotate3d ? { rotate3d: { x: 0, y: 0, z: 0, ...liveClip(clip, ctx).transform.rotate3d, ...cfg.rotate3d } } : {}),
       ...(cfg.crop === null ? { crop: undefined } : {}),
       ...(cfg.position ? { position: storedPosition(clip.kind, cfg.position, ctx) } : {}),
     }],
@@ -145,7 +141,9 @@ const ENTRIES: ClipPropertyDescriptor[] = [
     // and handed straight back.
     fromClip: (clip, ctx) => {
       const t = liveClip(clip, ctx).transform;
-      return t ? { ...t, ...(t.position ? { position: saidPosition(clip.kind, t.position, ctx) } : {}) } : null;
+      if (!t) return null;
+      const { transformStyle: _style, followPath: _follow, ...said } = t;
+      return { ...said, ...(t.position ? { position: saidPosition(clip.kind, t.position, ctx) } : {}) };
     },
   },
 

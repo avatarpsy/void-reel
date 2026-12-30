@@ -9,7 +9,7 @@
  */
 import { emphasisAt } from "../animation/emphasis";
 import type { Transform } from "../types/timeline";
-import { animateTransform } from "../video/picture-draw";
+import { animateTransform, drawTurned } from "../video/picture-draw";
 import type { GradientStyle, GraphicAnimationType, ShapeClip, StickerClip, SVGClip } from "./types";
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -45,14 +45,24 @@ export function drawGraphic(
   ctx: Ctx, clip: AnyGraphic, transform: Transform, localTime: number,
   width: number, height: number, image?: HTMLImageElement,
 ): void {
+  drawTurned(ctx, transform, width, height, (to, pose) => drawFlat(to, clip, pose, localTime, width, height, image));
+}
+
+function drawFlat(
+  ctx: Ctx, clip: AnyGraphic, transform: Transform, localTime: number,
+  width: number, height: number, image?: HTMLImageElement,
+): void {
   ctx.save();
-  if (transform.blur) ctx.filter = `blur(${transform.blur * Math.hypot(ctx.getTransform().a, ctx.getTransform().b)}px)`;
-  if (clip.type === "shape") drawShape(ctx, clip as ShapeClip, transform, width, height);
-  else if (image?.complete && image.naturalWidth) {
-    if (clip.type === "svg") drawSVG(ctx, clip as SVGClip, transform, localTime, width, height, image);
-    else drawSticker(ctx, transform, width, height, image);
+  try {
+    if (transform.blur) ctx.filter = `blur(${transform.blur * Math.hypot(ctx.getTransform().a, ctx.getTransform().b)}px)`;
+    if (clip.type === "shape") drawShape(ctx, clip as ShapeClip, transform, width, height);
+    else if (image?.complete && image.naturalWidth) {
+      if (clip.type === "svg") drawSVG(ctx, clip as SVGClip, transform, localTime, width, height, image);
+      else drawSticker(ctx, transform, width, height, image);
+    }
+  } finally {
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 function drawSticker(ctx: Ctx, transform: Transform, width: number, height: number, image: HTMLImageElement): void {

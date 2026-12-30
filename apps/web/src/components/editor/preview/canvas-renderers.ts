@@ -1,5 +1,4 @@
 import {
-  textAnimationEngine,
   type TextClip,
   type ShapeClip,
   type SVGClip,
@@ -11,16 +10,13 @@ import {
 import {
   animateTransform, blendOpacityOf, drawBlended, drawGraphic, drawPicture, emphasisAt, graphicPose, hasEffectKeyframes, paintOrder, svgUrl, type Clip,
 } from "@openreel/core";
-import * as THREE from "three";
 
 type GraphicClipUnion = ShapeClip | SVGClip | StickerClip;
 import { getEffectsBridge, type EffectMoment } from "../../../bridges/effects-bridge";
 import type { ClipTransform } from "./types";
 import { DEFAULT_TRANSFORM } from "./types";
-import { ThreeJSLayerRenderer } from "./threejs-layer-renderer";
 
 let lastEffectsLogTime = 0;
-let threeJSRenderer: ThreeJSLayerRenderer | null = null;
 
 export { emphasisAt as applyEmphasisAnimation };
 
@@ -61,92 +57,12 @@ const renderTextClipToCanvasUnsafe = (
   canvasHeight: number,
   time: number,
 ): void => {
-  const clipLocalTime = time - textClip.startTime;
-  const animatedState = textAnimationEngine.getAnimatedState(
-    textClip,
-    clipLocalTime,
-    { width: canvasWidth, height: canvasHeight },
-  );
-  let { opacity, transform, style, visibleText } =
-    animatedState;
-
-  if (opacity <= 0 || visibleText.length === 0) {
-    return;
-  }
-
-  if (
-    textClip.emphasisAnimation &&
-    textClip.emphasisAnimation.type !== "none"
-  ) {
-    const emphasisState = emphasisAt(
-      textClip.emphasisAnimation,
-      clipLocalTime,
-    );
-    opacity = opacity * emphasisState.opacity;
-    transform = {
-      ...transform,
-      scale: {
-        x: transform.scale.x * emphasisState.scale * emphasisState.scaleX,
-        y: transform.scale.y * emphasisState.scale * emphasisState.scaleY,
-      },
-      position: {
-        x: transform.position.x + emphasisState.offsetX,
-        y: transform.position.y + emphasisState.offsetY,
-      },
-      rotation: transform.rotation + emphasisState.rotation,
-    };
-  }
-
-  // A 3D turn needs THREE.js; Canvas 2D has no perspective. Blend modes are
-  // the caller's (drawBlended).
-  const has3DTransforms =
-    transform.rotate3d &&
-    (transform.rotate3d.x !== 0 || transform.rotate3d.y !== 0);
-
-  if (has3DTransforms) {
-    // Lazy-initialize THREE.js renderer (reused for all 3D text rendering)
-    if (!threeJSRenderer) {
-      threeJSRenderer = new ThreeJSLayerRenderer(canvasWidth, canvasHeight);
-    }
-
-    if (
-      threeJSRenderer.canvas.width !== canvasWidth ||
-      threeJSRenderer.canvas.height !== canvasHeight
-    ) {
-      threeJSRenderer.resize(canvasWidth, canvasHeight);
-    }
-
-    threeJSRenderer.clear();
-
-    const animatedTextClip: TextClip = {
-      ...textClip,
-      text: visibleText,
-      style: style,
-      transform: {
-        ...transform,
-        opacity: opacity,
-      },
-    };
-
-    const mesh = threeJSRenderer.renderTextClip(
-      animatedTextClip,
-      canvasWidth,
-      canvasHeight,
-    );
-    if (mesh) {
-      threeJSRenderer.getScene().add(mesh);
-      const threeCanvas = threeJSRenderer.render();
-      ctx.drawImage(threeCanvas, 0, 0);
-    }
-    return;
-  }
-
-  ensureFontLoaded(style.fontFamily, style.fontSize);
+  ensureFontLoaded(textClip.style.fontFamily, textClip.style.fontSize);
 
   ctx.save();
   try {
     ctx.shadowColor = "transparent";
-    titleEngine.drawText(ctx, textClip, canvasWidth, canvasHeight, clipLocalTime);
+    titleEngine.drawText(ctx, textClip, canvasWidth, canvasHeight, time - textClip.startTime);
   } finally {
     ctx.restore();
   }
@@ -236,60 +152,6 @@ const renderShapeClipToCanvasUnsafe = (
 ): void => {
   const clipLocalTime = time - clip.startTime;
   const transform = graphicPose(clip, clipLocalTime, { width: canvasWidth, height: canvasHeight });
-  // For the 3D renderer, which reads the pose off the clip.
-  const transformedClip = { ...clip, transform } as GraphicClipUnion;
-
-  const has3DTransforms =
-    transformedClip.transform.rotate3d &&
-    (transformedClip.transform.rotate3d.x !== 0 ||
-      transformedClip.transform.rotate3d.y !== 0);
-
-  if (has3DTransforms) {
-    if (!threeJSRenderer) {
-      threeJSRenderer = new ThreeJSLayerRenderer(canvasWidth, canvasHeight);
-    }
-
-    if (
-      threeJSRenderer.canvas.width !== canvasWidth ||
-      threeJSRenderer.canvas.height !== canvasHeight
-    ) {
-      threeJSRenderer.resize(canvasWidth, canvasHeight);
-    }
-
-    threeJSRenderer.clear();
-
-    let mesh: THREE.Mesh | null = null;
-    if (transformedClip.type === "svg") {
-      mesh = threeJSRenderer.renderSVGClip(
-        transformedClip as SVGClip,
-        canvasWidth,
-        canvasHeight,
-      );
-    } else if (
-      transformedClip.type === "sticker" ||
-      transformedClip.type === "emoji"
-    ) {
-      mesh = threeJSRenderer.renderStickerClip(
-        transformedClip as StickerClip,
-        canvasWidth,
-        canvasHeight,
-      );
-    } else {
-      mesh = threeJSRenderer.renderShapeClip(
-        transformedClip as ShapeClip,
-        canvasWidth,
-        canvasHeight,
-      );
-    }
-
-    if (mesh) {
-      threeJSRenderer.getScene().add(mesh);
-      const threeCanvas = threeJSRenderer.render();
-      ctx.drawImage(threeCanvas, 0, 0);
-    }
-    return;
-  }
-
   drawGraphic(ctx, clip, transform, clipLocalTime, canvasWidth, canvasHeight, graphicImage(clip));
 };
 

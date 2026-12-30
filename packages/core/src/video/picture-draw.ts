@@ -255,6 +255,44 @@ export function drawTilted(
   ctx.drawImage(turned, 0, 0, half * 2, half * 2, -half / density, -half / density, (half * 2) / density, (half * 2) / density);
 }
 
+/**
+ * A title or a graphic, turned in 3D around its own place like footage is. `paint` draws it on the frame the usual
+ * way, with the transform it is handed; its position is a share of the frame.
+ */
+export function drawTurned<T extends PictureTransform>(
+  ctx: Ctx, t: T, frameWidth: number, frameHeight: number, paint: (to: Ctx, t: T) => void,
+): void {
+  if (!isTilted(t)) return paint(ctx, t);
+  const flat = { ...t, rotation: 0, rotate3d: undefined };
+  const x = (t.position?.x ?? 0) * frameWidth, y = (t.position?.y ?? 0) * frameHeight;
+  // How far it reaches is read off a tiny copy, so whatever it is, only that much is turned, at full sharpness.
+  const cell = Math.ceil(Math.max(frameWidth, frameHeight) / 128);
+  const probe = new OffscreenCanvas(Math.ceil((2 * frameWidth) / cell), Math.ceil((2 * frameHeight) / cell));
+  const small = probe.getContext("2d", { willReadFrequently: true })!;
+  small.scale(1 / cell, 1 / cell);
+  small.translate(frameWidth - x, frameHeight - y);
+  paint(small, flat);
+  const { data } = small.getImageData(0, 0, probe.width, probe.height);
+  let left = Infinity, top = Infinity, right = -1, bottom = -1;
+  for (let i = 3; i < data.length; i += 4) if (data[i]) {
+    const column = ((i - 3) / 4) % probe.width, row = Math.floor((i - 3) / 4 / probe.width);
+    left = Math.min(left, column); right = Math.max(right, column); top = Math.min(top, row); bottom = Math.max(bottom, row);
+  }
+  if (right < 0) return;
+  const box = {
+    left: (left - 1) * cell - frameWidth, top: (top - 1) * cell - frameHeight,
+    width: (right - left + 3) * cell, height: (bottom - top + 3) * cell,
+  };
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate((t.rotation ?? 0) * RAD);
+  drawTilted(ctx, t, box, { x: 1, y: 1 }, (to) => {
+    to.translate(-x, -y);
+    paint(to, flat);
+  });
+  ctx.restore();
+}
+
 const VERTEX = `#version 300 es
 in vec2 uv; in vec3 at; out vec2 v;
 void main(){ v = uv; gl_Position = vec4(at.x, -at.y, 0.0, at.z); }`;
