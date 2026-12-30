@@ -36,7 +36,13 @@ export type ClipKind =
   | "shape"
   | "sticker"
   | "svg"
-  | "image";
+  | "image"
+  /**
+   * The whole timeline, for operations that belong to no clip (tracks,
+   * markers). Such a surface is `appliesTo: ["project"]`, is called once with
+   * the project as `clip.raw`, and needs no clipIds.
+   */
+  | "project";
 
 export interface InspectorSurfaceClip {
   id: string;
@@ -85,7 +91,10 @@ export interface InspectorSurface<TConfig = unknown> {
    * JSON Schema fragment for the `config` arg of apply-inspector-tool.
    * Rendered directly as the chat tool's input schema.
    */
-  schema: Record<string, unknown>;
+  schema: Record<string, unknown> & {
+    /** One short config that works as it stands. Shown to the agent. */
+    examples?: readonly unknown[];
+  };
   /**
    * Apply the config to a single clip. Wrap the native Inspector path
    * — never reimplement the underlying mutation.

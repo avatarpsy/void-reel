@@ -120,6 +120,13 @@ export function validateSurfaceConfig(
     }
   }
 
+  for (const key of given) {
+    const spec = props?.[key];
+    if (config[key] === undefined || !isPlainObject(spec)) continue;
+    const wrong = checkValue(spec, config[key], key);
+    if (wrong) return `${where}: ${wrong}`;
+  }
+
   // Last line of defence, for a surface that publishes no schema: if nothing in
   // the config is a key the surface declares, it cannot do anything with it.
   if (known.length > 0 && !given.some((k) => known.includes(k))) {
@@ -128,5 +135,65 @@ export function validateSurfaceConfig(
     )}.`;
   }
 
+  return null;
+}
+
+const typeOf = (v: unknown): string =>
+  v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+
+/**
+ * One value against its schema: type, allowed values, range, and the same for
+ * everything inside it. The answer names the exact field and what it takes.
+ */
+function checkValue(spec: Record<string, any>, value: unknown, path: string): string | null {
+  const got = JSON.stringify(value)?.slice(0, 60) ?? String(value);
+  if (Array.isArray(spec.enum) && !spec.enum.includes(value)) {
+    return `${path} is ${got}. Allowed: ${spec.enum.join(", ")}.`;
+  }
+  if (spec.type) {
+    const allowed: string[] = [].concat(spec.type);
+    const actual = typeOf(value);
+    const fits = allowed.some((t) =>
+      t === "integer" ? Number.isInteger(value) : t === "number" ? Number.isFinite(value) : t === actual);
+    if (!fits) return `${path} is ${got}, expected ${allowed.join(" or ")}.`;
+  }
+  if (typeof value === "number") {
+    const low = typeof spec.minimum === "number" && value < spec.minimum;
+    const high = typeof spec.maximum === "number" && value > spec.maximum;
+    if (low || high) {
+      const range = [spec.minimum !== undefined ? `at least ${spec.minimum}` : "", spec.maximum !== undefined ? `at most ${spec.maximum}` : ""];
+      return `${path} is ${value}. Allowed: ${range.filter(Boolean).join(", ")}.`;
+    }
+  }
+  if (typeof value === "string" && typeof spec.minLength === "number" && value.trim().length < spec.minLength) {
+    return `${path} is empty.`;
+  }
+  if (Array.isArray(value)) {
+    if (typeof spec.minItems === "number" && value.length < spec.minItems) return `${path} needs at least ${spec.minItems} item(s).`;
+    if (isPlainObject(spec.items)) {
+      for (let i = 0; i < value.length; i++) {
+        const wrong = checkValue(spec.items, value[i], `${path}[${i}]`);
+        if (wrong) return wrong;
+      }
+    }
+  }
+  if (isPlainObject(value)) {
+    const props = isPlainObject(spec.properties) ? (spec.properties as Record<string, any>) : null;
+    const missing = ((spec.required as string[]) ?? []).filter((k) => value[k] === undefined);
+    if (missing.length) return `${path} is missing ${missing.join(", ")}.`;
+    const groups = anyOfGroups(spec);
+    if (groups.length && !groups.some((g) => g.every((k) => value[k] !== undefined))) {
+      return `${path} needs one of: ${groups.map((g) => g.join("+")).join(", ")}.`;
+    }
+    for (const [key, inner] of Object.entries(value)) {
+      if (inner === undefined || !props) continue;
+      if (!props[key]) {
+        if (spec.additionalProperties === false) return `${path}.${key} is not a field. Allowed: ${Object.keys(props).join(", ")}.`;
+        continue;
+      }
+      const wrong = checkValue(props[key], inner, `${path}.${key}`);
+      if (wrong) return wrong;
+    }
+  }
   return null;
 }

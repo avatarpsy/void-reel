@@ -84,6 +84,15 @@ describe("inspector surface registry", () => {
       "preview-only, same as perspective — use nothing, or teach the export 3D first",
     "subtitle":
       "unreachable: updateSubtitle keys off timeline.subtitles, which resolveTargetClips never yields; use text-content / text-style",
+    // Each of these is a panel a person can open. Run through the real preview
+    // and export on 30 Dec 2026, none of them reached the file.
+    "mask": "no renderer reads the mask engine, and it is not saved",
+    "motion-tracking": "the tracker returns made-up positions; it never looks at the picture",
+    "background-removal": "preview only, and not saved",
+    "motion-path": "no renderer reads it; `keyframes` position does the job",
+    "adjustment-layer": "no renderer reads it; grade the clips with applyAll",
+    "transform-3d": "neither the paused preview nor the export draws it",
+    "noise-reduction": "measured: raises the noise and the voice alike about 8x, cleans nothing",
   };
 
   it("does not re-expose a surface that was withdrawn for doing nothing", () => {

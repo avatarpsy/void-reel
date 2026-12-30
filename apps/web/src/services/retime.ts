@@ -26,7 +26,7 @@
  */
 
 import { getSpeedEngine, SPEED_MIN, SPEED_MAX } from "@openreel/core";
-import type { Clip, Project, Track } from "@openreel/core";
+import type { Clip, EasingType, Project, Track } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
 
 export interface RetimeRequest {
@@ -43,6 +43,12 @@ export interface RetimeRequest {
    * for the rest of the timeline.
    */
   affectLinkedAudio?: boolean;
+  /**
+   * A speed that changes during the clip. `time` is seconds into the clip at
+   * normal speed (the source), so the points stay on the same action whatever
+   * the speeds do to the length. Replaces any ramp there was; [] takes it off.
+   */
+  ramp?: Array<{ time: number; speed: number; easing?: EasingType }>;
 }
 
 export interface RetimeResult {
@@ -105,10 +111,18 @@ export function retimeClip(req: RetimeRequest): RetimeResult {
   /** Everything one clip needs, computed from its OWN source span. */
   const applyTo = (c: Clip): Clip => {
     const span = sourceSpanOf(c);
-    speedEngine.setClipSpeed(c.id, speed, span);
+    speedEngine.initializeClip(c.id, span);
+    // The engine keeps the span it first saw; a clip trimmed since has another.
+    const record = speedEngine.getClipSpeedData(c.id)!;
+    record.originalDuration = span;
+    // One speed for the whole clip takes the place of a ramp, and the reverse.
+    if (req.ramp || typeof req.speed === "number") record.keyframes = [];
+    const rate = req.ramp?.length ? 1 : speed;
+    speedEngine.setClipSpeed(c.id, rate, span);
     speedEngine.setReverse(c.id, reversed, span);
+    for (const p of req.ramp ?? []) speedEngine.addSpeedKeyframe(c.id, p.time, p.speed, p.easing ?? "linear");
     touched.push(c.id);
-    return { ...c, duration: span / speed, speed, reversed } as Clip;
+    return { ...c, duration: speedEngine.getEffectiveDuration(c.id), speed: rate, reversed } as Clip;
   };
 
   const tracks = (project.timeline?.tracks ?? []).map((track) => {
@@ -137,7 +151,7 @@ export function retimeClip(req: RetimeRequest): RetimeResult {
 
   return {
     ok: true,
-    newDuration: sourceSpanOf(clip) / speed,
+    newDuration: speedEngine.getEffectiveDuration(clip.id),
     clipIds: touched,
   };
 }
@@ -146,9 +160,12 @@ export function retimeClip(req: RetimeRequest): RetimeResult {
 export function readRetime(clipId: string, clip?: Pick<Clip, "speed" | "reversed">): {
   speed: number;
   reversed: boolean;
+  ramp?: Array<{ time: number; speed: number; easing: EasingType }>;
 } {
   const e = getSpeedEngine();
+  const ramp = e.getSpeedKeyframes(clipId).map(({ time, speed, easing }) => ({ time, speed, easing }));
   return {
+    ...(ramp.length ? { ramp } : {}),
     speed: e.getClipSpeed(clipId) || Number(clip?.speed) || 1,
     reversed: e.isReverse(clipId) || clip?.reversed === true,
   };

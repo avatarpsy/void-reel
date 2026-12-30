@@ -106,6 +106,9 @@ export function resolveTargetClips(
   selection: { clipIds?: string[]; applyAll?: boolean },
 ): InspectorSurfaceClip[] {
   const matching = new Set<ClipKind>(surface.appliesTo);
+  if (matching.has("project")) {
+    return [{ id: "project", kind: "project", trackId: "", raw: project as unknown as Record<string, unknown> }];
+  }
   const wantId = selection.clipIds ? new Set(selection.clipIds) : null;
   const out: InspectorSurfaceClip[] = [];
 

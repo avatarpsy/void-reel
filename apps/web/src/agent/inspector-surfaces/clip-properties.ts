@@ -32,6 +32,12 @@ const BLEND_MODES = [
   "difference", "exclusion", "hue", "saturation", "color", "luminosity",
 ] as const;
 
+const XY = () => ({
+  type: "object",
+  properties: { x: { type: "number" }, y: { type: "number" } },
+  additionalProperties: false,
+});
+
 const ENTRIES: ClipPropertyDescriptor[] = [
   // ── Blending ──
   {
@@ -139,35 +145,26 @@ const ENTRIES: ClipPropertyDescriptor[] = [
     schema: {
       type: "object",
       properties: {
-        position: {
-          type: "object",
-          properties: { x: { type: "number" }, y: { type: "number" } },
-          additionalProperties: false,
-        },
-        scale: {
-          type: "object",
-          properties: { x: { type: "number" }, y: { type: "number" } },
-          additionalProperties: false,
-        },
-        rotation: { type: "number" },
+        position: { ...XY(), description: "Output pixels from the centre: x right, y down." },
+        scale: { ...XY(), description: "1 = normal size." },
+        rotation: { type: "number", description: "Degrees, clockwise." },
         opacity: { type: "number", minimum: 0, maximum: 1 },
-        anchor: {
-          type: "object",
-          properties: { x: { type: "number" }, y: { type: "number" } },
-          additionalProperties: false,
-        },
+        anchor: { ...XY(), description: "The point it scales and turns around, 0..1 of the clip. 0.5,0.5 = its centre." },
         crop: {
-          type: "object",
+          type: ["object", "null"],
+          description: "The part of the picture to keep, 0..1 of the source: {x:0.25,y:0,width:0.5,height:1} keeps the middle half. null shows all of it again.",
+          required: ["x", "y", "width", "height"],
           properties: {
-            x: { type: "number" }, y: { type: "number" },
-            width: { type: "number" }, height: { type: "number" },
+            x: { type: "number", minimum: 0, maximum: 1 }, y: { type: "number", minimum: 0, maximum: 1 },
+            width: { type: "number", minimum: 0.01, maximum: 1 }, height: { type: "number", minimum: 0.01, maximum: 1 },
           },
           additionalProperties: false,
         },
       },
       additionalProperties: false,
+      examples: [{ scale: { x: 1.2, y: 1.2 }, position: { x: 0, y: -40 } }],
     },
-    toStoreArgs: (cfg) => [cfg],
+    toStoreArgs: (cfg) => [cfg.crop === null ? { ...cfg, crop: undefined } : cfg],
     // The whole Transform as stored, which is exactly the shape `apply`
     // takes — so a read can be edited and handed straight back.
     fromClip: (clip) => (clip.raw as any).transform ?? null,
@@ -190,36 +187,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   // into the exported file, persists through `project.effectsState`, and is
   // visible in `get-state` `looks`. Do not re-add a row here.
 
-  // ── Raw keyframes (advanced; lets agent set arbitrary curves) ──
-  {
-    name: "keyframes",
-    description: "Replace the entire keyframes array on a clip. Advanced — use entry-exit-transitions or motion-presets for common cases.",
-    appliesTo: VISUAL_KINDS,
-    storeMethod: "updateClipKeyframes",
-    schema: {
-      type: "object",
-      required: ["keyframes"],
-      properties: {
-        keyframes: {
-          type: "array",
-          items: {
-            type: "object",
-            required: ["id", "time", "property", "value"],
-            properties: {
-              id: { type: "string" },
-              time: { type: "number" },
-              property: { type: "string" },
-              value: {},
-              easing: { enum: ["linear", "ease-in", "ease-out", "ease-in-out"] },
-            },
-          },
-        },
-      },
-      additionalProperties: false,
-    },
-    toStoreArgs: (cfg) => [cfg.keyframes],
-    fromClip: (clip) => ({ keyframes: (clip.raw as any).keyframes ?? [] }),
-  },
+  // `keyframes` has its own file: keyframes.ts.
 
   // ── Subtitle: DELIBERATELY NOT EXPOSED ─────────────────────────────────────
   // There was a `subtitle` entry here and it could never have worked.
