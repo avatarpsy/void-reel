@@ -14,7 +14,7 @@ export const EQ_BAND_TYPES = ["lowshelf", "highshelf", "peaking", "lowpass", "hi
 /** What each type takes, and what it gets where the caller says nothing. */
 export const AUDIO_EFFECTS: Record<string, { schema: { properties: Record<string, unknown>; required?: string[] }; defaults: Record<string, unknown> }> = {
   noiseReduction: {
-    schema: of({ reduction: n(0, 1, "0.5 = up to 12 dB less noise, 1 = up to 24 dB") }),
+    schema: of({ reduction: n(0, 1, "0.5 = up to 12 dB less noise, 1 = up to 18 dB") }),
     defaults: { reduction: 0.5 },
   },
   eq: {

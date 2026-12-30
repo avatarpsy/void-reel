@@ -760,7 +760,7 @@ export interface AudioEffectParams {
     wetLevel: number; // 0 to 1
   };
   noiseReduction: {
-    reduction: number; // 0 to 1, 1 = up to 24 dB
+    reduction: number; // 0 to 1, 1 = up to 18 dB
   };
   limiter: {
     ceiling: number; // -24 to 0 dB

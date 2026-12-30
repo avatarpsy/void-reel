@@ -37,7 +37,7 @@ export const surface: InspectorSurface<AudioEffectsConfig> = {
           params: {
             type: "object",
             description:
-              "noiseReduction {reduction 0..1: steady hiss, hum or fan. 0.5 = about 11 dB less noise, voice as it was; 1 = about 16 dB, may thin soft consonants}; eq {bands:[{type: " + EQ_BAND_TYPES.join("|") + ", frequency Hz, gain -24..24 dB, q}]}; compressor {threshold dB, ratio, attack s, release s, knee dB}; gate {threshold dB, reduction dB, attack s, release s}; limiter {ceiling dB}; reverb {roomSize, damping, wetLevel, dryLevel 0..1, preDelay ms}; delay {time s, feedback 0..0.95, wetLevel 0..1} (reverb and delay ring on after the clip, until the film ends); gain {value 0..4, 1 = unchanged}.",
+              "noiseReduction {reduction 0..1: good on steady room noise, weak on traffic. In the pauses, measured on real recordings at 0.5 / 1: air conditioner 12 / 18 dB less, ceiling fan 8 / 10, busy street 5.5 / 6. 0.5 leaves the voice as it was, 1 may thin soft consonants. Do not promise a clean voice from a street recording}; eq {bands:[{type: " + EQ_BAND_TYPES.join("|") + ", frequency Hz, gain -24..24 dB, q}]}; compressor {threshold dB, ratio, attack s, release s, knee dB}; gate {threshold dB, reduction dB, attack s, release s}; limiter {ceiling dB}; reverb {roomSize, damping, wetLevel, dryLevel 0..1, preDelay ms}; delay {time s, feedback 0..0.95, wetLevel 0..1} (reverb and delay ring on after the clip, until the film ends); gain {value 0..4, 1 = unchanged}.",
           },
         },
         description: "For op=add.",

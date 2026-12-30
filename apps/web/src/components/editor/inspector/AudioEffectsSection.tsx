@@ -167,6 +167,10 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
           max={100}
           unit="%"
         />
+        <p className="text-[9px] text-text-muted">
+          Good on steady room noise, like a fan or an air conditioner. Weak on
+          traffic.
+        </p>
       </SubSection>
 
       <SubSection

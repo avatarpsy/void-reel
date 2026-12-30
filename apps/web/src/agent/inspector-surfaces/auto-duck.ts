@@ -254,7 +254,7 @@ export function duckEnvelope(
   return points.sort((a, b) => a.time - b.time);
 }
 
-const DEFAULTS = { duckTo: 0.3, attackSec: 0.3, releaseSec: 0.5, tailSec: 0.25, mergeGapSec: 1.2 };
+const DEFAULTS = { duckTo: 0.25, attackSec: 0.3, releaseSec: 0.5, tailSec: 0.25, mergeGapSec: 1.2 };
 
 export const surface: InspectorSurface<AutoDuckConfig> = {
   name: "auto-duck",
@@ -264,7 +264,7 @@ export const surface: InspectorSurface<AutoDuckConfig> = {
   schema: {
     type: "object",
     properties: {
-      duckTo: { type: "number", minimum: 0, maximum: 1, description: "Level under the voice, as a fraction of the clip's own level. Default 0.3 (10 dB down). 0.2 for a dense voiceover, 0.4 to keep the music present. Below 0.2 the music is lost on a phone." },
+      duckTo: { type: "number", minimum: 0, maximum: 1, description: "Level under the voice, as a fraction of the clip's own level. Default 0.25 (12 dB down). 0.2 for a dense voiceover, 0.4 to keep the music present. Below 0.2 the music is lost on a phone." },
       attackSec: { type: "number", minimum: 0, maximum: 3, description: "How long the music takes to go down. Default 0.3." },
       releaseSec: { type: "number", minimum: 0, maximum: 5, description: "How long it takes to come back. Default 0.5." },
       leadSec: { type: "number", minimum: 0, maximum: 2, description: "Start going down this long before the voice. Default: as long as attackSec, so the music is down at the first word." },
@@ -276,7 +276,7 @@ export const surface: InspectorSurface<AutoDuckConfig> = {
       silenceThresholdDb: { type: "number", minimum: -90, maximum: 0, description: "Quieter than this is a pause. Default: worked out from the recording." },
     },
     additionalProperties: false,
-    examples: [{ duckTo: 0.3 }],
+    examples: [{ duckTo: 0.25 }],
   },
 
   apply: async (target, config, ctx) => {

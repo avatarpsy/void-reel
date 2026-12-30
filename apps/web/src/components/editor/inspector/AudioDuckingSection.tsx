@@ -30,10 +30,10 @@ interface DuckingSettings {
 const DEFAULT_SETTINGS: DuckingSettings = {
   sourceTrackId: null,
   threshold: null,
-  reduction: 0.7,
-  attack: 0.1,
-  release: 0.3,
-  holdTime: 0.2,
+  reduction: 0.75,
+  attack: 0.3,
+  release: 0.5,
+  holdTime: 0.25,
 };
 
 const PRESET_CONFIGS: {
