@@ -4823,9 +4823,12 @@ function LocalApp() {
         // install time (the finally). Otherwise the first tick clears it.
         spinnerClearedByFirstTick = !recoveredFromLocal;
         if (spinnerClearedByFirstTick) {
-          // Safety net: never wedge the spinner if the first tick never
-          // fires (Firestore outage / permission error only in console).
-          setTimeout(() => setVoidspaceLoading(false), 45000);
+          // Never an empty editor in place of the person's project: say it is late, and the project
+          // still takes the screen when it lands.
+          setTimeout(() => {
+            if (firstLoad) setVoidspaceError("This is taking longer than usual. Check your connection.");
+            setVoidspaceLoading(false);
+          }, 45000);
         }
         const unsubscribe = subscribeSceneListAsProject(
           userId,
@@ -4897,6 +4900,7 @@ function LocalApp() {
               // The project is actually on screen now — drop the spinner
               // (deferred from the finally for the subscription path).
               setVoidspaceLoading(false);
+              setVoidspaceError(null);
               console.log(
                 `[Voidspace] Loaded project: ${project.name} (${project.mediaLibrary.items.length} media items)`,
               );

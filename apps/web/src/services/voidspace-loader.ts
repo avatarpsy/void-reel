@@ -949,7 +949,7 @@ export async function maybeAuthStamp(url: string): Promise<string> {
  */
 async function fetchProjectStateBlob(
   sceneListId: string,
-  inline: { json?: string; history?: string } | undefined,
+  inline: { json?: string; history?: string; saved_at?: unknown; storage_path?: string } | undefined,
   /** Gets the server's `savedAt` for what was returned ('' = no timeline yet),
    *  when the server's answer is what the loader uses — see App.tsx `saveBase`. */
   meta: { savedAt?: string } = {},
@@ -983,6 +983,9 @@ async function fetchProjectStateBlob(
     }
     return inline;
   } catch (e) {
+    // A saved cut that cannot be read right now is not "no cut": building from the scenes would show the
+    // video without the person's edits, and the next save would put that over them.
+    if (!inline?.json && (inline?.saved_at || inline?.storage_path)) throw new Error(`The saved cut could not be read (${(e as Error)?.message ?? e})`);
     console.warn(
       `[voidspace-loader] timeline blob fetch failed (${(e as Error)?.message ?? e}) — falling back to the inline field if present`,
     );
@@ -1895,7 +1898,7 @@ export async function loadSceneListAsProject(
   const stateMeta: { savedAt?: string } = {};
   const projectStateRaw = await fetchProjectStateBlob(
     sceneListId,
-    (slData as Record<string, unknown>).project_state as { json?: string; history?: string } | undefined,
+    (slData as Record<string, unknown>).project_state as { json?: string; history?: string; saved_at?: unknown; storage_path?: string } | undefined,
     stateMeta,
   );
   // Which saved timeline this project is built on, carried like `__historyData`
@@ -3903,14 +3906,22 @@ export function subscribeSceneListAsProject(
   let pending: any = null;
   let inFlight = false;
   let needsRerun = false;
+  let stopped = false;
+  // Nothing else brings a failed load back, so a dropped connection tries again until it lands.
+  let tries = 0;
+  const again = (err: unknown) => !stopped && !/not found|permission/i.test(String(err));
+  const retryIn = () => Math.min(5000, 1000 * 2 ** tries++);
   const rebuild = async () => {
     if (inFlight) { needsRerun = true; return; }
     inFlight = true;
     try {
       const project = await loadSceneListAsProject(userId, sceneListId);
+      if (stopped) return;
+      tries = 0;
       onProject(project);
     } catch (err) {
       console.warn("[voidspace-loader] live rebuild failed:", err);
+      if (again(err)) { if (pending) clearTimeout(pending); pending = setTimeout(rebuild, retryIn()); }
       onError?.(err instanceof Error ? err : new Error(String(err)));
     } finally {
       inFlight = false;
@@ -3942,7 +3953,6 @@ export function subscribeSceneListAsProject(
     };
   };
 
-  let stopped = false;
   // 2's per-scene listeners, replaced on every scenes snapshot.
   let sceneAssetUnsubs: Unsubscribe[] = [];
   const attach = (root: string) => {
@@ -3989,7 +3999,11 @@ export function subscribeSceneListAsProject(
       )
     );
   };
-  workRoot(userId).then(attach).catch((err) => onError?.(err instanceof Error ? err : new Error(String(err))));
+  const listen = () => workRoot(userId).then(attach).catch((err) => {
+    onError?.(err instanceof Error ? err : new Error(String(err)));
+    if (again(err)) setTimeout(listen, 3000);
+  });
+  void listen();
 
   // Immediate first load — don't wait for the first snapshot tick.
   schedule();
