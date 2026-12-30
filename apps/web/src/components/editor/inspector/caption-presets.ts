@@ -65,7 +65,8 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     name: "Clean",
     heightRatio: 0.05,
     positionY: 0.85,
-    strokeRatio: 0,
+    // White words on a white page need an edge.
+    strokeRatio: 0.09,
     highlightColor: "#FFE600",
     style: {
       fontFamily: "Poppins",
@@ -84,9 +85,11 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     id: "pop",
     name: "Pop",
     heightRatio: 0.08,
-    positionY: 0.5,
-    strokeRatio: 0.08,
-    highlightColor: "#FF3B3B",
+    // Clear of a face and of a phone app's buttons.
+    positionY: 0.75,
+    strokeRatio: 0.12,
+    // A red light enough to read on dark footage; the outline holds it on bright.
+    highlightColor: "#FF7A66",
     style: {
       fontFamily: "Bebas Neue",
       fontWeight: "normal" as FontWeight,
@@ -105,7 +108,8 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     name: "Minimal",
     heightRatio: 0.042,
     positionY: 0.88,
-    strokeRatio: 0,
+    // White words on a white page need an edge.
+    strokeRatio: 0.1,
     highlightColor: "#FFE600",
     style: {
       fontFamily: "Inter",

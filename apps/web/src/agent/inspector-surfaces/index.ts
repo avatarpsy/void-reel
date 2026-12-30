@@ -26,6 +26,7 @@
  * its prompt.
  */
 
+import { allGraphicClips } from "../../services/clip-engine-state";
 import type { ClipKind, InspectorSurface, InspectorSurfaceClip } from "./types";
 import type { Project } from "@openreel/core";
 
@@ -133,20 +134,12 @@ export function resolveTargetClips(
     }
   }
 
-  const proj = project as any;
-  const graphicsKindMap: Record<string, ClipKind> = {
-    shapeClips: "shape", svgClips: "svg", stickerClips: "sticker",
-  };
-  for (const [field, kind] of Object.entries(graphicsKindMap) as Array<[string, ClipKind]>) {
+  // Shapes, SVGs and stickers are on no track's clip list: their engine has them.
+  for (const gc of allGraphicClips()) {
+    const kind: ClipKind = gc.type === "shape" || gc.type === "svg" ? gc.type : "sticker";
     if (!matching.has(kind) && !matching.has("graphics")) continue;
-    for (const gc of proj[field] ?? []) {
-      if (wantId ? !wantId.has(gc.id) : !selection.applyAll) continue;
-      out.push({
-        id: gc.id, kind,
-        trackId: gc.trackId ?? "track-graphics",
-        raw: gc,
-      });
-    }
+    if (wantId ? !wantId.has(gc.id) : !selection.applyAll) continue;
+    out.push({ id: gc.id, kind, trackId: gc.trackId, raw: gc as unknown as Record<string, unknown> });
   }
 
   return out;

@@ -4,6 +4,7 @@ import {
   type ShortcutHandler,
 } from "../services/keyboard-shortcuts";
 import { useProjectStore } from "../stores/project-store";
+import { deleteGraphic } from "../services/clip-engine-state";
 import { useUIStore } from "../stores/ui-store";
 import { useTimelineStore } from "../stores/timeline-store";
 
@@ -167,7 +168,7 @@ export function useKeyboardShortcuts() {
       // is why pressing Delete on a caption did nothing.
       if (getTextClip(id)) {
         deleteTextClip(id);
-      } else {
+      } else if (!deleteGraphic(id)) {
         removeClip(id);
       }
     });
@@ -181,7 +182,7 @@ export function useKeyboardShortcuts() {
       // delete them (mirrors handleDelete) instead of a no-op rippleDeleteClip.
       if (getTextClip(id)) {
         deleteTextClip(id);
-      } else {
+      } else if (!deleteGraphic(id)) {
         rippleDeleteClip(id);
       }
     });

@@ -13,6 +13,7 @@
  */
 
 import type { ClipKind } from "./types";
+import { POSITION_WORDS, positionProblem } from "./position";
 import {
   type ClipPropertyDescriptor,
   makeClipPropertySurface,
@@ -72,13 +73,13 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   {
     name: "transform",
     description:
-      "Position (pixels from centre), scale, rotation (degrees, 2D), opacity (0..1), anchor, crop and how the picture fits the frame. This is the surface the EXPORT honours, so it is the right one for reframing a shot or fading a clip. Pass only the fields to change.",
+      "Position, scale, rotation (degrees, 2D), opacity (0..1), anchor, crop and how the picture fits the frame. This is the surface the EXPORT honours, so it is the right one for reframing a shot or fading a clip. Pass only the fields to change.",
     appliesTo: VISUAL_KINDS,
     storeMethod: "updateClipTransform",
     schema: {
       type: "object",
       properties: {
-        position: { ...XY(), description: "Output pixels from the centre: x right, y down." },
+        position: { ...XY(), description: POSITION_WORDS },
         scale: { ...XY(), description: "1 = normal size." },
         rotation: { type: "number", description: "Degrees, clockwise." },
         opacity: { type: "number", minimum: 0, maximum: 1 },
@@ -102,7 +103,8 @@ const ENTRIES: ClipPropertyDescriptor[] = [
       examples: [{ scale: { x: 1.2, y: 1.2 }, position: { x: 0, y: -40 } }],
     },
     refuse: (cfg, clip) => cfg.fitMode && clip.kind !== "video" && clip.kind !== "image"
-      ? `fitMode works on footage and stills, and this clip is ${clip.kind}. Change its scale instead.` : null,
+      ? `fitMode works on footage and stills, and this clip is ${clip.kind}. Change its scale instead.`
+      : positionProblem(clip.kind, cfg.position ? [cfg.position] : []),
     toStoreArgs: (cfg) => [cfg.crop === null ? { ...cfg, crop: undefined } : cfg],
     // The whole Transform as stored, which is exactly the shape `apply`
     // takes — so a read can be edited and handed straight back.

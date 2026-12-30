@@ -298,8 +298,8 @@ export type ClipStateAction = {
     label?: string;
     /** Timeline media clips: full clip objects to install, keyed by id. */
     clips?: Array<{ clipId: string; state: Record<string, unknown> }>;
-    /** Title-engine text clips: full text-clip objects, keyed by id. */
-    textClips?: Array<{ clipId: string; state: Record<string, unknown> }>;
+    /** Title-engine text clips: full text-clip objects, keyed by id. Null = no such title. */
+    textClips?: Array<{ clipId: string; state: Record<string, unknown> | null }>;
     /** What the app keeps for a clip outside the clip itself (effect chain,
      *  retiming). Handed back through `ActionExecutorOptions.applyEngineState`. */
     engines?: Array<{ clipId: string; state: ClipEngineState }>;
