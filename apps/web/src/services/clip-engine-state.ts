@@ -137,7 +137,7 @@ export function watchCreations(label: string): { join: () => void; discard: () =
   };
 }
 
-type PanelStep = { params: { label: string; clips: object[]; textClips: object[]; engines: object[] } };
+type PanelStep = { params: { label: string; clips: object[]; textClips: { made?: boolean }[]; engines: object[] } };
 let recording = false;
 let last: { clipId: string; label: string; at: number; step: PanelStep; after: string } | null = null;
 
@@ -156,11 +156,11 @@ export function asUndoStep<T>(clipId: string, label: string, edit: () => T, inOp
     engine: captureClipEngineState(clipId),
   });
   type Snap = ReturnType<typeof snap>;
-  const params = ({ clip, text, engine }: Snap, isText: boolean, isGraphic: boolean) => ({
+  const params = ({ clip, text, engine }: Snap, isText: boolean, isGraphic: boolean, made: boolean) => ({
     label,
     clips: clip ? [{ clipId, state: clip }] : [],
     // Null: there was no such title or graphic, so there is none again.
-    textClips: isText ? [{ clipId, state: text }] : [],
+    textClips: isText ? [{ clipId, state: text, ...(made ? { made } : {}) }] : [],
     engines: [{ clipId, state: isGraphic ? { graphic: null, ...engine } : engine }],
   });
 
@@ -177,15 +177,15 @@ export function asUndoStep<T>(clipId: string, label: string, edit: () => T, inOp
   if (now === (same ? same.after : JSON.stringify(before))) return result;
   if (same) {
     const p = same.step.params;
-    Object.assign(p, params(after, p.textClips.length > 0, "graphic" in (p.engines[0] as { state: object }).state));
+    Object.assign(p, params(after, p.textClips.length > 0, "graphic" in (p.engines[0] as { state: object }).state, !!p.textClips[0]?.made));
     Object.assign(same, { at: Date.now(), after: now });
     return result;
   }
   const isText = !!(before!.text || after.text), isGraphic = !!(before!.engine.graphic || after.engine.graphic);
   const entry = (id: string, p: PanelStep["params"]) =>
     ({ id: `${id}-${Date.now().toString(36)}`, type: "clip/applyState", timestamp: Date.now(), params: p });
-  const step = entry("panel", params(after, isText, isGraphic));
-  history.push(step as never, entry("panel-inv", params(before!, isText, isGraphic)) as never);
+  const step = entry("panel", params(after, isText, isGraphic, !before!.text));
+  history.push(step as never, entry("panel-inv", params(before!, isText, isGraphic, !after.text)) as never);
   last = { clipId, label, at: Date.now(), step, after: now };
   return result;
 }

@@ -40,6 +40,17 @@ beforeEach(() => {
 });
 
 describe("panel edits undo", () => {
+  it("an old edit of a title that was deleted since does not bring it back", async () => {
+    // As saved before a title's delete was a step of its own.
+    const state = { id: "gone", trackId: "words", text: "Old", startTime: 0, duration: 1 };
+    const step = (id: string) => ({ id, type: "clip/applyState", timestamp: 1, params: { label: "Apply caption-style", textClips: [{ clipId: "gone", state }] } }) as never;
+    st().actionHistory.push(step("s"), step("s-inv"));
+    await st().undo();
+    await st().redo();
+    expect(useEngineStore.getState().getTitleEngine()!.getAllTextClips()).toEqual([]);
+    expect(st().project.textClips ?? []).toEqual([]);
+  });
+
   it("one drag is one step, and the next edit is another", async () => {
     for (let x = 1; x <= 30; x++) st().updateClipTransform("a", { position: { x, y: 0 } });
     expect(st().actionHistory.getUndoStackSize()).toBe(1);

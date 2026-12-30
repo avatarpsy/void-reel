@@ -488,7 +488,7 @@ export class ActionExecutor {
     const textStates = action.params.textClips ?? [];
     if (textStates.length > 0) {
       const engine = this.getTitleEngine();
-      for (const { clipId, state } of textStates) {
+      for (const { clipId, state, made } of textStates) {
         if (state === null) {
           // The title did not exist on this side of the edit.
           engine?.deleteTextClip(clipId);
@@ -498,6 +498,7 @@ export class ActionExecutor {
           continue;
         }
         if (engine && !engine.getAllTextClips().some((c) => c.id === clipId)) {
+          if (!made) continue;
           engine.loadTextClips([...engine.getAllTextClips(), state as unknown as TextClip]);
           untombstoneClip(project, clipId);
           const p = project as unknown as { textClips?: unknown[] };

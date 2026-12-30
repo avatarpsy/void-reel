@@ -298,8 +298,11 @@ export type ClipStateAction = {
     label?: string;
     /** Timeline media clips: full clip objects to install, keyed by id. */
     clips?: Array<{ clipId: string; state: Record<string, unknown> }>;
-    /** Title-engine text clips: full text-clip objects, keyed by id. Null = no such title. */
-    textClips?: Array<{ clipId: string; state: Record<string, unknown> | null }>;
+    /** Title-engine text clips: full text-clip objects, keyed by id. Null = no such title.
+     *  `made`: the other side has no such title, so this side puts it there. Without it
+     *  the state is for a title that is there: histories saved before a title's delete
+     *  could be undone still hold edits of deleted ones, and must not bring them back. */
+    textClips?: Array<{ clipId: string; state: Record<string, unknown> | null; made?: boolean }>;
     /** What the app keeps for a clip outside the clip itself (effect chain,
      *  retiming). Handed back through `ActionExecutorOptions.applyEngineState`. */
     engines?: Array<{ clipId: string; state: ClipEngineState }>;

@@ -13,6 +13,7 @@ import { describe, it, expect } from "vitest";
 
 import { ActionExecutor } from "./action-executor";
 import { AudioEngine } from "../audio/audio-engine";
+import { schedulePan, type ClipPan } from "../audio/clip-levels";
 import type { Action } from "../types/actions";
 
 type AnyRec = Record<string, unknown>;
@@ -196,9 +197,13 @@ describe("the export folds the channel fader into the clip", () => {
     ]);
   });
 
-  it("sums pan and clamps it to the stereo field", () => {
-    expect(renderInfo(withClip({ pan: 0.5 })).pan).toBeCloseTo(0.5, 6);
-    expect(renderInfo(withClip({ pan: -3 })).pan).toBe(-1);
+  it("hands the track's pan on beside the clip's own, and the panner gets the sum", () => {
+    const info = renderInfo(withClip({ pan: 0.5 })) as unknown as ClipPan & { trackPan: number };
+    expect(info).toMatchObject({ pan: 0, trackPan: 0.5 });
+    const set: number[] = [];
+    const param = { cancelScheduledValues: () => {}, setValueAtTime: (v: number) => set.push(v) } as unknown as AudioParam;
+    schedulePan(param, { ...info, pan: 0.25 }, info.trackPan, 0, 10, 0);
+    expect(set).toEqual([0.75]);
   });
 });
 
