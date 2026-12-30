@@ -38,6 +38,7 @@ import type {
 import { buildSequenceCompounds, reconcileFreshSequences } from "@openreel/core";
 import { sceneCaptionOwnerId } from "@openreel/core";
 import { workRoot } from "./work-root";
+import { canvasSizeNear, projectCanvasSize } from "./canvas-shape";
 
 // ────────────────────────────────────────────
 // Types matching Firestore document shapes
@@ -816,22 +817,36 @@ function probeAudioDuration(blob: Blob | null): Promise<number> {
 }
 
 /** Same probe for any media element kind (a video's metadata gives its length). */
-export function probeMediaDuration(blob: Blob | null, kind: "audio" | "video"): Promise<number> {
+export async function probeMediaDuration(blob: Blob | null, kind: "audio" | "video"): Promise<number> {
+  const sec = await readFromElement(blob, kind, (el) => (el as HTMLMediaElement).duration);
+  return sec !== null && Number.isFinite(sec) && sec > 0 ? sec : 0;
+}
+
+/** How large a picture or a clip really is, from the file itself; nothing when it cannot be read. */
+export async function probePictureSize(blob: Blob | null, kind: "image" | "video"): Promise<{ width: number; height: number } | null> {
+  return readFromElement(blob, kind, (el) => {
+    const width = el instanceof HTMLImageElement ? el.naturalWidth : (el as HTMLVideoElement).videoWidth;
+    const height = el instanceof HTMLImageElement ? el.naturalHeight : (el as HTMLVideoElement).videoHeight;
+    return width > 0 && height > 0 ? { width, height } : null;
+  });
+}
+
+/** Loads only a file's metadata into an element and reads one fact off it. Null when it does not load within 5 s. */
+function readFromElement<T>(blob: Blob | null, kind: "audio" | "video" | "image", read: (el: HTMLMediaElement | HTMLImageElement) => T): Promise<T | null> {
   return new Promise((resolve) => {
-    if (!blob || typeof document === "undefined") return resolve(0);
-    let settled = false;
-    const el = document.createElement(kind);
+    if (!blob || typeof document === "undefined") return resolve(null);
+    const el = kind === "image" ? new Image() : document.createElement(kind);
     const obj = URL.createObjectURL(blob);
-    const done = (d: number) => {
-      if (settled) return;
-      settled = true;
+    const done = (value: T | null) => {
       try { URL.revokeObjectURL(obj); } catch { /* noop */ }
-      resolve(Number.isFinite(d) && d > 0 ? d : 0);
+      resolve(value);
     };
-    el.preload = "metadata";
-    el.onloadedmetadata = () => done(el.duration);
-    el.onerror = () => done(0);
-    setTimeout(() => done(0), 5000);
+    if (el instanceof HTMLMediaElement) {
+      el.preload = "metadata";
+      el.onloadedmetadata = () => done(read(el));
+    } else el.onload = () => done(read(el));
+    el.onerror = () => done(null);
+    setTimeout(() => done(null), 5000);
     el.src = obj;
   });
 }
@@ -1432,31 +1447,6 @@ export function playingTakeKeepsItsSound(scene: { take_list?: unknown }): boolea
   return OWN_SOUND_TAKE_SOURCES.has(String(primary?.source ?? ""));
 }
 
-// Aspect-ratio → canvas dimensions, kept in lockstep with the studio's
-// Remotion render (`studio/src/render.ts` → ASPECT_DIMENSIONS). The chat
-// writes `aspect_ratio` onto the scene_list doc; we resolve it here so
-// the editor canvas, timeline thumbnails, and final encode all agree.
-const ASPECT_DIMENSIONS: Record<string, { width: number; height: number }> = {
-  '16:9': { width: 1920, height: 1080 },
-  '9:16': { width: 1080, height: 1920 },
-  '1:1':  { width: 1080, height: 1080 },
-  '4:3':  { width: 1440, height: 1080 },
-  '3:4':  { width: 1080, height: 1440 },
-  '21:9': { width: 2560, height: 1080 },
-};
-const FALLBACK_DIM = ASPECT_DIMENSIONS['16:9'];
-
-function resolveAspectDimensions(aspect: unknown): { width: number; height: number } {
-  if (typeof aspect === 'string') {
-    const key = aspect.trim();
-    if (ASPECT_DIMENSIONS[key]) return ASPECT_DIMENSIONS[key];
-    // Tolerate "16x9" / "16/9" variants.
-    const norm = key.replace(/[x/]/g, ':');
-    if (ASPECT_DIMENSIONS[norm]) return ASPECT_DIMENSIONS[norm];
-  }
-  return FALLBACK_DIM;
-}
-
 // TextClip style for caption phrases. The title-engine uses these
 // fields for rendering; standard openreel Inspector edits (font size,
 // color, alignment, transform) bind directly into this style and the
@@ -1502,14 +1492,12 @@ const CAPTION_DEFAULT_TRANSFORM = {
   opacity: 1,
 };
 
-function makeMediaMeta(
-  overrides: Partial<MediaMetadata> = {},
-  dim: { width: number; height: number } = FALLBACK_DIM,
-): MediaMetadata {
+/** A file's facts as the library keeps them. 0 x 0: its size is not known (sound, or a file nobody has fetched). */
+function makeMediaMeta(overrides: Partial<MediaMetadata> = {}): MediaMetadata {
   return {
     duration: 0,
-    width: dim.width,
-    height: dim.height,
+    width: 0,
+    height: 0,
     frameRate: DEFAULT_FPS,
     codec: "",
     sampleRate: 44100,
@@ -2236,34 +2224,13 @@ export async function loadSceneListAsProject(
     }
   }
 
-  // Resolve canvas dimensions. Priority order:
-  //   1. `?aspect=…` query param on the iframe URL — wins over Firestore
-  //      because the studio chat sets it from the welcome picker LIVE,
-  //      so even if the doc was minted with a stale value (rehydrated
-  //      session, race), the canvas matches what the user chose.
-  //   2. `aspect_ratio` on the scene_list doc (canonical).
-  //   3. `aspect` (legacy alias) on the scene_list doc.
-  //   4. Default 16:9.
-  // Every media item built below carries matching width/height — keeping
-  // the openreel canvas, timeline thumbnails, and the final Remotion
-  // encode all in lockstep.
-  let urlAspect: string | undefined;
-  if (typeof window !== 'undefined') {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const v = params.get('aspect');
-      if (v) urlAspect = v;
-    } catch {
-      // ignore — fall through to Firestore.
-    }
-  }
-  const dim = resolveAspectDimensions(
-    urlAspect
-      ?? (slData as Record<string, unknown>).aspect_ratio
-      ?? (slData as Record<string, unknown>).aspect,
-  );
-  const mediaMeta = (overrides: Partial<MediaMetadata> = {}) =>
-    makeMediaMeta(overrides, dim);
+  // Each picture and clip says its own size, read from the file while the rest is built.
+  const sizing: Promise<void>[] = [];
+  const pictureMeta = (blob: Blob | null, kind: "image" | "video", overrides: Partial<MediaMetadata>) => {
+    const meta = makeMediaMeta({ ...overrides, fileSize: blob?.size || 0 });
+    sizing.push(probePictureSize(blob, kind).then((size) => { Object.assign(meta, size); }));
+    return meta;
+  };
 
   // Populate scene list context in Voidspace store
   setSceneListContext(sceneListId, slData as Record<string, unknown>);
@@ -2271,6 +2238,14 @@ export async function loadSceneListAsProject(
   // 2) Fetch all scenes
   const scenes = await fetchScenes(userId, sceneListId);
   console.log(`[voidspace-loader] Fetched ${scenes.length} scenes (doc IDs: ${scenes.map(s => s._docId).join(', ')})`);
+
+  // The project's own shape decides the canvas, and nothing else does: it is on the record from the moment a project is
+  // made. An old one whose record has none takes its footage's.
+  const footage = scenes.find((s) => s.video_url || s.first_frame_url);
+  const dim = projectCanvasSize(slData as Record<string, unknown>)
+    ?? canvasSizeNear(footage ? await probePictureSize(
+      await fetchMediaBlob(await resolveMediaUrl(footage.video_url || footage.first_frame_url)), footage.video_url ? "video" : "image") : null)
+    ?? { width: 1920, height: 1080 };
 
   // 3) For each scene, fetch media in parallel
   const sceneMedia = await Promise.all(
@@ -2468,7 +2443,7 @@ export async function loadSceneListAsProject(
       type: "audio",
       fileHandle: null,
       blob: musicBlob,
-      metadata: mediaMeta({ duration: 300, fileSize: musicBlob?.size || 0 }), // placeholder duration, updated from clips below
+      metadata: makeMediaMeta({ duration: 300, fileSize: musicBlob?.size || 0 }), // placeholder duration, updated from clips below
       thumbnailUrl: null,
       waveformData: null,
       originalUrl: resolvedUrl,
@@ -2761,7 +2736,7 @@ export async function loadSceneListAsProject(
         type: "image",
         fileHandle: null,
         blob: frameBlob,
-        metadata: mediaMeta({ duration: 0, fileSize: frameBlob?.size || 0 }),
+        metadata: pictureMeta(frameBlob, "image", { duration: 0 }),
         thumbnailUrl: imageUrl,
         waveformData: null,
         originalUrl: imageUrl,
@@ -2802,10 +2777,7 @@ export async function loadSceneListAsProject(
         type: "video",
         fileHandle: null,
         blob: videoBlob,
-        metadata: mediaMeta({
-          duration: sceneDuration,
-          fileSize: videoBlob?.size || 0,
-        }),
+        metadata: pictureMeta(videoBlob, "video", { duration: sceneDuration }),
         thumbnailUrl: imageUrl,
         waveformData: null,
         originalUrl: videoUrl,
@@ -2897,7 +2869,7 @@ export async function loadSceneListAsProject(
          * demand when a track is unhidden.
          */
         blob: null,
-        metadata: mediaMeta({ duration: takeDuration, fileSize: 0 }),
+        metadata: makeMediaMeta({ duration: takeDuration, fileSize: 0 }),
         thumbnailUrl: (t?.poster ? await resolveMediaUrl(String(t.poster)) : null) ?? null,
         waveformData: null,
         originalUrl: resolved,
@@ -3016,7 +2988,7 @@ export async function loadSceneListAsProject(
         // would otherwise pre-fetch one render per shot just to open.
         blob: null,
         metadata: {
-          ...mediaMeta({ duration: fileDur || duration, fileSize: 0 }),
+          ...makeMediaMeta({ duration: fileDur || duration, fileSize: 0 }),
           ...(graphicTag ? { graphic: graphicTag } : {}),
         },
         thumbnailUrl: null,
@@ -3148,7 +3120,7 @@ export async function loadSceneListAsProject(
         type: "audio",
         fileHandle: null,
         blob: narrationBlob,
-        metadata: mediaMeta({ duration: narDuration, fileSize: narrationBlob?.size || 0 }),
+        metadata: makeMediaMeta({ duration: narDuration, fileSize: narrationBlob?.size || 0 }),
         thumbnailUrl: null,
         waveformData: null,
         originalUrl: narrationUrl,
@@ -3223,7 +3195,7 @@ export async function loadSceneListAsProject(
           type: "audio",
           fileHandle: null,
           blob: sfxBlob ?? null,
-          metadata: mediaMeta({ duration: sfxDur, fileSize: sfxBlob?.size || 0 }),
+          metadata: makeMediaMeta({ duration: sfxDur, fileSize: sfxBlob?.size || 0 }),
           thumbnailUrl: null,
           waveformData: null,
           originalUrl: sfxUrl,
@@ -3572,7 +3544,7 @@ export async function loadSceneListAsProject(
     for (const [mediaId, maxOutPoint] of maxMusicOutPointByMedia.entries()) {
       const musicItem = mediaItems.find((m) => m.id === mediaId);
       if (musicItem) {
-        (musicItem as { metadata: MediaMetadata }).metadata = mediaMeta({
+        (musicItem as { metadata: MediaMetadata }).metadata = makeMediaMeta({
           duration: Math.max(maxOutPoint, musicItem.metadata.duration || 0),
         });
       }
@@ -3818,6 +3790,8 @@ export async function loadSceneListAsProject(
       );
     }
   }
+
+  await Promise.all(sizing);
 
   const project: Project = {
     id: buildVoidspaceProjectId(userId, sceneListId, slData.avatar_id as string | undefined),

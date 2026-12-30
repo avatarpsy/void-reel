@@ -126,6 +126,61 @@ describe("loadSceneListAsProject with a provided tree", () => {
     expect(fetched.some((u) => u.includes("/api/studio/projects/proj-tree-1/timeline-state"))).toBe(true);
   });
 
+  /**
+   * ── THE PROJECT'S OWN SHAPE (30 Dec 2026) ──
+   * A 9:16 phone video was built 1920x1080: a shape in the page's address won over the project's, a shape the table
+   * did not know became 16:9, and every file was said to be as large as the canvas.
+   */
+  it("builds the project in its own shape, whatever the address says", async () => {
+    window.history.replaceState({}, "", "/studio/index.html?sceneListId=proj-tree-1&aspect=16:9");
+    provideSceneTree(tree());
+    const project: any = await loadSceneListAsProject("uid-1", "proj-tree-1");
+    window.history.replaceState({}, "", "/");
+    expect([project.settings.width, project.settings.height]).toEqual([1080, 1920]);
+  });
+
+  it.each([
+    [{ aspect_ratio: "16:9" }, 1920, 1080], [{ aspect_ratio: "9:16" }, 1080, 1920], [{ aspect_ratio: "1:1" }, 1080, 1080],
+    [{ aspect_ratio: "4:5" }, 1080, 1350], [{ aspect_ratio: "5:4" }, 1350, 1080], [{ aspect_ratio: "3:4" }, 1080, 1440],
+    [{ aspect_ratio: "4:3" }, 1440, 1080], [{ aspect_ratio: "2:3" }, 1080, 1620], [{ aspect_ratio: "3:2" }, 1620, 1080],
+    [{ aspect_ratio: "21:9" }, 2560, 1080], [{ aspect: "9x16" }, 1080, 1920],
+    // No shape by name: the size kept with the project.
+    [{ canvas_width: 1080, canvas_height: 1350 }, 1080, 1350], [{ aspect_ratio: "odd", width: 1080, height: 1920 }, 1080, 1920],
+    [{}, 1920, 1080],
+  ])("opens %j at its size", async (shape, width, height) => {
+    const t = tree();
+    delete t.sceneList.aspect_ratio;
+    Object.assign(t.sceneList, shape);
+    provideSceneTree(t);
+    const project: any = await loadSceneListAsProject("uid-1", "proj-tree-1");
+    expect([project.settings.width, project.settings.height]).toEqual([width, height]);
+  });
+
+  it("says how large each file really is, and nothing where that is not known", async () => {
+    const wide = vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(416);
+    const high = vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(752);
+    const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")!;
+    Object.defineProperty(HTMLMediaElement.prototype, "src", { configurable: true, get() { return ""; },
+      set(this: HTMLMediaElement) { setTimeout(() => this.onloadedmetadata?.(new Event("loadedmetadata")), 0); } });
+    try {
+      provideSceneTree(tree());
+      const project: any = await loadSceneListAsProject("uid-1", "proj-tree-1");
+      const size = (url: string) => { const m = project.mediaLibrary.items.find((x: any) => x.originalUrl === url)?.metadata; return [m.width, m.height]; };
+      expect(size(CLIP1)).toEqual([416, 752]);
+      expect(size(CLIP2)).toEqual([416, 752]);
+      expect(size(VOICE)).toEqual([0, 0]);
+      expect(size(MUSIC)).toEqual([0, 0]);
+      // An old project whose record has no shape at all takes its footage's, not 16:9.
+      const old = tree();
+      delete old.sceneList.aspect_ratio;
+      provideSceneTree(old);
+      const opened: any = await loadSceneListAsProject("uid-1", "proj-tree-1");
+      expect([opened.settings.width, opened.settings.height]).toEqual([1080, 1920]);
+    } finally {
+      Object.defineProperty(HTMLMediaElement.prototype, "src", src); wide.mockRestore(); high.mockRestore();
+    }
+  });
+
   it("goes back to Firestore once the tree is withdrawn", async () => {
     provideSceneTree(null);
     firestoreTouched.length = 0;
