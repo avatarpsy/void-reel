@@ -3,6 +3,7 @@
  * colour, and a LUT. The plain grade (exposure, contrast, warmth) is
  * color-grading. One entry, each part set on its own.
  */
+import { hslToEdit, wheelsToEdit } from "@openreel/core";
 import type { ColorGradingSettings } from "../../bridges/effects-bridge";
 import type { InspectorSurface } from "./types";
 import { useProjectStore } from "../../stores/project-store";
@@ -30,9 +31,7 @@ const curve = {
   type: "array", minItems: 2,
   items: { ...obj({ x: num(0, 1), y: num(0, 1) }), required: ["x", "y"] },
 };
-const FLAT = { shadows: { r: 0, g: 0, b: 0 }, midtones: { r: 0, g: 0, b: 0 }, highlights: { r: 0, g: 0, b: 0 }, shadowsLift: 0, midtonesGamma: 1, highlightsGain: 1 };
 const LINE: Point[] = [{ x: 0, y: 0 }, { x: 1, y: 1 }];
-const eight = () => [0, 0, 0, 0, 0, 0, 0, 0];
 
 const settingsOf = (id: string): ColorGradingSettings => useProjectStore.getState().getColorGrading(id) ?? {};
 
@@ -73,7 +72,7 @@ export const surface: InspectorSurface<ColorAdvancedConfig> = {
     if (config.wheels !== undefined) {
       const { lift, gamma, gain, ...tints } = config.wheels ?? {};
       next.colorWheels = config.wheels === null ? undefined : {
-        ...FLAT, ...next.colorWheels, ...tints,
+        ...wheelsToEdit(next.colorWheels), ...tints,
         ...(lift === undefined ? {} : { shadowsLift: lift }),
         ...(gamma === undefined ? {} : { midtonesGamma: gamma }),
         ...(gain === undefined ? {} : { highlightsGain: gain }),
@@ -87,9 +86,9 @@ export const surface: InspectorSurface<ColorAdvancedConfig> = {
       }
     }
     if (config.hsl !== undefined) {
-      const was = next.hsl ?? { hue: eight(), saturation: eight(), luminance: eight() };
+      const was = hslToEdit(next.hsl);
       const set = (key: keyof Hsl) => was[key].map((v, i) => config.hsl?.[RANGES[i]]?.[key] ?? v);
-      next.hsl = config.hsl === null ? undefined : { hue: set("hue"), saturation: set("saturation"), luminance: set("luminance") };
+      next.hsl = config.hsl === null ? undefined : { ...was, hue: set("hue"), saturation: set("saturation"), luminance: set("luminance") };
     }
     if (config.lut !== undefined) {
       if (config.lut === null) next.lut = undefined;
@@ -112,7 +111,7 @@ export const surface: InspectorSurface<ColorAdvancedConfig> = {
     const { colorWheels: w, curves, hsl, lut } = settingsOf(clip.id);
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     const out: ColorAdvancedConfig = {};
-    if (w && !same({ ...FLAT, ...w }, FLAT)) {
+    if (w && wheelsToEdit(w) === w) {
       out.wheels = { shadows: w.shadows, midtones: w.midtones, highlights: w.highlights, lift: w.shadowsLift, gamma: w.midtonesGamma, gain: w.highlightsGain };
     }
     const bent = CHANNELS.filter((c) => curves?.[c] && !same(curves[c], LINE));

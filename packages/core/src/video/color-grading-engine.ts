@@ -7,6 +7,9 @@ export interface ColorWheelValues {
   shadowsLift: number;
   midtonesGamma: number;
   highlightsGain: number;
+  /** Set on every grade made since the ranges were made to blend. A grade
+   *  saved without it keeps the picture it was saved with. */
+  smooth?: true;
 }
 
 export interface CurvesValues {
@@ -20,6 +23,8 @@ export interface HSLValues {
   hue: number[];
   saturation: number[];
   luminance: number[];
+  /** As on the wheels. */
+  smooth?: true;
 }
 
 export interface LUTData {
@@ -61,6 +66,7 @@ export const DEFAULT_COLOR_WHEELS: ColorWheelValues = {
   shadowsLift: 0,
   midtonesGamma: 1,
   highlightsGain: 1,
+  smooth: true,
 };
 
 export const DEFAULT_CURVES: CurvesValues = {
@@ -86,7 +92,37 @@ export const DEFAULT_HSL: HSLValues = {
   hue: [0, 0, 0, 0, 0, 0, 0, 0],
   saturation: [0, 0, 0, 0, 0, 0, 0, 0],
   luminance: [0, 0, 0, 0, 0, 0, 0, 0],
+  smooth: true,
 };
+
+/** The grade to go on from: the saved one, or a fresh one when nothing is set. */
+export function wheelsToEdit(saved: ColorWheelValues | undefined): ColorWheelValues {
+  const tints = saved && [saved.shadows, saved.midtones, saved.highlights];
+  return saved && (tints!.some((c) => c.r || c.g || c.b) || saved.shadowsLift || saved.midtonesGamma !== 1 || saved.highlightsGain !== 1)
+    ? saved
+    : structuredClone(DEFAULT_COLOR_WHEELS);
+}
+export function hslToEdit(saved: HSLValues | undefined): HSLValues {
+  return saved && [saved.hue, saved.saturation, saved.luminance].some((l) => l.some(Boolean)) ? saved : structuredClone(DEFAULT_HSL);
+}
+
+/** Where each named colour sits on the wheel, in degrees: reds, oranges, yellows, greens, cyans, blues, purples, magentas. Oranges sit where skin does, so reds can change without it. */
+const HUES = [0, 22, 60, 120, 180, 240, 275, 315];
+
+/** The change for each whole degree of hue. A named colour gives way to the next smoothly. */
+function blendHues(values: number[]): Float32Array {
+  const out = new Float32Array(360);
+  for (let degree = 0; degree < 360; degree++) {
+    let i = HUES.length - 1;
+    while (HUES[i] > degree) i--;
+    const next = (i + 1) % HUES.length;
+    const across = (degree - HUES[i]) / ((next ? HUES[next] : 360) - HUES[i]);
+    const t = Math.min(1, Math.max(0, (across - 0.2) / 0.6));
+    const w = t * t * (3 - 2 * t);
+    out[degree] = values[i] * (1 - w) + values[next] * w;
+  }
+  return out;
+}
 
 // WebGL2 shaders for color grading
 
@@ -117,10 +153,25 @@ uniform vec3 u_highlights;
 uniform float u_shadowsLift;
 uniform float u_midtonesGamma;
 uniform float u_highlightsGain;
+uniform bool u_smooth;
+
+// Ranges that overlap, so nothing in the picture shows where one ends. Lift
+// moves black and leaves white, gain moves white and leaves black.
+vec3 blended(vec3 rgb, float luma) {
+ float dark = 1.0 - luma;
+ rgb += 0.25 * (u_shadows * dark * dark + u_midtones * 4.0 * luma * dark + u_highlights * luma * luma);
+ rgb += u_shadowsLift * (1.0 - rgb);
+ rgb = pow(clamp(rgb, 0.0, 1.0), vec3(1.0 / u_midtonesGamma));
+ return rgb * u_highlightsGain;
+}
 
 void main() {
  vec4 color = texture(u_texture, v_texCoord);
  float luma = dot(color.rgb, vec3(0.299, 0.587, 0.114));
+ if (u_smooth) {
+ fragColor = vec4(clamp(blended(color.rgb, luma), 0.0, 1.0), color.a);
+ return;
+ }
  float shadowWeight = 1.0 - smoothstep(0.0, 0.5, luma);
  float highlightWeight = smoothstep(0.5, 1.0, luma);
  float midtoneWeight = 1.0 - shadowWeight - highlightWeight;
@@ -455,6 +506,8 @@ export class ColorGradingEngine {
     if (liftLoc) gl.uniform1f(liftLoc, values.shadowsLift);
     if (gammaLoc) gl.uniform1f(gammaLoc, values.midtonesGamma);
     if (gainLoc) gl.uniform1f(gainLoc, values.highlightsGain);
+    const smoothLoc = shader.uniforms.get("u_smooth");
+    if (smoothLoc) gl.uniform1i(smoothLoc, values.smooth ? 1 : 0);
 
     this.setupVertexAttributes(shader);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -664,10 +717,31 @@ export class ColorGradingEngine {
     const imageData = ctx.getImageData(0, 0, image.width, image.height);
     const data = imageData.data;
 
+    const turn = blendHues(hsl.hue), strength = blendHues(hsl.saturation), light = blendHues(hsl.luminance);
+
     for (let i = 0; i < data.length; i += 4) {
       const r = data[i] / 255;
       const g = data[i + 1] / 255;
       const b = data[i + 2] / 255;
+      if (hsl.smooth) {
+        // Greys have no colour to pick, and near-greys only a noisy one.
+        const most = Math.max(r, g, b);
+        const c = Math.min(1, Math.max(0, (most - Math.min(r, g, b) - 0.02) / 0.1));
+        if (c === 0) continue;
+        const now = this.rgbToHsl(r, g, b);
+        const degree = Math.floor(now.h * 360) % 360;
+        const l = light[degree] * c, s = strength[degree] * c;
+        const out = this.hslToRgb(
+          (now.h + (turn[degree] * c) / 360 + 1) % 1,
+          Math.min(1, now.s * (1 + s)),
+          // Half way to white or black at the ends, so the shape stays visible.
+          now.l + l * 0.5 * (l > 0 ? 1 - now.l : now.l),
+        );
+        data[i] = Math.round(out.r * 255);
+        data[i + 1] = Math.round(out.g * 255);
+        data[i + 2] = Math.round(out.b * 255);
+        continue;
+      }
       const hslColor = this.rgbToHsl(r, g, b);
 
       // Determine hue range (0-7)

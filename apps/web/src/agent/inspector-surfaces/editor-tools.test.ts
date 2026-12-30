@@ -142,7 +142,7 @@ describe("markers, captions file, text animation", () => {
 
 describe("effects", () => {
   it("names the field and the allowed values", async () => {
-    expect((await run("video-effects", { op: "add", effectType: "glow" })).error).toMatch(/effectType/);
+    expect((await run("video-effects", { op: "add", effectType: "sparkle" })).error).toMatch(/effectType/);
     expect((await run("video-effects", { op: "add", effectType: "blur", params: { radius: 999 } })).error).toMatch(/params\.radius/);
     expect((await run("audio-effects", { op: "add", effect: { type: "noiseReduction" } })).error).toMatch(/effect\.type/);
     expect((await run("audio-effects", { op: "add", effect: { type: "eq" } })).error).toMatch(/effect\.params\.bands/);
@@ -159,7 +159,9 @@ describe("effects", () => {
 
   it("a preset reads back until something is changed by hand", async () => {
     await run("filter-preset", { preset: "cinematic-noir" });
-    expect(read("filter-preset")).toEqual({ preset: "cinematic-noir" });
+    expect(read("filter-preset")).toEqual({ preset: "cinematic-noir", strength: 100 });
+    await run("filter-preset", { preset: "cinematic-noir", strength: 40 });
+    expect(read("filter-preset")).toEqual({ preset: "cinematic-noir", strength: 40 });
     await run("video-effects", { op: "add", effectType: "blur", params: { radius: 9 } });
     expect(read("filter-preset")).toBeNull();
     await run("filter-preset", { preset: "none" });
