@@ -209,6 +209,21 @@ describe("beats", () => {
     for (let i = 1; i < found.length; i++) expect(Math.abs(found[i] - found[i - 1] - 60 / 90)).toBeLessThan(0.03);
   });
 
+  it("does not read a syncopated bass drum as a faster tempo", () => {
+    const step = 60 / 100 / 4;
+    const x = tone(24, 220, 0.03);
+    for (let k = 0; k * step < 24; k++) {
+      const at = Math.round(k * step * RATE);
+      const drum = [0, 3, 6, 9, 12].includes(k % 16);
+      const hat = drum || [2, 4, 8, 10, 14].includes(k % 16);
+      for (let i = 0; i < 0.08 * RATE && at + i < x.length; i++) {
+        const t = i / RATE;
+        x[at + i] += (drum ? Math.exp(-53 * t) * Math.sin(2 * Math.PI * 70 * t) : 0) + (hat ? 0.1 * Math.exp(-190 * t) * random() : 0);
+      }
+    }
+    expect(Math.abs(detectBeats([x], RATE).bpm - 100)).toBeLessThan(1);
+  });
+
   it("does not make a beat up for noise, silence or a second of sound", () => {
     const noise = Float32Array.from({ length: 20 * RATE }, () => random() * 0.2);
     expect(detectBeats([noise], RATE).confidence).toBeLessThan(0.35);

@@ -159,6 +159,23 @@ function combMean(env: Float64Array, period: number, phase: number): number {
   return c ? s / c : 0;
 }
 
+/** How well beats this far apart fit, stretch by stretch, so that a song which
+ *  drifts a little is not marked down for it. */
+function pulseFit(env: Float64Array, period: number, stretch: number): number {
+  let sum = 0;
+  let count = 0;
+  for (let from = 0; from + stretch <= env.length; from += stretch) {
+    const part = env.subarray(from, from + stretch);
+    let best = 0;
+    for (let p = period * 0.985; p <= period * 1.015; p += 0.1) {
+      for (let ph = 0; ph < p; ph += 0.5) best = Math.max(best, combMean(part, p, ph));
+    }
+    sum += best;
+    count++;
+  }
+  return count ? sum / count : 0;
+}
+
 export function trackBeats(
   samples: Float32Array,
   sampleRate: number,
@@ -193,6 +210,18 @@ export function trackBeats(
     if (score > bestScore) {
       bestScore = score;
       bestLag = L;
+    }
+  }
+  // Syncopated music can repeat most strongly every three quarters of a beat,
+  // which reads as 4/3 of the tempo. Then the slower beat fits the onsets
+  // better, and so does its half beat.
+  const slower = (bestLag * 4) / 3;
+  if (slower <= maxLag) {
+    const stretch = Math.min(env.length, Math.round(fps * 12));
+    const asRead = pulseFit(env, bestLag, stretch);
+    if (pulseFit(env, slower, stretch) > 1.18 * asRead && pulseFit(env, slower / 2, stretch) > 0.95 * asRead) {
+      bestLag = Math.round(slower);
+      for (const L of [bestLag - 1, bestLag + 1]) if (ac[L] > ac[bestLag]) bestLag = L;
     }
   }
   // Parabolic refinement around the integer peak.
