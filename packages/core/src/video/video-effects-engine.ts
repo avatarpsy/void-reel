@@ -1,4 +1,6 @@
+import { fitPicture } from "./picture-draw";
 import type { Effect } from "../types/timeline";
+import { applyChromaKey, applyMasks, type ChromaKeyParams, type MaskParams } from "./picture-effects";
 import {
   RendererFactory,
   type Renderer,
@@ -231,25 +233,6 @@ void main() {
 }
 `;
 
-const CHROMA_KEY_SHADER = `#version 300 es
-precision highp float;
-
-in vec2 v_texCoord;
-out vec4 fragColor;
-
-uniform sampler2D u_texture;
-uniform vec3 u_keyColor;
-uniform float u_tolerance;
-uniform float u_softness;
-
-void main() {
- vec4 color = texture(u_texture, v_texCoord);
- float diff = distance(color.rgb, u_keyColor);
- float alpha = smoothstep(u_tolerance - u_softness, u_tolerance + u_softness, diff);
- fragColor = vec4(color.rgb, color.a * alpha);
-}
-`;
-
 const TEMPERATURE_SHADER = `#version 300 es
 precision highp float;
 
@@ -347,6 +330,7 @@ export type FilterType =
   | "vignette"
   | "grain"
   | "chromaKey"
+  | "mask"
   | "temperature"
   | "tint"
   | "tonal";
@@ -495,7 +479,6 @@ export class VideoEffectsEngine {
     this.compileShader("sharpen", VERTEX_SHADER, SHARPEN_SHADER);
     this.compileShader("vignette", VERTEX_SHADER, VIGNETTE_SHADER);
     this.compileShader("grain", VERTEX_SHADER, GRAIN_SHADER);
-    this.compileShader("chromaKey", VERTEX_SHADER, CHROMA_KEY_SHADER);
     // Color grading shaders
     this.compileShader("temperature", VERTEX_SHADER, TEMPERATURE_SHADER);
     this.compileShader("tint", VERTEX_SHADER, TINT_SHADER);
@@ -589,9 +572,11 @@ export class VideoEffectsEngine {
     gl.deleteShader(fragmentShader);
   }
 
+  /** `project` is the frame the picture is shown in: a blur of 10 px is 10 px of it, whatever size the picture was decoded at. */
   async applyEffects(
     image: ImageBitmap,
     effects: Effect[],
+    project?: { width: number; height: number },
   ): Promise<FilterResult> {
     const startTime = performance.now();
     const enabledEffects = effects.filter((e) => e.enabled);
@@ -605,7 +590,7 @@ export class VideoEffectsEngine {
 
     // Use CPU processing (Canvas2D filters) - reliable and fast for most effects
     // WebGPU effects pipeline has rendering issues, using CPU for now
-    const result = await this.applyEffectsCPU(image, enabledEffects);
+    const result = await this.applyEffectsCPU(image, enabledEffects, project ? image.width / fitPicture(image.width, image.height, project.width, project.height).width : 1);
     return {
       image: result,
       processingTime: performance.now() - startTime,
@@ -906,27 +891,6 @@ export class VideoEffectsEngine {
         if (timeLoc) gl.uniform1f(timeLoc, performance.now() / 1000);
         break;
       }
-      case "chromaKey": {
-        const keyColorLoc = shader.uniforms.get("u_keyColor");
-        const toleranceLoc = shader.uniforms.get("u_tolerance");
-        const softnessLoc = shader.uniforms.get("u_softness");
-        const keyColor = params.keyColor as
-          | { r: number; g: number; b: number }
-          | undefined;
-        if (keyColorLoc) {
-          gl.uniform3f(
-            keyColorLoc,
-            keyColor?.r ?? 0,
-            keyColor?.g ?? 1,
-            keyColor?.b ?? 0,
-          );
-        }
-        if (toleranceLoc)
-          gl.uniform1f(toleranceLoc, (params.tolerance as number) || 0.3);
-        if (softnessLoc)
-          gl.uniform1f(softnessLoc, (params.edgeSoftness as number) || 0.1);
-        break;
-      }
       // Color grading filters
       case "temperature": {
         const tempLoc = shader.uniforms.get("u_temperature");
@@ -965,16 +929,23 @@ export class VideoEffectsEngine {
   private async applyEffectsCPU(
     image: ImageBitmap,
     effects: Effect[],
+    pixel = 1,
   ): Promise<ImageBitmap> {
     const canvas = new OffscreenCanvas(image.width, image.height);
     const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+
+    // The green screen reads the clip's own colours, so it comes before every
+    // look. Masks come last: a blur must not eat into their edge.
+    const source = this.cutOut(image, effects.filter((e) => e.type === "chromaKey"));
+    const masks = effects.filter((e) => e.type === "mask");
 
     const cssFilters: string[] = [];
     const pixelEffects: Effect[] = [];
 
     // Categorize effects: CSS-compatible vs pixel-level
     for (const effect of effects) {
-      const filterString = this.buildCSSFilter(effect);
+      if (effect.type === "chromaKey" || effect.type === "mask") continue;
+      const filterString = this.buildCSSFilter(effect, pixel);
       if (filterString) {
         // Simple effects that canvas.ctx.filter supports natively
         cssFilters.push(filterString);
@@ -987,10 +958,10 @@ export class VideoEffectsEngine {
     // Apply CSS filters efficiently in one drawImage call
     if (cssFilters.length > 0) {
       ctx.filter = cssFilters.join(" ");
-      ctx.drawImage(image, 0, 0);
+      ctx.drawImage(source, 0, 0);
       ctx.filter = "none";
     } else {
-      ctx.drawImage(image, 0, 0);
+      ctx.drawImage(source, 0, 0);
     }
 
     // Apply pixel-level effects sequentially (each modifies getImageData/putImageData)
@@ -1003,7 +974,21 @@ export class VideoEffectsEngine {
       );
     }
 
+    if (masks.length > 0) {
+      applyMasks(ctx, canvas.width, canvas.height, masks.map((e) => e.params as unknown as MaskParams));
+    }
+
     return createImageBitmap(canvas);
+  }
+
+  private cutOut(image: ImageBitmap, keys: Effect[]): ImageBitmap | OffscreenCanvas {
+    if (keys.length === 0) return image;
+    const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(image, 0, 0);
+    const frame = ctx.getImageData(0, 0, image.width, image.height);
+    for (const key of keys) applyChromaKey(frame.data, image.width, image.height, key.params as ChromaKeyParams);
+    ctx.putImageData(frame, 0, 0);
+    return ctx.canvas;
   }
 
   private async applyEffectPixelLevel(
@@ -1032,20 +1017,6 @@ export class VideoEffectsEngine {
       case "grain": {
         const grainAmount = (params.amount as number) || 0.1;
         this.applyGrain(data, grainAmount);
-        break;
-      }
-      case "chromaKey": {
-        const keyColor = params.keyColor as
-          | { r: number; g: number; b: number }
-          | undefined;
-        const tolerance = (params.tolerance as number) || 0.3;
-        const softness = (params.edgeSoftness as number) || 0.1;
-        this.applyChromaKey(
-          data,
-          keyColor || { r: 0, g: 1, b: 0 },
-          tolerance,
-          softness,
-        );
         break;
       }
       // Color grading filters
@@ -1156,33 +1127,6 @@ export class VideoEffectsEngine {
     }
   }
 
-  private applyChromaKey(
-    data: Uint8ClampedArray,
-    keyColor: { r: number; g: number; b: number },
-    tolerance: number,
-    softness: number,
-  ): void {
-    const keyR = keyColor.r * 255;
-    const keyG = keyColor.g * 255;
-    const keyB = keyColor.b * 255;
-    const tolDist = tolerance * 441.67; // sqrt(255^2 * 3)
-    const softDist = softness * 441.67;
-
-    for (let i = 0; i < data.length; i += 4) {
-      const dr = data[i] - keyR;
-      const dg = data[i + 1] - keyG;
-      const db = data[i + 2] - keyB;
-      const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-
-      const alpha = this.smoothstep(
-        tolDist - softDist,
-        tolDist + softDist,
-        dist,
-      );
-      data[i + 3] = Math.round(data[i + 3] * alpha);
-    }
-  }
-
   private applyTemperature(data: Uint8ClampedArray, temperature: number): void {
     const normalizedTemp = temperature / 100;
 
@@ -1254,7 +1198,7 @@ export class VideoEffectsEngine {
     }
   }
 
-  private buildCSSFilter(effect: Effect): string {
+  private buildCSSFilter(effect: Effect, pixel = 1): string {
     const params = effect.params as Record<string, number>;
 
     switch (effect.type) {
@@ -1273,7 +1217,7 @@ export class VideoEffectsEngine {
       case "hue":
         return `hue-rotate(${params.rotation ?? 0}deg)`;
       case "blur":
-        return `blur(${params.radius ?? 0}px)`;
+        return `blur(${(params.radius ?? 0) * pixel}px)`;
       default:
         return "";
     }
@@ -1351,6 +1295,7 @@ export class VideoEffectsEngine {
       "vignette",
       "grain",
       "chromaKey",
+      "mask",
       "temperature",
       "tint",
       "tonal",

@@ -487,3 +487,8 @@ export function initializeSpeedEngine(
   speedEngineInstance = new SpeedEngine(animationEngine);
   return speedEngineInstance;
 }
+
+/** The moment of its source a clip shows `localTime` seconds after its start. */
+export function clipSourceTime(clip: { id: string; inPoint?: number }, localTime: number): number {
+  return (clip.inPoint ?? 0) + getSpeedEngine().getSourceTimeAtPlaybackTime(clip.id, localTime);
+}

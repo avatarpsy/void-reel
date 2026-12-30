@@ -17,6 +17,7 @@
   "graphics": {"required":["op"],"fields":["clipId","cornerRadius","duration","emoji","entry","exit","fill","innerRadius","op","opacity","points","position","rotation","scale","shape","startTime","stroke","svg","tint"]},
   "keyframes": {"required":[],"fields":["keyframes","opacity","position","rotation","scale"]},
   "markers": {"required":["op"],"fields":["color","label","markerId","op","time"]},
+  "mask": {"required":[],"fields":["expansion","feather","height","inverted","maskId","op","opacity","path","points","rotation","shape","width","x","y"]},
   "sequences": {"required":["op"],"fields":["clipIds","name","op","sequenceId"]},
   "speed": {"required":[],"fields":["affectLinkedAudio","ramp","reversed","speed"]},
   "text-animation": {"required":["preset"],"fields":["inSec","outSec","preset"]},

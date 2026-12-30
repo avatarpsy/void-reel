@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo, useEffect } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Square,
   Circle,
@@ -14,24 +14,27 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Slider } from "@openreel/ui";
-import { useEngineStore } from "../../../stores/engine-store";
+import type { MaskParams, MaskShape } from "@openreel/core";
+import { asUndoStep } from "../../../services/clip-engine-state";
+import {
+  addMask, masksOf, onNextPreviewStroke, polygonMask, removeMask, toClipFrame, updateMask, type ClipMask,
+} from "../../../services/picture-tools";
 import { useProjectStore } from "../../../stores/project-store";
-import type { Mask, MaskShape } from "@openreel/core";
 
 interface MaskSectionProps {
   clipId: string;
 }
 
-type MaskShapeType = "rectangle" | "ellipse" | "polygon";
-
-const MASK_SHAPES: { id: MaskShapeType; name: string; icon: LucideIcon }[] = [
+const MASK_SHAPES: { id: MaskShape; name: string; icon: LucideIcon }[] = [
   { id: "rectangle", name: "Rectangle", icon: Square },
   { id: "ellipse", name: "Ellipse", icon: Circle },
   { id: "polygon", name: "Polygon", icon: Pentagon },
 ];
 
 const MaskItem: React.FC<{
-  mask: Mask;
+  mask: ClipMask;
+  /** Pixels on the frame's shorter side: what the sliders count in. */
+  short: number;
   isSelected: boolean;
   isExpanded: boolean;
   onSelect: () => void;
@@ -44,6 +47,7 @@ const MaskItem: React.FC<{
   onToggleInvert: () => void;
 }> = ({
   mask,
+  short,
   isSelected,
   isExpanded,
   onSelect,
@@ -55,7 +59,7 @@ const MaskItem: React.FC<{
   onUpdateOpacity,
   onToggleInvert,
 }) => {
-  const maskTypeIcon = mask.type === "shape" ? Square : Pen;
+  const maskTypeIcon = mask.drawn ? Pen : Square;
   const MaskIcon = maskTypeIcon;
 
   return (
@@ -83,7 +87,7 @@ const MaskItem: React.FC<{
         </button>
         <MaskIcon size={12} className="text-primary" />
         <span className="flex-1 text-left text-[10px] font-medium text-text-primary">
-          {mask.type === "shape" ? "Shape Mask" : "Drawn Mask"}
+          {mask.drawn ? "Drawn Mask" : "Shape Mask"}
         </span>
         <button
           onClick={(e) => {
@@ -127,14 +131,14 @@ const MaskItem: React.FC<{
             <div className="flex items-center justify-between">
               <label className="text-[9px] text-text-muted">Feathering</label>
               <span className="text-[9px] text-text-secondary">
-                {mask.feathering}px
+                {Math.round(mask.feather * short)}px
               </span>
             </div>
             <Slider
               min={0}
               max={100}
               step={1}
-              value={[mask.feathering]}
+              value={[Math.round(mask.feather * short)]}
               onValueChange={(value) => onUpdateFeathering(value[0])}
             />
           </div>
@@ -143,14 +147,14 @@ const MaskItem: React.FC<{
             <div className="flex items-center justify-between">
               <label className="text-[9px] text-text-muted">Expansion</label>
               <span className="text-[9px] text-text-secondary">
-                {mask.expansion}px
+                {Math.round(mask.expansion * short)}px
               </span>
             </div>
             <Slider
               min={-100}
               max={100}
               step={1}
-              value={[mask.expansion]}
+              value={[Math.round(mask.expansion * short)]}
               onValueChange={(value) => onUpdateExpansion(value[0])}
             />
           </div>
@@ -184,8 +188,8 @@ const MaskItem: React.FC<{
               {mask.inverted ? "Inverted" : "Invert"}
             </button>
             <span className="text-[8px] text-text-muted">
-              {mask.keyframes.length > 0
-                ? `${mask.keyframes.length} keyframes`
+              {mask.motion?.length
+                ? `${mask.motion.length} keyframes`
                 : "No keyframes"}
             </span>
           </div>
@@ -195,143 +199,51 @@ const MaskItem: React.FC<{
   );
 };
 
+const NEW_MASKS: Record<MaskShape, Partial<MaskParams>> = {
+  rectangle: { shape: "rectangle" },
+  ellipse: { shape: "ellipse" },
+  polygon: polygonMask([{ x: 0.5, y: 0.2 }, { x: 0.8, y: 0.5 }, { x: 0.5, y: 0.8 }, { x: 0.2, y: 0.5 }]),
+};
+
 export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
-  const getMaskEngine = useEngineStore((state) => state.getMaskEngine);
+  const project = useProjectStore((state) => state.project);
+  const { width, height } = project.settings;
+  const short = Math.min(width, height);
+  const masks = masksOf(clipId);
   const [selectedMaskId, setSelectedMaskId] = useState<string | null>(null);
   const [expandedMasks, setExpandedMasks] = useState<Set<string>>(new Set());
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [maskEngine, setMaskEngine] =
-    useState<import("@openreel/core").MaskEngine | null>(null);
+  const [isDrawing, setIsDrawing] = useState(false);
+  const stopDrawing = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDrawing.current?.(), [clipId]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const loadEngine = async () => {
-      const engine = await getMaskEngine();
-      if (!cancelled) {
-        setMaskEngine(engine);
-      }
+  const add = (params: Partial<MaskParams>) => {
+    const id = asUndoStep(clipId, "Add mask", () => addMask(clipId, params));
+    if (!id) return;
+    setSelectedMaskId(id);
+    setExpandedMasks((prev) => new Set([...prev, id]));
+  };
+  const change = (mask: ClipMask, params: Partial<MaskParams>) =>
+    asUndoStep(clipId, "Change mask", () => updateMask(clipId, mask.id, params));
+  const remove = (ids: string[]) =>
+    asUndoStep(clipId, "Delete mask", () => ids.forEach((id) => removeMask(clipId, id)));
+
+  /** The next line drawn on the preview, closed, is the mask. */
+  const drawFreehand = () => {
+    if (stopDrawing.current) return stopDrawing.current();
+    const cancel = onNextPreviewStroke((line) => {
+      end();
+      const clip = useProjectStore.getState().getClip(clipId);
+      const corners = clip ? line.map((p) => toClipFrame(clip, p, width, height)) : [];
+      if (corners.length > 5) add({ ...polygonMask(corners), drawn: true });
+    });
+    const end = () => {
+      cancel();
+      stopDrawing.current = null;
+      setIsDrawing(false);
     };
-    loadEngine();
-    return () => {
-      cancelled = true;
-    };
-  }, [getMaskEngine]);
-
-  const masks = useMemo(() => {
-    if (!maskEngine) return [];
-    return maskEngine.getMasksForClip(clipId);
-  }, [maskEngine, clipId, refreshKey]);
-
-  const triggerRefresh = useCallback(() => {
-    setRefreshKey((k) => k + 1);
-    useProjectStore.setState((state) => ({
-      project: { ...state.project, modifiedAt: Date.now() },
-    }));
-  }, []);
-
-  const handleAddShapeMask = useCallback(
-    (shapeType: MaskShapeType) => {
-      if (!maskEngine) return;
-
-      const shapes: Record<MaskShapeType, MaskShape> = {
-        rectangle: {
-          type: "rectangle",
-          x: 0.25,
-          y: 0.25,
-          width: 0.5,
-          height: 0.5,
-        },
-        ellipse: { type: "ellipse", cx: 0.5, cy: 0.5, rx: 0.25, ry: 0.25 },
-        polygon: {
-          type: "polygon",
-          points: [
-            { x: 0.5, y: 0.2 },
-            { x: 0.8, y: 0.5 },
-            { x: 0.5, y: 0.8 },
-            { x: 0.2, y: 0.5 },
-          ],
-        },
-      };
-
-      const mask = maskEngine.createShapeMask(clipId, shapes[shapeType]);
-      setSelectedMaskId(mask.id);
-      setExpandedMasks((prev) => new Set([...prev, mask.id]));
-      triggerRefresh();
-    },
-    [maskEngine, clipId, triggerRefresh],
-  );
-
-  const handleDeleteMask = useCallback(
-    (maskId: string) => {
-      if (!maskEngine) return;
-      maskEngine.deleteMask(maskId);
-      if (selectedMaskId === maskId) {
-        setSelectedMaskId(null);
-      }
-      setExpandedMasks((prev) => {
-        const next = new Set(prev);
-        next.delete(maskId);
-        return next;
-      });
-      triggerRefresh();
-    },
-    [maskEngine, selectedMaskId, triggerRefresh],
-  );
-
-  const handleDuplicateMask = useCallback(
-    (mask: Mask) => {
-      if (!maskEngine) return;
-      const newMask = maskEngine.createDrawnMask(clipId, { ...mask.path });
-      maskEngine.setFeathering(newMask.id, mask.feathering);
-      maskEngine.setExpansion(newMask.id, mask.expansion);
-      maskEngine.setInverted(newMask.id, mask.inverted);
-      setSelectedMaskId(newMask.id);
-      triggerRefresh();
-    },
-    [maskEngine, clipId, triggerRefresh],
-  );
-
-  const handleUpdateFeathering = useCallback(
-    (maskId: string, value: number) => {
-      if (!maskEngine) return;
-      maskEngine.setFeathering(maskId, value);
-      triggerRefresh();
-    },
-    [maskEngine, triggerRefresh],
-  );
-
-  const handleUpdateExpansion = useCallback(
-    (maskId: string, value: number) => {
-      if (!maskEngine) return;
-      maskEngine.setExpansion(maskId, value);
-      triggerRefresh();
-    },
-    [maskEngine, triggerRefresh],
-  );
-
-  const handleUpdateOpacity = useCallback(
-    (maskId: string, _value: number) => {
-      if (!maskEngine) return;
-      const mask = maskEngine.getMask(maskId);
-      if (mask) {
-        maskEngine.updateMaskPath(maskId, mask.path);
-        triggerRefresh();
-      }
-    },
-    [maskEngine, triggerRefresh],
-  );
-
-  const handleToggleInvert = useCallback(
-    (maskId: string) => {
-      if (!maskEngine) return;
-      const mask = maskEngine.getMask(maskId);
-      if (mask) {
-        maskEngine.setInverted(maskId, !mask.inverted);
-        triggerRefresh();
-      }
-    },
-    [maskEngine, triggerRefresh],
-  );
+    stopDrawing.current = end;
+    setIsDrawing(true);
+  };
 
   const toggleMaskExpanded = (maskId: string) => {
     setExpandedMasks((prev) => {
@@ -344,16 +256,6 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
       return next;
     });
   };
-
-  const handleResetMasks = useCallback(() => {
-    if (!maskEngine) return;
-    for (const mask of masks) {
-      maskEngine.deleteMask(mask.id);
-    }
-    setSelectedMaskId(null);
-    setExpandedMasks(new Set());
-    triggerRefresh();
-  }, [maskEngine, masks, triggerRefresh]);
 
   return (
     <div className="space-y-3">
@@ -381,7 +283,7 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
             return (
               <button
                 key={shape.id}
-                onClick={() => handleAddShapeMask(shape.id)}
+                onClick={() => add(NEW_MASKS[shape.id])}
                 className="flex flex-col items-center gap-1 p-2 rounded-lg bg-background-tertiary hover:bg-primary/20 border border-transparent hover:border-primary/30 transition-colors"
                 title={shape.name}
               >
@@ -391,9 +293,11 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
             );
           })}
           <button
-            onClick={() => {}}
-            className="flex flex-col items-center gap-1 p-2 rounded-lg bg-background-tertiary hover:bg-primary/20 border border-transparent hover:border-primary/30 transition-colors"
-            title="Draw Freehand"
+            onClick={drawFreehand}
+            className={`flex flex-col items-center gap-1 p-2 rounded-lg hover:bg-primary/20 border hover:border-primary/30 transition-colors ${
+              isDrawing ? "bg-primary/20 border-primary/30" : "bg-background-tertiary border-transparent"
+            }`}
+            title={isDrawing ? "Draw around the part to keep, on the preview" : "Draw Freehand"}
           >
             <Pen size={14} className="text-text-secondary" />
             <span className="text-[8px] text-text-muted">Freehand</span>
@@ -408,7 +312,7 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
               Masks ({masks.length})
             </span>
             <button
-              onClick={handleResetMasks}
+              onClick={() => remove(masks.map((m) => m.id))}
               className="flex items-center gap-1 px-2 py-1 text-[9px] text-red-400 hover:bg-red-400/10 rounded transition-colors"
             >
               <RefreshCw size={10} />
@@ -421,16 +325,20 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
               <MaskItem
                 key={mask.id}
                 mask={mask}
+                short={short}
                 isSelected={selectedMaskId === mask.id}
                 isExpanded={expandedMasks.has(mask.id)}
                 onSelect={() => setSelectedMaskId(mask.id)}
                 onToggleExpand={() => toggleMaskExpanded(mask.id)}
-                onDelete={() => handleDeleteMask(mask.id)}
-                onDuplicate={() => handleDuplicateMask(mask)}
-                onUpdateFeathering={(v) => handleUpdateFeathering(mask.id, v)}
-                onUpdateExpansion={(v) => handleUpdateExpansion(mask.id, v)}
-                onUpdateOpacity={(v) => handleUpdateOpacity(mask.id, v)}
-                onToggleInvert={() => handleToggleInvert(mask.id)}
+                onDelete={() => remove([mask.id])}
+                onDuplicate={() => {
+                  const { id: _, ...params } = mask;
+                  add(params);
+                }}
+                onUpdateFeathering={(px) => change(mask, { feather: px / short })}
+                onUpdateExpansion={(px) => change(mask, { expansion: px / short })}
+                onUpdateOpacity={(opacity) => change(mask, { opacity })}
+                onToggleInvert={() => change(mask, { inverted: !mask.inverted })}
               />
             ))}
           </div>

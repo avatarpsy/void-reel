@@ -1,3 +1,4 @@
+import { decodeSize } from "../video/picture-draw";
 import type {
   MediaTrackInfo,
   ThumbnailResult,
@@ -217,6 +218,8 @@ class ExportFrameCursor {
   }
 }
 
+type FrameSize = { width: number; height: number };
+
 export class ExportFrameDecoder {
   private input: MediaBunnyInput | null = null;
   private videoTrack: InputVideoTrack | null = null;
@@ -228,15 +231,15 @@ export class ExportFrameDecoder {
   private queue: Promise<unknown> = Promise.resolve();
   private mediabunny: typeof import("mediabunny");
   private file: File | Blob;
-  private width?: number;
+  private frame?: FrameSize;
   private initialized = false;
   /** The engine's count of frame requests when this file was last asked for (what idleness is measured in). */
   request = 0;
 
-  constructor(mediabunny: typeof import("mediabunny"), file: File | Blob, width?: number) {
+  constructor(mediabunny: typeof import("mediabunny"), file: File | Blob, frame?: FrameSize) {
     this.mediabunny = mediabunny;
     this.file = file;
-    this.width = width;
+    this.frame = frame;
   }
 
   async initialize(): Promise<boolean> {
@@ -262,11 +265,8 @@ export class ExportFrameDecoder {
     }
 
     const sinkOptions: Record<string, unknown> = { poolSize: 4 };
-    if (this.width) {
-      const aspectRatio = videoTrack.displayHeight / videoTrack.displayWidth;
-      sinkOptions.width = this.width;
-      sinkOptions.height = Math.round(this.width * aspectRatio);
-      sinkOptions.fit = "contain";
+    if (this.frame) {
+      Object.assign(sinkOptions, decodeSize(videoTrack.displayWidth, videoTrack.displayHeight, this.frame), { fit: "fill" });
     }
 
     sinkOptions.alpha = await Promise.resolve((videoTrack as any).canBeTransparent?.()).then((v) => v === true, () => false);
@@ -417,7 +417,7 @@ export class MediaBunnyEngine {
     return this.frameCache.size;
   }
 
-  async createExportDecoder(mediaId: string, file: File | Blob, width?: number): Promise<ExportFrameDecoder | null> {
+  async createExportDecoder(mediaId: string, file: File | Blob, frame?: FrameSize): Promise<ExportFrameDecoder | null> {
     this.ensureInitialized();
 
     const existing = this.exportDecoders.get(mediaId);
@@ -425,7 +425,7 @@ export class MediaBunnyEngine {
       return existing;
     }
 
-    const decoder = new ExportFrameDecoder(this.mediabunny!, file, width);
+    const decoder = new ExportFrameDecoder(this.mediabunny!, file, frame);
     const success = await decoder.initialize();
     if (!success) {
       return null;
@@ -811,12 +811,12 @@ export class MediaBunnyEngine {
   async getFrameAtTime(
     file: File | Blob,
     timestamp: number,
-    width?: number,
+    frame?: FrameSize,
   ): Promise<VideoFrameResult | null> {
     this.ensureInitialized();
     const { CanvasSink } = this.mediabunny!;
     const fileName = "name" in file ? file.name : "blob";
-    const cacheKey = `${fileName}-${file.size}-${timestamp}-${width || "auto"}`;
+    const cacheKey = `${fileName}-${file.size}-${timestamp}-${frame ? `${frame.width}x${frame.height}` : "auto"}`;
     const cached = this.frameCache.get(cacheKey);
     if (cached) {
       cached.lastAccessed = Date.now();
@@ -843,11 +843,8 @@ export class MediaBunnyEngine {
       }
 
       const sinkOptions: Record<string, unknown> = { poolSize: 1 };
-      if (width) {
-        const aspectRatio = videoTrack.displayHeight / videoTrack.displayWidth;
-        sinkOptions.width = width;
-        sinkOptions.height = Math.round(width * aspectRatio);
-        sinkOptions.fit = "contain";
+      if (frame) {
+        Object.assign(sinkOptions, decodeSize(videoTrack.displayWidth, videoTrack.displayHeight, frame), { fit: "fill" });
       }
 
       sinkOptions.alpha = await Promise.resolve((videoTrack as any).canBeTransparent?.()).then((v) => v === true, () => false);

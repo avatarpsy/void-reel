@@ -27,7 +27,7 @@ import type {
   FilterDefinition,
   PreloadRequest,
 } from "./types";
-import { getSpeedEngine } from "./speed-engine";
+import { clipSourceTime } from "./speed-engine";
 import { TransitionEngine } from "./transition-engine";
 import { blendOpacityOf, drawBlended } from "./layer-blend";
 import {
@@ -40,7 +40,7 @@ import {
 } from "./frame-ring-buffer";
 import { GPUCompositor, initializeGPUCompositor } from "./gpu-compositor";
 import { getRendererFactory, type Renderer } from "./renderer-factory";
-import { keyframeEngine } from "./keyframe-engine";
+import { animateTransform, decodeSize, drawPicture } from "./picture-draw";
 import { animateEffects } from "./animated-effects";
 import {
   type GifFrameCache,
@@ -448,7 +448,7 @@ export class VideoEngine {
     blob: Blob,
     time: number,
     width: number,
-    _height: number,
+    height: number,
     mediaId?: string,
   ): Promise<ImageBitmap | null> {
     try {
@@ -467,7 +467,7 @@ export class VideoEngine {
         }
       }
 
-      const result = await mediaEngine.getFrameAtTime(blob, time, width);
+      const result = await mediaEngine.getFrameAtTime(blob, time, { width, height });
       if (result?.canvas) {
         return createImageBitmap(result.canvas);
       }
@@ -533,38 +533,21 @@ export class VideoEngine {
       }, 3000);
     });
 
+    const size = decodeSize(video.videoWidth, video.videoHeight, { width, height });
     if (
       !this.decodeCanvas ||
-      this.decodeCanvas.width !== width ||
-      this.decodeCanvas.height !== height
+      this.decodeCanvas.width !== size.width ||
+      this.decodeCanvas.height !== size.height
     ) {
-      this.decodeCanvas = new OffscreenCanvas(width, height);
+      this.decodeCanvas = new OffscreenCanvas(size.width, size.height);
       this.decodeCtx = this.decodeCanvas.getContext("2d") as OffscreenCanvasRenderingContext2D;
     }
     const ctx = this.decodeCtx!;
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-
-    const videoAspect = video.videoWidth / video.videoHeight;
-    const canvasAspect = width / height;
-    let drawWidth: number, drawHeight: number, drawX: number, drawY: number;
-
-    if (videoAspect > canvasAspect) {
-      drawWidth = width;
-      drawHeight = width / videoAspect;
-      drawX = 0;
-      drawY = (height - drawHeight) / 2;
-    } else {
-      drawHeight = height;
-      drawWidth = height * videoAspect;
-      drawX = (width - drawWidth) / 2;
-      drawY = 0;
-    }
-
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(video, drawX, drawY, drawWidth, drawHeight);
+    ctx.clearRect(0, 0, size.width, size.height);
+    ctx.drawImage(video, 0, 0, size.width, size.height);
 
     return createImageBitmap(this.decodeCanvas);
   }
@@ -612,9 +595,6 @@ export class VideoEngine {
     const { timeline, settings } = project;
     const width = targetWidth ?? settings.width;
     const height = targetHeight ?? settings.height;
-
-    const scaleX = width / settings.width;
-    const scaleY = height / settings.height;
 
     // Overlays come from the live engines — EXCEPT for a project that carries
     // its own (a nested sequence's inside, or the master folded back while a
@@ -723,7 +703,7 @@ export class VideoEngine {
           const bitmapFromCache = resolved.fromCache;
 
           if (bitmap) {
-            const pose = this.poseAt(clip, clipInfo, time, settings, scaleX, scaleY);
+            const pose = this.poseAt(clip, clipInfo, time, settings);
 
             let processedBitmap = bitmap;
             // The effects at THIS moment: `effect.*` keyframes were worked out
@@ -746,6 +726,7 @@ export class VideoEngine {
                 const effectsResult = await this.effectsEngine.applyEffects(
                   bitmap,
                   clipInfo.effects,
+                  settings,
                 );
                 processedBitmap = effectsResult.image;
               } catch (error) {
@@ -762,9 +743,7 @@ export class VideoEngine {
               ctx,
               processedBitmap,
               pose,
-              pose.opacity,
-              width,
-              height,
+              settings,
               clip.blendMode,
             );
 
@@ -838,7 +817,7 @@ export class VideoEngine {
   }
 
   /**
-   * Where a clip sits at `time`, in output pixels: its keyframed transform with
+   * Where a clip sits at `time`, in project pixels: its keyframed transform with
    * its emphasis move and its blend opacity on top. The one answer for a clip
    * on its own and for a clip inside a transition.
    */
@@ -847,8 +826,6 @@ export class VideoEngine {
     clipInfo: VideoClipRenderInfo,
     time: number,
     settings: Project["settings"],
-    scaleX: number,
-    scaleY: number,
   ): Transform {
     let t = clipInfo.transform;
     const emphasis = clip.emphasisAnimation as EmphasisAnimation | undefined;
@@ -865,27 +842,19 @@ export class VideoEngine {
         rotation: t.rotation + e.rotation,
       };
     }
-    return {
-      ...t,
-      opacity: t.opacity * blendOpacityOf(clip),
-      position: { x: t.position.x * scaleX, y: t.position.y * scaleY },
-      scale: { x: t.scale.x * scaleX, y: t.scale.y * scaleY },
-    };
+    return { ...t, opacity: t.opacity * blendOpacityOf(clip) };
   }
 
   /** The clip's picture as it stands on the frame, for a transition to blend.
    *  Blending the bare picture made a scaled, cropped or moved shot jump to
    *  full frame for the length of the transition. */
-  private poseFrame(bitmap: ImageBitmap, pose: Transform, width: number, height: number): ImageBitmap {
-    const plain =
-      bitmap.width === width && bitmap.height === height && pose.opacity === 1 && pose.rotation === 0 &&
-      pose.scale.x === 1 && pose.scale.y === 1 && pose.position.x === 0 && pose.position.y === 0 &&
-      pose.anchor.x === 0.5 && pose.anchor.y === 0.5 && !pose.crop && !pose.borderRadius;
-    if (plain) return bitmap;
+  private poseFrame(
+    bitmap: ImageBitmap, pose: Transform, width: number, height: number, project: Project["settings"],
+  ): ImageBitmap {
     const canvas = new OffscreenCanvas(width, height);
     const ctx = canvas.getContext("2d")!;
     ctx.imageSmoothingQuality = "high";
-    this.drawFrameToContext(ctx, bitmap, pose, pose.opacity, width, height);
+    this.drawFrameToContext(ctx, bitmap, pose, project);
     return canvas.transferToImageBitmap();
   }
 
@@ -893,95 +862,13 @@ export class VideoEngine {
     ctx: OffscreenCanvasRenderingContext2D,
     frame: ImageBitmap,
     transform: Transform,
-    opacity: number,
-    canvasWidth: number,
-    canvasHeight: number,
-    /**
-     * HOW THIS CLIP MEETS WHAT IS ALREADY ON THE CANVAS.
-     *
-     * ── WHY EXPORT HAD TO LEARN THIS ─────────────────────────────────────────
-     * `Clip.blendMode` has existed on the type for a long time and the PREVIEW
-     * has always honoured it (`drawFrameWithTransform` in canvas-renderers).
-     * This path — the one that writes the actual MP4 — did not read it at all,
-     * so a clip set to `screen` composited correctly on screen and painted
-     * NORMAL in the render. That is the "captions show in preview but not in
-     * export" class of bug that `compositeTracksToCtx` was written to end, and
-     * a blend mode is the one place it bites hardest: an overlay whose
-     * transparent areas arrive as black looks right while you edit and covers
-     * the picture in the file you ship.
-     *
-     * Reuses `getCanvasBlendMode`, which already maps the whole `BlendMode`
-     * vocabulary and already falls back to `source-over`. Undefined stays
-     * `normal`, so every existing clip draws exactly as it did.
-     */
+    project: { width: number; height: number },
     blendMode?: BlendMode,
   ): void {
     ctx.save();
-    ctx.globalCompositeOperation = this.getCanvasBlendMode(blendMode ?? "normal");
-    ctx.globalAlpha = opacity;
-    const centerX = canvasWidth / 2;
-    const centerY = canvasHeight / 2;
-
-    ctx.translate(
-      centerX + transform.position.x,
-      centerY + transform.position.y,
-    );
-
-    ctx.rotate((transform.rotation * Math.PI) / 180);
-    ctx.scale(transform.scale.x, transform.scale.y);
-
-    if (transform.crop) {
-      const sx = transform.crop.x * frame.width;
-      const sy = transform.crop.y * frame.height;
-      const sWidth = transform.crop.width * frame.width;
-      const sHeight = transform.crop.height * frame.height;
-
-      const croppedAspect = sWidth / sHeight;
-      const canvasAspect = canvasWidth / canvasHeight;
-
-      let cropDrawWidth: number;
-      let cropDrawHeight: number;
-
-      if (croppedAspect > canvasAspect) {
-        cropDrawWidth = canvasWidth;
-        cropDrawHeight = canvasWidth / croppedAspect;
-      } else {
-        cropDrawHeight = canvasHeight;
-        cropDrawWidth = canvasHeight * croppedAspect;
-      }
-
-      const cropDrawX = -cropDrawWidth * transform.anchor.x;
-      const cropDrawY = -cropDrawHeight * transform.anchor.y;
-
-      this.roundCorners(ctx, transform.borderRadius, cropDrawX, cropDrawY, cropDrawWidth, cropDrawHeight);
-      ctx.drawImage(
-        frame,
-        sx,
-        sy,
-        sWidth,
-        sHeight,
-        cropDrawX,
-        cropDrawY,
-        cropDrawWidth,
-        cropDrawHeight,
-      );
-    } else {
-      const drawX = -frame.width * transform.anchor.x;
-      const drawY = -frame.height * transform.anchor.y;
-      this.roundCorners(ctx, transform.borderRadius, drawX, drawY, frame.width, frame.height);
-      ctx.drawImage(frame, drawX, drawY);
-    }
-
+    ctx.scale(ctx.canvas.width / project.width, ctx.canvas.height / project.height);
+    drawPicture(ctx, frame, transform, project.width, project.height, this.getCanvasBlendMode(blendMode ?? "normal"));
     ctx.restore();
-  }
-
-  private roundCorners(
-    ctx: OffscreenCanvasRenderingContext2D, radius: number | undefined, x: number, y: number, w: number, h: number,
-  ): void {
-    if (!radius) return;
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, Math.min(radius, w / 2, h / 2));
-    ctx.clip();
   }
 
   private getActiveTextClips(timeline: Timeline, time: number, own?: TextClip[]): TextClip[] {
@@ -1485,17 +1372,15 @@ export class VideoEngine {
 
       const { settings } = project;
       const pose = (clip: Clip, info: VideoClipRenderInfo, at: number, own: ImageBitmap, image: ImageBitmap) => {
-        const posed = this.poseFrame(
-          image, this.poseAt(clip, info, at, settings, width / settings.width, height / settings.height), width, height,
-        );
+        const posed = this.poseFrame(image, this.poseAt(clip, info, at, settings), width, height, settings);
         if (posed !== image && image !== own) image.close();
         return posed;
       };
       processedA = pose(clipA, infoA, time, resolvedA.bitmap,
-        await this.applyClipEffectsForTransition(clipA, resolvedA.bitmap, width, height, time));
+        await this.applyClipEffectsForTransition(clipA, resolvedA.bitmap, width, height, time, settings));
       processedB = resolvedB
         ? pose(clipB!, infoB!, tB, resolvedB.bitmap,
-            await this.applyClipEffectsForTransition(clipB!, resolvedB.bitmap, width, height, time))
+            await this.applyClipEffectsForTransition(clipB!, resolvedB.bitmap, width, height, time, settings))
         : edgeFrame!;
 
       if (
@@ -1557,6 +1442,7 @@ export class VideoEngine {
     width: number,
     height: number,
     time: number,
+    project: { width: number; height: number },
   ): Promise<ImageBitmap> {
     const effects = this.getAnimatedEffects(clip, time - clip.startTime);
     if (effects.length === 0) return this.applyColorGrade(clip.id, bitmap, bitmap);
@@ -1567,7 +1453,7 @@ export class VideoEngine {
         });
         await this.effectsEngine.initialize();
       }
-      const r = await this.effectsEngine.applyEffects(bitmap, effects);
+      const r = await this.effectsEngine.applyEffects(bitmap, effects, project);
       return this.applyColorGrade(clip.id, r.image, bitmap);
     } catch {
       return bitmap;
@@ -1590,12 +1476,9 @@ export class VideoEngine {
   private createClipRenderInfo(clip: Clip, time: number): VideoClipRenderInfo {
     const clipLocalTime = time - clip.startTime;
 
-    const speedEngine = getSpeedEngine();
-    const sourceTime =
-      clip.inPoint +
-      speedEngine.getSourceTimeAtPlaybackTime(clip.id, clipLocalTime);
+    const sourceTime = clipSourceTime(clip, clipLocalTime);
 
-    const animatedTransform = this.getAnimatedTransform(clip, clipLocalTime);
+    const animatedTransform = animateTransform(clip.transform, clip.keyframes, clipLocalTime);
     const animatedEffects = this.getAnimatedEffects(clip, clipLocalTime);
 
     return {
@@ -1610,100 +1493,7 @@ export class VideoEngine {
   }
 
   private getAnimatedEffects(clip: Clip, localTime: number): Effect[] {
-    return animateEffects(clip.id, clip.effects || [], clip.keyframes || [], localTime);
-  }
-
-  private getAnimatedTransform(clip: Clip, localTime: number): Transform {
-    const keyframes = clip.keyframes || [];
-
-    if (keyframes.length === 0) {
-      return clip.transform;
-    }
-
-    const base = clip.transform;
-    let opacity = base.opacity;
-    let positionX = base.position.x;
-    let positionY = base.position.y;
-    let scaleX = base.scale.x;
-    let scaleY = base.scale.y;
-    let rotation = base.rotation;
-
-    const opacityKfs = keyframeEngine.getKeyframesForProperty(
-      keyframes,
-      "opacity",
-    );
-    if (opacityKfs.length > 0) {
-      const result = keyframeEngine.getValueAtTime(opacityKfs, localTime);
-      if (typeof result.value === "number") {
-        opacity = result.value;
-      }
-    }
-
-    const posXKfs = keyframeEngine.getKeyframesForProperty(
-      keyframes,
-      "position.x",
-    );
-    if (posXKfs.length > 0) {
-      const result = keyframeEngine.getValueAtTime(posXKfs, localTime);
-      if (typeof result.value === "number") {
-        positionX = result.value;
-      }
-    }
-
-    const posYKfs = keyframeEngine.getKeyframesForProperty(
-      keyframes,
-      "position.y",
-    );
-    if (posYKfs.length > 0) {
-      const result = keyframeEngine.getValueAtTime(posYKfs, localTime);
-      if (typeof result.value === "number") {
-        positionY = result.value;
-      }
-    }
-
-    const scaleXKfs = keyframeEngine.getKeyframesForProperty(
-      keyframes,
-      "scale.x",
-    );
-    if (scaleXKfs.length > 0) {
-      const result = keyframeEngine.getValueAtTime(scaleXKfs, localTime);
-      if (typeof result.value === "number") {
-        scaleX = result.value;
-      }
-    }
-
-    const scaleYKfs = keyframeEngine.getKeyframesForProperty(
-      keyframes,
-      "scale.y",
-    );
-    if (scaleYKfs.length > 0) {
-      const result = keyframeEngine.getValueAtTime(scaleYKfs, localTime);
-      if (typeof result.value === "number") {
-        scaleY = result.value;
-      }
-    }
-
-    const rotationKfs = keyframeEngine.getKeyframesForProperty(
-      keyframes,
-      "rotation",
-    );
-    if (rotationKfs.length > 0) {
-      const result = keyframeEngine.getValueAtTime(rotationKfs, localTime);
-      if (typeof result.value === "number") {
-        rotation = result.value;
-      }
-    }
-
-    return {
-      position: { x: positionX, y: positionY },
-      scale: { x: scaleX, y: scaleY },
-      rotation,
-      opacity,
-      anchor: base.anchor,
-      borderRadius: base.borderRadius,
-      fitMode: base.fitMode,
-      crop: base.crop,
-    };
+    return animateEffects(clip.id, clip.effects || [], clip.keyframes || [], localTime, clipSourceTime(clip, localTime));
   }
 
   private applyEmphasisAnimation(
@@ -2243,7 +2033,8 @@ export class VideoEngine {
         const input = new Input({ source: source as never, formats: ALL_FORMATS });
         const track = await input.getPrimaryVideoTrack();
         if (!track || !(await track.canDecode())) return null;
-        const sink = new CanvasSink(track, { width, height, fit: "contain", poolSize: 1 });
+        const size = decodeSize(track.displayWidth, track.displayHeight, { width, height });
+        const sink = new CanvasSink(track, { ...size, fit: "fill", poolSize: 1 });
         return { sink: sink as never, width, height };
       })().catch(() => null);
       this.streamedSinks.set(key, p);
