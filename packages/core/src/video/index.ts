@@ -18,6 +18,7 @@ export * from "./picture-looks";
 export * from "./cutout";
 export * from "./picture-effects";
 export * from "./motion-tracking-engine";
+export { PatchTracker, type GrayFrame, type TrackBox } from "./tracker";
 export * from "./playback-engine";
 export * from "./types";
 
