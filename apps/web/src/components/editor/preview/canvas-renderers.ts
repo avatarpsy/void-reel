@@ -11,7 +11,7 @@ import {
   renderCaptionWordHighlight,
   wrapTextToWidth,
 } from "@openreel/core";
-import { hasEffectKeyframes } from "@openreel/core";
+import { blendOpacityOf, drawBlended, hasEffectKeyframes } from "@openreel/core";
 import * as THREE from "three";
 
 type GraphicClipUnion = ShapeClip | SVGClip | StickerClip;
@@ -602,14 +602,13 @@ const renderTextClipToCanvasUnsafe = (
     };
   }
 
-  // 3D transforms or blend modes require THREE.js rendering since Canvas 2D can't support them
-  // This ensures proper perspective and blending that Canvas 2D doesn't natively support
+  // A 3D turn needs THREE.js; Canvas 2D has no perspective. Blend modes are
+  // the caller's (drawBlended).
   const has3DTransforms =
     transform.rotate3d &&
     (transform.rotate3d.x !== 0 || transform.rotate3d.y !== 0);
-  const hasBlendMode = textClip.blendMode && textClip.blendMode !== "normal";
 
-  if (has3DTransforms || hasBlendMode) {
+  if (has3DTransforms) {
     // Lazy-initialize THREE.js renderer (reused for all 3D text rendering)
     if (!threeJSRenderer) {
       threeJSRenderer = new ThreeJSLayerRenderer(canvasWidth, canvasHeight);
@@ -811,7 +810,9 @@ export const renderTextClipToCanvas = (
   time: number,
 ): void => {
   try {
-    renderTextClipToCanvasUnsafe(ctx, textClip, canvasWidth, canvasHeight, time);
+    const bare = { ...textClip, blendMode: undefined, blendOpacity: undefined };
+    drawBlended(ctx, textClip, canvasWidth, canvasHeight, (c) =>
+      renderTextClipToCanvasUnsafe(c as unknown as CanvasRenderingContext2D, bare, canvasWidth, canvasHeight, time));
   } catch (e) {
     const id = String((textClip as { id?: string })?.id ?? "unknown");
     if (!warnedTextClipIds.has(id)) {
@@ -1489,10 +1490,8 @@ const renderShapeClipToCanvasUnsafe = (
     transformedClip.transform.rotate3d &&
     (transformedClip.transform.rotate3d.x !== 0 ||
       transformedClip.transform.rotate3d.y !== 0);
-  const hasBlendMode =
-    transformedClip.blendMode && transformedClip.blendMode !== "normal";
 
-  if (has3DTransforms || hasBlendMode) {
+  if (has3DTransforms) {
     if (!threeJSRenderer) {
       threeJSRenderer = new ThreeJSLayerRenderer(canvasWidth, canvasHeight);
     }
@@ -1580,7 +1579,9 @@ export const renderShapeClipToCanvas = (
   time: number,
 ): void => {
   try {
-    renderShapeClipToCanvasUnsafe(ctx, clip, canvasWidth, canvasHeight, time);
+    const bare = { ...clip, blendMode: undefined, blendOpacity: undefined };
+    drawBlended(ctx, clip, canvasWidth, canvasHeight, (c) =>
+      renderShapeClipToCanvasUnsafe(c as unknown as CanvasRenderingContext2D, bare, canvasWidth, canvasHeight, time));
   } catch (e) {
     const id = String((clip as { id?: string })?.id ?? "unknown");
     if (!warnedShapeClipIds.has(id)) {
@@ -1660,13 +1661,12 @@ export const drawFrameWithTransform = (
   const drawX = -drawWidth * t.anchor.x;
   const drawY = -drawHeight * t.anchor.y;
 
-  const borderRadius = t.borderRadius || 0;
-  if (borderRadius > 0) {
+  const roundCorners = (x: number, y: number, w: number, h: number) => {
+    if (!t.borderRadius) return;
     ctx.beginPath();
-    const radius = Math.min(borderRadius, drawWidth / 2, drawHeight / 2);
-    ctx.roundRect(drawX, drawY, drawWidth, drawHeight, radius);
+    ctx.roundRect(x, y, w, h, Math.min(t.borderRadius, w / 2, h / 2));
     ctx.clip();
-  }
+  };
 
   if (t.crop) {
     const sx = t.crop.x * sourceWidth;
@@ -1689,6 +1689,7 @@ export const drawFrameWithTransform = (
     const cropDrawX = -cropDrawWidth * t.anchor.x;
     const cropDrawY = -cropDrawHeight * t.anchor.y;
 
+    roundCorners(cropDrawX, cropDrawY, cropDrawWidth, cropDrawHeight);
     ctx.drawImage(
       frame,
       sx,
@@ -1701,6 +1702,7 @@ export const drawFrameWithTransform = (
       cropDrawHeight,
     );
   } else {
+    roundCorners(drawX, drawY, drawWidth, drawHeight);
     ctx.drawImage(frame, drawX, drawY, drawWidth, drawHeight);
   }
 
@@ -1733,6 +1735,7 @@ export interface CompositorClip {
   keyframes?: Keyframe[];
   emphasisAnimation?: EmphasisAnimation;
   blendMode?: string;
+  blendOpacity?: number;
 }
 export interface CompositorTrack {
   id: string;
@@ -1814,6 +1817,7 @@ export const compositeTracksToCtx = (
             rotation: transform.rotation + e.rotation,
           };
         }
+        transform = { ...transform, opacity: transform.opacity * blendOpacityOf(clip) };
         drawFrameWithTransform(ctx, frame, transform, canvasWidth, canvasHeight, clip.blendMode);
       }
     } else if (track.type === "graphics") {

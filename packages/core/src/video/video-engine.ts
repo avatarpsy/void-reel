@@ -29,6 +29,7 @@ import type {
 } from "./types";
 import { getSpeedEngine } from "./speed-engine";
 import { TransitionEngine } from "./transition-engine";
+import { blendOpacityOf, drawBlended } from "./layer-blend";
 import {
   ParallelFrameDecoder,
   getParallelFrameDecoder,
@@ -722,53 +723,7 @@ export class VideoEngine {
           const bitmapFromCache = resolved.fromCache;
 
           if (bitmap) {
-            let finalTransform = clipInfo.transform;
-            const clipLocalTime = time - clip.startTime;
-
-            if (
-              clip.emphasisAnimation &&
-              (clip.emphasisAnimation as EmphasisAnimation).type !== "none"
-            ) {
-              const emphasisState = this.applyEmphasisAnimation(
-                clip.emphasisAnimation as EmphasisAnimation,
-                clipLocalTime,
-              );
-              finalTransform = {
-                ...finalTransform,
-                opacity: finalTransform.opacity * emphasisState.opacity,
-                scale: {
-                  x:
-                    finalTransform.scale.x *
-                    emphasisState.scale *
-                    emphasisState.scaleX,
-                  y:
-                    finalTransform.scale.y *
-                    emphasisState.scale *
-                    emphasisState.scaleY,
-                },
-                position: {
-                  x:
-                    finalTransform.position.x +
-                    emphasisState.offsetX * settings.width,
-                  y:
-                    finalTransform.position.y +
-                    emphasisState.offsetY * settings.height,
-                },
-                rotation: finalTransform.rotation + emphasisState.rotation,
-              };
-            }
-
-            const scaledTransform: Transform = {
-              ...finalTransform,
-              position: {
-                x: finalTransform.position.x * scaleX,
-                y: finalTransform.position.y * scaleY,
-              },
-              scale: {
-                x: finalTransform.scale.x * scaleX,
-                y: finalTransform.scale.y * scaleY,
-              },
-            };
+            const pose = this.poseAt(clip, clipInfo, time, settings, scaleX, scaleY);
 
             let processedBitmap = bitmap;
             // The effects at THIS moment: `effect.*` keyframes were worked out
@@ -806,8 +761,8 @@ export class VideoEngine {
             this.drawFrameToContext(
               ctx,
               processedBitmap,
-              scaledTransform,
-              finalTransform.opacity,
+              pose,
+              pose.opacity,
               width,
               height,
               clip.blendMode,
@@ -882,6 +837,58 @@ export class VideoEngine {
     };
   }
 
+  /**
+   * Where a clip sits at `time`, in output pixels: its keyframed transform with
+   * its emphasis move and its blend opacity on top. The one answer for a clip
+   * on its own and for a clip inside a transition.
+   */
+  private poseAt(
+    clip: Clip,
+    clipInfo: VideoClipRenderInfo,
+    time: number,
+    settings: Project["settings"],
+    scaleX: number,
+    scaleY: number,
+  ): Transform {
+    let t = clipInfo.transform;
+    const emphasis = clip.emphasisAnimation as EmphasisAnimation | undefined;
+    if (emphasis && emphasis.type !== "none") {
+      const e = this.applyEmphasisAnimation(emphasis, time - clip.startTime);
+      t = {
+        ...t,
+        opacity: t.opacity * e.opacity,
+        scale: { x: t.scale.x * e.scale * e.scaleX, y: t.scale.y * e.scale * e.scaleY },
+        position: {
+          x: t.position.x + e.offsetX * settings.width,
+          y: t.position.y + e.offsetY * settings.height,
+        },
+        rotation: t.rotation + e.rotation,
+      };
+    }
+    return {
+      ...t,
+      opacity: t.opacity * blendOpacityOf(clip),
+      position: { x: t.position.x * scaleX, y: t.position.y * scaleY },
+      scale: { x: t.scale.x * scaleX, y: t.scale.y * scaleY },
+    };
+  }
+
+  /** The clip's picture as it stands on the frame, for a transition to blend.
+   *  Blending the bare picture made a scaled, cropped or moved shot jump to
+   *  full frame for the length of the transition. */
+  private poseFrame(bitmap: ImageBitmap, pose: Transform, width: number, height: number): ImageBitmap {
+    const plain =
+      bitmap.width === width && bitmap.height === height && pose.opacity === 1 && pose.rotation === 0 &&
+      pose.scale.x === 1 && pose.scale.y === 1 && pose.position.x === 0 && pose.position.y === 0 &&
+      pose.anchor.x === 0.5 && pose.anchor.y === 0.5 && !pose.crop && !pose.borderRadius;
+    if (plain) return bitmap;
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext("2d")!;
+    ctx.imageSmoothingQuality = "high";
+    this.drawFrameToContext(ctx, bitmap, pose, pose.opacity, width, height);
+    return canvas.transferToImageBitmap();
+  }
+
   private drawFrameToContext(
     ctx: OffscreenCanvasRenderingContext2D,
     frame: ImageBitmap,
@@ -946,6 +953,7 @@ export class VideoEngine {
       const cropDrawX = -cropDrawWidth * transform.anchor.x;
       const cropDrawY = -cropDrawHeight * transform.anchor.y;
 
+      this.roundCorners(ctx, transform.borderRadius, cropDrawX, cropDrawY, cropDrawWidth, cropDrawHeight);
       ctx.drawImage(
         frame,
         sx,
@@ -960,10 +968,20 @@ export class VideoEngine {
     } else {
       const drawX = -frame.width * transform.anchor.x;
       const drawY = -frame.height * transform.anchor.y;
+      this.roundCorners(ctx, transform.borderRadius, drawX, drawY, frame.width, frame.height);
       ctx.drawImage(frame, drawX, drawY);
     }
 
     ctx.restore();
+  }
+
+  private roundCorners(
+    ctx: OffscreenCanvasRenderingContext2D, radius: number | undefined, x: number, y: number, w: number, h: number,
+  ): void {
+    if (!radius) return;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, Math.min(radius, w / 2, h / 2));
+    ctx.clip();
   }
 
   private getActiveTextClips(timeline: Timeline, time: number, own?: TextClip[]): TextClip[] {
@@ -1057,7 +1075,8 @@ export class VideoEngine {
       ctx.filter = "none";
       ctx.shadowColor = "transparent";
       ctx.shadowBlur = 0;
-      titleEngine.drawText(ctx, textClip, projectWidth, projectHeight, clipLocalTime);
+      drawBlended(ctx, textClip, width, height, (c) =>
+        titleEngine.drawText(c, textClip, projectWidth, projectHeight, clipLocalTime));
       ctx.restore();
       return;
     }
@@ -1071,7 +1090,7 @@ export class VideoEngine {
       projectHeight,
       clipLocalTime,
     );
-    ctx.drawImage(result.canvas, 0, 0, width, height);
+    drawBlended(ctx, textClip, width, height, (c) => c.drawImage(result.canvas, 0, 0, width, height));
   }
 
   private async renderShapeClipToCanvasCtx(
@@ -1089,11 +1108,7 @@ export class VideoEngine {
       height,
     );
 
-    if (result.canvas instanceof OffscreenCanvas) {
-      ctx.drawImage(result.canvas, 0, 0);
-    } else {
-      ctx.drawImage(result.canvas as HTMLCanvasElement, 0, 0);
-    }
+    drawBlended(ctx, shapeClip, width, height, (c) => c.drawImage(result.canvas, 0, 0));
   }
 
   private async renderSVGClipToCanvasCtx(
@@ -1111,11 +1126,7 @@ export class VideoEngine {
       height,
     );
 
-    if (result.canvas instanceof OffscreenCanvas) {
-      ctx.drawImage(result.canvas, 0, 0);
-    } else {
-      ctx.drawImage(result.canvas as HTMLCanvasElement, 0, 0);
-    }
+    drawBlended(ctx, svgClip, width, height, (c) => c.drawImage(result.canvas, 0, 0));
   }
 
   private async renderStickerClipToCanvasCtx(
@@ -1133,11 +1144,7 @@ export class VideoEngine {
       height,
     );
 
-    if (result.canvas instanceof OffscreenCanvas) {
-      ctx.drawImage(result.canvas, 0, 0);
-    } else {
-      ctx.drawImage(result.canvas as HTMLCanvasElement, 0, 0);
-    }
+    drawBlended(ctx, stickerClip, width, height, (c) => c.drawImage(result.canvas, 0, 0));
   }
 
   private renderParticlesToContext(
@@ -1390,6 +1397,11 @@ export class VideoEngine {
     return null;
   }
 
+  /** Is a clip-to-clip transition on screen at `time`? */
+  hasActiveTransition(tracks: readonly Track[], time: number): boolean {
+    return tracks.some((t) => !t.hidden && this.findActiveTransition(t, time) !== null);
+  }
+
   /** A fully transparent frame, so an edge transition has something to blend
    *  against without inventing a black clip that would dip the picture. */
   private async transparentFrame(width: number, height: number): Promise<ImageBitmap | null> {
@@ -1438,9 +1450,10 @@ export class VideoEngine {
     try {
       // The SAME resolver the normal loop uses — including nested sequences,
       // so a sequence can be dissolved like any other shot.
-      resolvedA = await this.resolveClipBitmap(
-        clipA, this.createClipRenderInfo(clipA, time), project, time, width, height,
-      );
+      const infoA = this.createClipRenderInfo(clipA, time);
+      let infoB: VideoClipRenderInfo | null = null;
+      let tB = time;
+      resolvedA = await this.resolveClipBitmap(clipA, infoA, project, time, width, height);
       if (!resolvedA) return drawn;
 
       if (clipB) {
@@ -1461,19 +1474,28 @@ export class VideoEngine {
          * clip was trimmed and has one. The outgoing side needs no guard: past
          * the end of its source MediaBunny returns the last frame.
          */
-        const tB = Math.max(time, clipB.startTime - Math.max(0, clipB.inPoint ?? 0));
-        resolvedB = await this.resolveClipBitmap(
-          clipB, this.createClipRenderInfo(clipB, tB), project, tB, width, height,
-        );
+        tB = Math.max(time, clipB.startTime - Math.max(0, clipB.inPoint ?? 0));
+        infoB = this.createClipRenderInfo(clipB, tB);
+        resolvedB = await this.resolveClipBitmap(clipB, infoB, project, tB, width, height);
         if (!resolvedB) return drawn;
       } else {
         edgeFrame = await this.transparentFrame(width, height);
         if (!edgeFrame) return drawn;
       }
 
-      processedA = await this.applyClipEffectsForTransition(clipA, resolvedA.bitmap, width, height, time);
+      const { settings } = project;
+      const pose = (clip: Clip, info: VideoClipRenderInfo, at: number, own: ImageBitmap, image: ImageBitmap) => {
+        const posed = this.poseFrame(
+          image, this.poseAt(clip, info, at, settings, width / settings.width, height / settings.height), width, height,
+        );
+        if (posed !== image && image !== own) image.close();
+        return posed;
+      };
+      processedA = pose(clipA, infoA, time, resolvedA.bitmap,
+        await this.applyClipEffectsForTransition(clipA, resolvedA.bitmap, width, height, time));
       processedB = resolvedB
-        ? await this.applyClipEffectsForTransition(clipB!, resolvedB.bitmap, width, height, time)
+        ? pose(clipB!, infoB!, tB, resolvedB.bitmap,
+            await this.applyClipEffectsForTransition(clipB!, resolvedB.bitmap, width, height, time))
         : edgeFrame!;
 
       if (
@@ -1493,7 +1515,13 @@ export class VideoEngine {
         outgoing, incoming, transition, progress,
       );
       if (result.frame) {
+        ctx.save();
+        // Two shots that meet the layers below the same way keep doing so.
+        if (!clipB || clipB.blendMode === clipA.blendMode) {
+          ctx.globalCompositeOperation = this.getCanvasBlendMode(clipA.blendMode ?? "normal");
+        }
         ctx.drawImage(result.frame, 0, 0, width, height);
+        ctx.restore();
         result.frame.close();
       }
 

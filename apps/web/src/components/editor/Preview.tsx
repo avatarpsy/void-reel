@@ -69,6 +69,7 @@ import {
   RendererFactory,
   type Renderer,
   getSpeedEngine,
+  getVideoEngine,
   getMasterClock,
   getRealtimeAudioGraph,
   isRetimed,
@@ -669,12 +670,14 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     let bridgeVersion = 0;
     try { bridgeVersion = getEffectsBridge().getStateVersion(); } catch { /* bridge unavailable */ }
     const tracksHash = timelineTracks.map(t =>
-      `${t.id}:${t.clips.map(c => `${c.id}|${c.startTime}|${c.duration}|${c.inPoint ?? ''}|${c.outPoint ?? ''}|${(c as any).blendMode ?? ''}|${JSON.stringify(c.keyframes || [])}|${JSON.stringify(c.effects || [])}|${JSON.stringify((c as any).emphasisAnimation ?? null)}`).join(',')}`
+      `${t.id}:${t.clips.map(c => `${c.id}|${c.startTime}|${c.duration}|${c.inPoint ?? ''}|${c.outPoint ?? ''}|${(c as any).blendMode ?? ''}|${(c as any).blendOpacity ?? ''}|${JSON.stringify(c.transform)}|${JSON.stringify(c.keyframes || [])}|${JSON.stringify(c.effects || [])}|${JSON.stringify((c as any).emphasisAnimation ?? null)}`).join(',')}|${JSON.stringify(t.transitions ?? [])}|${t.hidden ? 1 : 0}`
     ).join('|') + `#eb${bridgeVersion}`;
     const textHash = allTextClips.map((tc: any) =>
       `${tc.id}|${tc.text}|${tc.style?.color || ''}|${tc.style?.fontSize || ''}|${tc.style?.fontFamily || ''}|${tc.style?.fontWeight || ''}|${tc.style?.strokeColor || ''}|${tc.style?.strokeWidth ?? ''}|${tc.captionHighlight ? 1 : 0}|${tc.captionHighlightColor || ''}|${tc.captionAnimation || ''}|${tc.transform?.position?.x ?? ''}|${tc.transform?.position?.y ?? ''}`
     ).join('~');
-    const hash = `${tracksHash}##${textHash}`;
+    // Titles and graphics whole: their timing, animation and blend count too.
+    const overlayHash = JSON.stringify([allTextClips, allShapeClips]);
+    const hash = `${tracksHash}##${textHash}##${overlayHash}`;
     if (hash === prevTracksHashRef.current) return;
     prevTracksHashRef.current = hash;
     const cache = ramCacheRef.current;
@@ -684,7 +687,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     // modifiedAt dep: bridge-effect mutations bump modifiedAt WITHOUT
     // changing the tracks array reference — without this dep the effect
     // never re-runs to observe the new bridge state version.
-  }, [timelineTracks, allTextClips, project.modifiedAt]);
+  }, [timelineTracks, allTextClips, allShapeClips, project.modifiedAt]);
 
   // Keep a ref to allTextClips for use in playback effect
   const allTextClipsRef = useRef(allTextClips);
@@ -1884,7 +1887,9 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             time < clip.startTime + clip.duration,
         ),
       );
-      if (hasActiveCompound) {
+      // A transition blends two clips, which only the engine does: the preview
+      // showed a hard cut where the file dissolves.
+      if (hasActiveCompound || getVideoEngine().hasActiveTransition(timelineTracks, time)) {
         const frame = await getRenderBridge().renderFrame(time);
         if (frame) {
           mainCtx.clearRect(0, 0, canvas.width, canvas.height);
@@ -2226,6 +2231,13 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         return { canUse: false, clips: [] };
       }
 
+      if (tracks.some((t) => !t.hidden && (t.transitions ?? []).some((tr) => {
+        const a = t.clips.find((c) => c.id === tr.clipAId);
+        return !!a && a.startTime + a.duration + tr.duration > startPosition;
+      }))) {
+        return { canUse: false, clips: [] };
+      }
+
       // Effects/emphasis parity gate. The native fast path draws frames
       // straight to the canvas: it can't run the EffectsBridge pass at all,
       // and it skips emphasis for IMAGE clips. Any still-visible clip
@@ -2245,7 +2257,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             // A blend mode needs the compositing path (native <video> draws
             // opaque, no globalCompositeOperation).
             const bm = (clip as { blendMode?: string }).blendMode;
-            if (bm && bm !== "normal") {
+            if ((bm && bm !== "normal") || (clip.blendOpacity ?? 100) !== 100) {
               return { canUse: false, clips: [] };
             }
             // So does a HyperFrames graphic: it composites by its ALPHA now,
@@ -3374,7 +3386,10 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
            * the full engine — the export path — so it looks exactly as it
            * will render.
            */
-          if (activeClips.some(({ clip }) => !!compoundIdOfClip(clip))) {
+          if (
+            activeClips.some(({ clip }) => !!compoundIdOfClip(clip)) ||
+            getVideoEngine().hasActiveTransition(timelineTracksRef.current, currentPlayhead)
+          ) {
             try {
               const frame = await getRenderBridge().renderFrame(currentPlayhead);
               const mainCanvas = canvasRef.current;
