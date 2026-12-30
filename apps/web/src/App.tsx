@@ -3874,7 +3874,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                   if (!res.ok) throw new Error(`export sink did not accept the finished file (HTTP ${res.status})`);
                 },
                 abort() { return Promise.resolve(); },
-                truncate() { return Promise.resolve(); },
+                truncate(size: number) { sinkBytes = Math.min(sinkBytes, size); return Promise.resolve(); },
               } as unknown as FileSystemWritableFileStream) : null;
 
               const writable = sinkWritable ?? {

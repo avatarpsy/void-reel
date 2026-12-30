@@ -413,7 +413,8 @@ export const Toolbar: React.FC = () => {
       abort() {
         return Promise.resolve();
       },
-      truncate() {
+      truncate(size: number) {
+        length = Math.min(length, size);
         return Promise.resolve();
       },
     } as unknown as FileSystemWritableFileStream;
@@ -481,6 +482,7 @@ export const Toolbar: React.FC = () => {
           return target.abort();
         },
         truncate(size: number) {
+          mirrorLength = Math.min(mirrorLength, size);
           return target.truncate(size);
         },
       } as FileSystemWritableFileStream;

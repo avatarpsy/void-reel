@@ -213,10 +213,31 @@ export class ExportEngine {
     }
   }
 
+  /**
+   * One file, whatever the machine's video chip does. A chip can refuse part-way (another program took it, the size
+   * is too much for it). One file cannot go on with another encoder, so the export starts over in software.
+   */
   async *exportVideo(
     project: Project,
     settings: Partial<VideoExportSettings> = {},
     writableStream?: FileSystemWritableFileStream,
+  ): AsyncGenerator<ExportProgress, ExportResult> {
+    this.chipFailed = false;
+    const result = yield* this.writeVideo(project, settings, writableStream, false);
+    if (!this.chipFailed) return result;
+    console.warn("[export-engine] the video chip stopped, starting over in software:", result.error?.message);
+    await writableStream!.seek(0);
+    await writableStream!.truncate(0);
+    return yield* this.writeVideo(project, settings, writableStream, true);
+  }
+
+  private chipFailed = false;
+
+  private async *writeVideo(
+    project: Project,
+    settings: Partial<VideoExportSettings>,
+    writableStream: FileSystemWritableFileStream | undefined,
+    software: boolean,
   ): AsyncGenerator<ExportProgress, ExportResult> {
     this.ensureInitialized();
 
@@ -311,6 +332,8 @@ export class ExportEngine {
 
     const totalFrames = Math.ceil(timelineDuration * fullSettings.frameRate);
     let bytesWritten = 0;
+    let encoding = false, writing = true;
+    let decoderSetup = "";
 
     try {
       yield this.createProgress("preparing", 0, totalFrames, 0, 0);
@@ -336,8 +359,10 @@ export class ExportEngine {
             chunk.data.byteOffset,
             chunk.data.byteOffset + chunk.data.byteLength,
           ) as ArrayBuffer;
+          writing = false;
           await diskWriter.seek(chunk.position);
           await diskWriter.write(buf);
+          writing = true;
           bytesWritten += chunk.data.byteLength;
         },
       });
@@ -391,7 +416,15 @@ export class ExportEngine {
         bitrate: fullSettings.bitrate ? fullSettings.bitrate * 1000 : QUALITY_MEDIUM,
         keyFrameInterval:
           fullSettings.keyframeInterval / fullSettings.frameRate,
-        hardwareAcceleration: h264 ? "no-preference" : "prefer-software",
+        hardwareAcceleration: h264 && !software ? "no-preference" : "prefer-software",
+        // The browser swapped encoders under us: the file's one header no longer fits what follows.
+        onEncodedPacket: (_packet, meta) => {
+          const setup = meta?.decoderConfig?.description;
+          if (!setup || software || !h264) return;
+          const now = new Uint8Array(ArrayBuffer.isView(setup) ? setup.buffer : setup).join();
+          if (decoderSetup && now !== decoderSetup) this.chipFailed = true;
+          decoderSetup ||= now;
+        },
         ...(h264?.fullCodecString ? { fullCodecString: h264.fullCodecString } : {}),
       });
       const audioSource = new AudioBufferSource({
@@ -558,7 +591,10 @@ export class ExportEngine {
           duration: 1 / fullSettings.frameRate,
         });
 
+        encoding = true;
         await videoSource.add(videoSample);
+        if (this.chipFailed && !software) throw new Error("The video encoder changed part-way");
+        encoding = false;
         videoSample.close();
         frameImage.close();
 
@@ -605,7 +641,10 @@ export class ExportEngine {
         bytesWritten,
       );
 
+      encoding = true;
       await output.finalize();
+      if (this.chipFailed && !software) throw new Error("The video encoder changed part-way");
+      encoding = false;
       await writableStream.close();
 
       yield this.createProgress(
@@ -623,7 +662,8 @@ export class ExportEngine {
     } catch (error) {
       // Stop the soundtrack mix that runs beside the frame loop.
       try { this.abortController?.abort(); } catch {}
-      try { await writableStream.abort(); } catch {}
+      this.chipFailed = encoding && writing && !software;
+      if (!this.chipFailed) try { await writableStream.abort(); } catch {}
       if (error && typeof error === "object" && "code" in error) {
         return { success: false, error: error as ExportError };
       }

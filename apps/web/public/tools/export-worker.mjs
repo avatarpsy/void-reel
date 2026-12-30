@@ -504,6 +504,9 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(204); return res.end();
       }
       if (req.method === 'POST' && u.searchParams.get('done')) {
+        // The export may have started over and come out shorter than what was there.
+        const size = Number(u.searchParams.get('size'));
+        if (size > 0 && size < job.bytes) { fs.ftruncateSync(job.fd, size); job.bytes = size; }
         job.sinkClosed = true;
         res.writeHead(204); return res.end();
       }
