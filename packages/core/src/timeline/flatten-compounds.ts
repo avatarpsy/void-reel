@@ -1,8 +1,25 @@
 import type { Project, Timeline, Track, Clip } from "../types";
 import { compoundIdOfClip } from "../types/timeline";
-import { clipPan, throughGroup, withVolume } from "../audio/clip-levels";
+import { clipLevels, clipPan, gainAt, throughGroup, withLine, withVolume } from "../audio/clip-levels";
 import type { HeardClip } from "../audio/heard-timeline";
-import { hasSpeedChanges } from "../audio/retimed-audio";
+import { hasSpeedChanges, isRetimed, sourceMap } from "../audio/retimed-audio";
+
+const panned = (clip: Clip, pan: number): Clip["effects"] =>
+  pan === clipPan(clip)
+    ? clip.effects
+    : [...(clip.effects ?? []).filter((e) => e.type !== "pan"), { id: "pan", type: "pan", enabled: true, params: { value: pan } }];
+
+/** When a retimed clip `length` seconds long plays moment `at` of its source. */
+function whenPlayed(played: (t: number) => number, length: number, at: number): number {
+  const backwards = played(length) < played(0);
+  let lo = 0, hi = length;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (played(mid) < at !== backwards) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
 
 /**
  * A timeline with every nested sequence replaced by the clips inside it.
@@ -82,7 +99,11 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
 
     const nextSeen = new Set(seen).add(compoundId);
     const windowStart = instance.inPoint ?? 0;
-    const windowEnd = windowStart + instance.duration;
+    const sequence = { clipId: instance.id, duration: instance.duration, speed: instance.speed, reversed: instance.reversed };
+    const retimed = isRetimed(sequence);
+    /** Seconds into the instance → seconds into the part of the sequence it plays. */
+    const played = retimed ? sourceMap(sequence) : (t: number) => t;
+    const windowEnd = windowStart + Math.max(played(0), played(instance.duration));
     const out: HeardClip[] = [];
 
     const solo = compound.content.tracks.some((t) => t.solo && (t.type === "audio" || t.type === "video"));
@@ -108,9 +129,40 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
 
           const speed = piece.speed || 1;
           const pan = clipPan(piece) + (track.pan ?? 0);
-          // A ramp has no one speed to move the source by: the clip keeps its
-          // whole source, and says how far into it the piece begins.
-          const ramped = hasSpeedChanges(piece.id);
+          const group = (placed: HeardClip, offset: number) =>
+            out.push(throughGroup(track.volume === undefined ? placed : withVolume(placed, (placed.volume ?? 1) * track.volume), instance, offset));
+
+          // Neither a sequence with a speed of its own nor a cut ramp has one
+          // speed to move the source by: the clip keeps its whole source, and
+          // says how it is reached.
+          if (retimed || piece.via || ((head > 0 || tail > 0) && hasSpeedChanges(piece.id))) {
+            const start = innerStart - windowStart;
+            const reach = [start + head, start + head + duration].map((at) => whenPlayed(played, instance.duration, at));
+            const from = Math.min(...reach), length = Math.max(...reach) - from;
+            if (length < 1e-4) continue;
+            const levels = clipLevels(piece);
+            const into = (t: number) => Math.max(0, Math.min(piece.duration, played(from + t) - start));
+            const placed: HeardClip = {
+              ...piece,
+              id: `${instance.id}::${piece.id}`,
+              startTime: instance.startTime + from,
+              duration: length,
+              muted: piece.muted || instance.muted,
+              effects: panned(piece, pan),
+              via: [{ sequence, from, start, length: piece.duration }, ...(piece.via ?? [])],
+            };
+            const { fadeIn = 0, fadeOut = 0, automationVolume: line = [] } = levels;
+            if (!line.length && !fadeIn && !fadeOut) {
+              group(placed, from);
+              continue;
+            }
+            const corners = line.map((p) => p.time);
+            for (let i = 0; i <= 10; i++) corners.push((fadeIn * i) / 10, piece.duration - (fadeOut * i) / 10);
+            const stops = corners.map((at) => whenPlayed(played, instance.duration, start + at) - from);
+            for (let i = 0; i <= 20; i++) stops.push((length * i) / 20);
+            group(withLine(placed, stops.filter((t) => t >= 0 && t <= length), (t) => gainAt(levels, piece.duration, into(t))), from);
+            continue;
+          }
           const placed: HeardClip = {
             ...piece,
             id: `${instance.id}::${piece.id}`,
@@ -119,14 +171,10 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
             // Source-crop moves with the head trim, so the audio still starts
             // at the right point in its own file. Backwards, the head is the
             // end of the source.
-            ...(ramped ? { skip: (piece.skip ?? 0) + head } : {
-              inPoint: (piece.inPoint ?? 0) + (piece.reversed ? tail : head) * speed,
-              outPoint: (piece.inPoint ?? 0) + ((piece.reversed ? tail : head) + duration) * speed,
-            }),
+            inPoint: (piece.inPoint ?? 0) + (piece.reversed ? tail : head) * speed,
+            outPoint: (piece.inPoint ?? 0) + ((piece.reversed ? tail : head) + duration) * speed,
             muted: piece.muted || instance.muted,
-            effects: pan === clipPan(piece)
-              ? piece.effects
-              : [...(piece.effects ?? []).filter((e) => e.type !== "pan"), { id: "pan", type: "pan", enabled: true, params: { value: pan } }],
+            effects: panned(piece, pan),
             /**
              * Envelopes are in CLIP-LOCAL seconds, so a head trim shifts them
              * with the audio — otherwise a volume dip drawn on a line plays
@@ -147,8 +195,7 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
               : {}),
           };
           // The instance is a group fader over everything inside it.
-          const levelled = track.volume === undefined ? placed : withVolume(placed, (placed.volume ?? 1) * track.volume);
-          out.push(throughGroup(levelled, instance, innerStart + head - windowStart));
+          group(placed, innerStart + head - windowStart);
         }
       }
     }

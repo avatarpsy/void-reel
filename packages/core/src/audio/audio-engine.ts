@@ -13,7 +13,7 @@ import { measureLoudnessOf } from "./loudness";
 import { isRetimed, renderRetimedAudio } from "./retimed-audio";
 import { activeAudioEffects, clipAudio } from "./audio-effects-engine";
 import { clipLevels, clipPan, scheduleGain } from "./clip-levels";
-import { heardTimeline } from "./heard-timeline";
+import { heardTimeline, type HeardClip } from "./heard-timeline";
 import { assembleAudio, decodeAudio, openAudioTrack, resampleAudio } from "./decode-audio";
 
 const SEGMENTED_AUDIO_DECODE_THRESHOLD_SECONDS = 120;
@@ -291,6 +291,7 @@ export class AudioEngine {
       reversed: clip.reversed || false,
       audioTrackIndex: clip.audioTrackIndex,
       clip,
+      via: (clip as HeardClip).via,
       clipTimeOffset: offsetInClip,
       inPoint: clip.inPoint,
       clipDuration: clip.duration,
@@ -354,7 +355,7 @@ export class AudioEngine {
           duration: clipInfo.clipDuration ?? clipInfo.duration,
           speed: clipInfo.speed,
           reversed: clipInfo.reversed,
-          skip: clipInfo.clip.skip,
+          via: clipInfo.via,
         }, clipInfo.clipTimeOffset ?? 0, clipInfo.duration)
       : audioBuffer;
     this.play(context, heard, retimed ? 0 : clipInfo.sourceTime, clipInfo, renderStartTime);

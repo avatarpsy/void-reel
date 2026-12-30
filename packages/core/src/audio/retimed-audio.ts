@@ -20,8 +20,23 @@ export interface RetimedClip {
   duration: number;
   speed?: number;
   reversed?: boolean;
-  /** A ramped clip cut by the sequence it is in: how far into its own playback this piece starts. */
-  skip?: number;
+  /** The sequences it is heard through, outermost first. */
+  via?: readonly Via[];
+}
+
+/**
+ * A clip in a sequence that has its own speed, or a ramped clip its sequence
+ * cuts: seconds into the piece → seconds into the clip's own playback, by way
+ * of the speed of the sequence clip.
+ */
+export interface Via {
+  sequence: Pick<RetimedClip, "clipId" | "duration" | "speed" | "reversed">;
+  /** Where the piece starts, in seconds of the sequence clip's playback. */
+  from: number;
+  /** Where the clip starts, in seconds of what the sequence clip plays. */
+  start: number;
+  /** How long the clip is, before the sequence cuts or retimes it. */
+  length: number;
 }
 
 /** A ramp or a freeze frame: more than one speed for the whole clip. */
@@ -30,20 +45,26 @@ export function hasSpeedChanges(clipId: string): boolean {
   return !!data && (data.keyframes.length > 0 || data.freezeFrames.length > 0);
 }
 
-export function isRetimed(clip: Pick<RetimedClip, "clipId" | "speed" | "reversed">): boolean {
-  return (clip.speed || 1) !== 1 || !!clip.reversed || hasSpeedChanges(clip.clipId);
+export function isRetimed(clip: Pick<RetimedClip, "clipId" | "speed" | "reversed" | "via">): boolean {
+  return !!clip.via || (clip.speed || 1) !== 1 || !!clip.reversed || hasSpeedChanges(clip.clipId);
 }
 
 /** A clip inside a nested sequence is `sequence::clip`; its speed is the clip's. */
 const speedIdOf = (clipId: string) => clipId.split("::").pop() as string;
 
 /** Playback time inside the clip → seconds into the clip's source span. */
-function sourceMap(clip: RetimedClip): (t: number) => number {
+export function sourceMap({ via, ...clip }: Omit<RetimedClip, "inPoint">): (t: number) => number {
+  if (via?.length) {
+    const [{ sequence, from, start, length }, ...inner] = via;
+    const outer = sourceMap(sequence);
+    const own = sourceMap({ ...clip, duration: length, via: inner });
+    return (t) => own(Math.max(0, Math.min(length, outer(from + t) - start)));
+  }
   const engine = getSpeedEngine();
   const id = speedIdOf(clip.clipId);
   const fits = () => Math.abs(engine.getEffectiveDuration(id) - clip.duration) < 0.01;
   if (hasSpeedChanges(id) || (engine.getClipSpeedData(id) && fits())) {
-    return (t) => engine.getSourceTimeAtPlaybackTime(id, (clip.skip ?? 0) + t);
+    return (t) => engine.getSourceTimeAtPlaybackTime(id, t);
   }
   // No engine entry, or a copy of another length (cut shorter by its sequence,
   // longer under a crossfade): the clip's own fields.

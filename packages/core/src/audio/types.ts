@@ -52,6 +52,7 @@ export interface AudioClipRenderInfo {
   readonly automationVolume?: ReadonlyArray<{ time: number; value: number }>;
   /** The clip this is a part of, from the heard timeline. */
   readonly clip: HeardClip;
+  readonly via?: HeardClip["via"];
   /** How far into the clip the render range starts (clip-local seconds). */
   readonly clipTimeOffset?: number;
   /** The clip's own in point and full length, for a retimed clip. */

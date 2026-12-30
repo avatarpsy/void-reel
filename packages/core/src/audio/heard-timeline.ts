@@ -10,11 +10,11 @@ import { compoundIdOfClip } from "../types/timeline";
 import { flattenCompoundAudio } from "../timeline/flatten-compounds";
 import { activeAudioEffects, chainKey, ringOf } from "./audio-effects-engine";
 import { clipLevels, gainAt, withLine } from "./clip-levels";
-import { hasSpeedChanges } from "./retimed-audio";
+import { hasSpeedChanges, type Via } from "./retimed-audio";
 
 /** `rings`: this is not the clip itself but what rings on after it.
- *  `skip`: see RetimedClip. */
-export type HeardClip = Clip & { readonly rings?: Clip; readonly skip?: number };
+ *  `via`: see RetimedClip. */
+export type HeardClip = Clip & { readonly rings?: Clip; readonly via?: readonly Via[] };
 
 const end = (c: Clip) => c.startTime + c.duration;
 /** A cut is only a cut between neighbours; the picture uses the same distance. */

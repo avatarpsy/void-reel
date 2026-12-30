@@ -3168,8 +3168,8 @@ export const useProjectStore = create<ProjectState>()(
           (execUndoTs == null ||
             clipUndoTop?.timestamp == null ||
             clipUndoTop.timestamp > execUndoTs ||
-            // Same millisecond: a clip is made after its track and before its first edit.
-            (clipUndoTop.timestamp === execUndoTs && actionHistory.peekUndo()?.action.type !== "clip/applyState"));
+            // Same millisecond: a clip is made after its track and before anything else.
+            (clipUndoTop.timestamp === execUndoTs && actionHistory.peekUndo()?.action.type === "track/add"));
         if (takeClipUndo) {
           const top = clipUndoStack[clipUndoStack.length - 1];
           // Keep the clip as it is NOW (moved, restyled, timed) for redo.

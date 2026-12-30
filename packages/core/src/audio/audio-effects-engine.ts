@@ -297,7 +297,7 @@ const rings = new WeakMap<AudioBuffer, Rings>();
 const KEEP_RINGS = 40;
 
 const ringKey = (clip: Clip) => JSON.stringify([
-  chainKey(activeAudioEffects(clip)), clip.inPoint, clip.duration, clip.speed, clip.reversed, (clip as HeardClip).skip,
+  chainKey(activeAudioEffects(clip)), clip.inPoint, clip.duration, clip.speed, clip.reversed, (clip as HeardClip).via,
   isRetimed({ ...clip, clipId: clip.id }) ? clip.id : "",
 ]);
 
