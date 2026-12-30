@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { Clip } from "@openreel/core";
 import {
+  clipHasBars,
   readClipLooks,
   readTrackTransitions,
   summariseProjectLooks,
@@ -184,5 +185,22 @@ describe("summariseProjectLooks", () => {
       getClipSpeed: (id) => (id === "fast" ? 2 : 1),
     };
     expect(Object.keys(summariseProjectLooks(project, src))).toEqual(["fast"]);
+  });
+});
+
+describe("does the frame show beside a clip", () => {
+  const film = (width: number, height: number) => ({
+    settings: { width: 1080, height: 1920 },
+    mediaLibrary: { items: [{ id: "m1", type: "video", metadata: { width, height } }] },
+  }) as never;
+  const fit = (fitMode: string) => clip({ transform: { ...clip().transform, fitMode } as never });
+
+  it("says so for another shape, and not once it fills", () => {
+    expect(clipHasBars(clip(), film(1920, 1080))).toBe(true);
+    expect(clipHasBars(clip(), film(416, 752))).toBe(false);
+    expect(clipHasBars(fit("cover"), film(1920, 1080))).toBe(false);
+  });
+  it("stays quiet when the size is not known", () => {
+    expect(clipHasBars(clip(), film(0, 0))).toBe(false);
   });
 });

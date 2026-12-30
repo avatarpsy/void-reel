@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Keyframe, Transform } from "../types/timeline";
-import { animateTransform, decodeSize, drawPicture, fitPicture } from "./picture-draw";
+import { animateTransform, decodeSize, drawPicture, fitPicture, leavesBars } from "./picture-draw";
 
 const base: Transform = { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 };
 
@@ -10,6 +10,13 @@ describe("where a picture lands", () => {
     expect(fitPicture(1000, 1000, 1920, 1080, "cover")).toEqual({ width: 1920, height: 1920 });
     expect(fitPicture(1000, 1000, 1920, 1080, "stretch")).toEqual({ width: 1920, height: 1080 });
     expect(fitPicture(1000, 1000, 1920, 1080, "none")).toEqual({ width: 1000, height: 1000 });
+  });
+
+  it("fills by itself when the shapes are within 3%, unless told otherwise", () => {
+    expect(leavesBars(416, 752, 1080, 1920)).toBe(false);
+    expect(leavesBars(416, 752, 1080, 1920, "contain")).toBe(true);
+    expect(leavesBars(1000, 1000, 1080, 1920)).toBe(true);
+    expect(leavesBars(1000, 1000, 1080, 1920, "cover")).toBe(false);
   });
 
   it("is the same whatever size the picture was decoded at", () => {

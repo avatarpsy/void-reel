@@ -33,7 +33,7 @@
  * is there, someone graded this shot.
  */
 
-import type { Clip, Project } from "@openreel/core";
+import { leavesBars, type Clip, type Project } from "@openreel/core";
 
 /** One clip's applied work. Every field optional; an untouched clip reads `{}`. */
 export interface ClipLooks {
@@ -42,6 +42,10 @@ export interface ClipLooks {
   speed?: number;
   reversed?: boolean;
   crop?: { x: number; y: number; width: number; height: number };
+  /** How it sits in the frame, when somebody chose. */
+  fitMode?: string;
+  /** The picture has another shape than the frame, so the frame shows beside it. */
+  bars?: true;
   transform?: {
     position?: { x: number; y: number };
     scale?: { x: number; y: number };
@@ -67,6 +71,20 @@ export interface ReadbackSources {
   getColorGrading?: (clipId: string) => Record<string, unknown> | undefined;
   getClipSpeed?: (clipId: string) => number | undefined;
   isReversed?: (clipId: string) => boolean | undefined;
+  hasBars?: (clip: Clip) => boolean;
+}
+
+/** Would the frame show beside this clip? False when its size is not known. */
+export function clipHasBars(clip: Clip, project: Project): boolean {
+  const media = project.mediaLibrary.items.find((m) => m.id === clip.mediaId);
+  if (media?.type !== "video" && media?.type !== "image") return false;
+  const { width, height } = media.metadata ?? {};
+  if (!width || !height) return false;
+  const crop = clip.transform?.crop;
+  return leavesBars(
+    width * (crop?.width ?? 1), height * (crop?.height ?? 1),
+    project.settings.width, project.settings.height, clip.transform?.fitMode,
+  );
 }
 
 const EPS = 1e-4;
@@ -128,6 +146,7 @@ export function readClipLooks(clip: Clip, src: ReadbackSources = {}): ClipLooks 
         width: Number(t.crop.width.toFixed(4)), height: Number(t.crop.height.toFixed(4)),
       };
     }
+    if (t.fitMode) out.fitMode = t.fitMode;
     const moved: ClipLooks["transform"] = {};
     if (t.position && (!near(t.position.x, 0) || !near(t.position.y, 0))) moved.position = t.position;
     if (t.scale && (!near(t.scale.x, 1) || !near(t.scale.y, 1))) moved.scale = t.scale;
@@ -135,6 +154,8 @@ export function readClipLooks(clip: Clip, src: ReadbackSources = {}): ClipLooks 
     if (typeof t.opacity === "number" && !near(t.opacity, 1)) moved.opacity = t.opacity;
     if (Object.keys(moved).length > 0) out.transform = moved;
   }
+
+  if (src.hasBars?.(clip)) out.bars = true;
 
   // ── Animation: what is keyed, and how densely ──
   const kfs = clip.keyframes ?? [];
@@ -181,6 +202,7 @@ export function readbackSourcesFrom(
     },
     getClipSpeed: (id) => speedEngine?.getClipSpeed?.(id),
     isReversed: (id) => speedEngine?.isReverse?.(id),
+    hasBars: (clip) => !!store.project && clipHasBars(clip, store.project as Project),
   };
 }
 

@@ -1014,7 +1014,7 @@ export const InspectorPanel: React.FC = () => {
                     step={1}
                     unit="px"
                   />
-                  {clipType === "image" && (
+                  {(clipType === "image" || clipType === "video") && (
                     <div className="space-y-1 pt-2 border-t border-border">
                       <span className="text-[10px] text-text-secondary">
                         Fit Mode

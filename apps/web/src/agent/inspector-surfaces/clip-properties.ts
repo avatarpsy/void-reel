@@ -37,9 +37,8 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   // ── Blending ──
   {
     name: "blending",
-    description: "Compositing blend mode (multiply, screen, overlay, etc.).",
-    // Not text: the title renderer has no blend mode, so it changed nothing.
-    appliesTo: ["video", "image"],
+    description: "How a clip, title or graphic mixes with the picture under it (multiply, screen, overlay...).",
+    appliesTo: VISUAL_KINDS,
     storeMethod: "updateClipBlendMode",
     schema: {
       type: "object",
@@ -52,9 +51,8 @@ const ENTRIES: ClipPropertyDescriptor[] = [
     fromClip: (clip) => ({ blendMode: (clip.raw as any).blendMode ?? "normal" }),
   },
   // ── blend-opacity: WITHDRAWN ───────────────────────────────────────────────
-  // Only `threejs-layer-renderer` reads `blendOpacity`; the export never does,
-  // and on a title the preview did not change either. `transform` opacity (0-1)
-  // is the one that works, on pictures and on titles.
+  // It works now, but it is a second opacity: `transform` opacity (0-1) is the
+  // same result, and one way to fade a clip is enough.
 
   // ── 3D transforms: DELIBERATELY NOT EXPOSED ────────────────────────────────
   // `perspective`, `transform-style` and `rotate3d` are honoured by the PREVIEW
@@ -74,7 +72,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   {
     name: "transform",
     description:
-      "Position (pixels from centre), scale, rotation (degrees, 2D), opacity (0..1), anchor and crop. This is the surface the EXPORT honours, so it is the right one for reframing a shot or fading a clip. Pass only the fields to change.",
+      "Position (pixels from centre), scale, rotation (degrees, 2D), opacity (0..1), anchor, crop and how the picture fits the frame. This is the surface the EXPORT honours, so it is the right one for reframing a shot or fading a clip. Pass only the fields to change.",
     appliesTo: VISUAL_KINDS,
     storeMethod: "updateClipTransform",
     schema: {
@@ -95,10 +93,16 @@ const ENTRIES: ClipPropertyDescriptor[] = [
           },
           additionalProperties: false,
         },
+        fitMode: {
+          enum: ["contain", "cover", "stretch", "none"],
+          description: "Footage and stills only. contain = the whole picture, with bars; cover = fill the frame, cut the rest; stretch; none = its own pixel size. Not set = contain, or cover when the shapes are within 3%.",
+        },
       },
       additionalProperties: false,
       examples: [{ scale: { x: 1.2, y: 1.2 }, position: { x: 0, y: -40 } }],
     },
+    refuse: (cfg, clip) => cfg.fitMode && clip.kind !== "video" && clip.kind !== "image"
+      ? `fitMode works on footage and stills, and this clip is ${clip.kind}. Change its scale instead.` : null,
     toStoreArgs: (cfg) => [cfg.crop === null ? { ...cfg, crop: undefined } : cfg],
     // The whole Transform as stored, which is exactly the shape `apply`
     // takes — so a read can be edited and handed straight back.

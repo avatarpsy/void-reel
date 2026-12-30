@@ -2959,13 +2959,16 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         // upscaled from a smaller composite anyway (paused renders stay
         // full-res via a separate path), and smaller decode = faster seeks,
         // cheaper createImageBitmap, snappier boundaries.
+        const own = clip.transform?.fitMode === "none"; // shown at the file's own pixels
         const s = playbackScaleRef.current || 1;
         const sinkWidth = Math.max(2, Math.round((settings.width || 1920) * s));
         const sinkHeight = Math.max(2, Math.round((settings.height || 1080) * s));
         const sink = new CanvasSink(videoTrack, {
           alpha: await Promise.resolve((videoTrack as any).canBeTransparent?.()).then((v) => v === true, () => false),
           // The picture alone, in its own shape: bars would hide the track below.
-          ...playbackSize(videoTrack.displayWidth, videoTrack.displayHeight, sinkWidth, sinkHeight),
+          ...(own
+            ? { width: videoTrack.displayWidth, height: videoTrack.displayHeight }
+            : playbackSize(videoTrack.displayWidth, videoTrack.displayHeight, sinkWidth, sinkHeight)),
           fit: "fill",
           poolSize: getAdaptivePoolSize(sinkWidth, sinkHeight),
         });

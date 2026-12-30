@@ -54,15 +54,31 @@ export function animateTransform<T extends PictureTransform>(base: T, keyframes:
   return out;
 }
 
-/** The size a picture is shown at, at scale 1. Unset means contain. */
+/** Shapes this close count as the same. */
+const FILL_WITHIN = 0.03;
+
+/**
+ * The size a picture is shown at, at scale 1. An explicit mode always wins.
+ * Unset means contain, or cover when the shapes are within 3%: a 416x752 clip
+ * fills a 9:16 frame rather than showing a hairline bar at each side.
+ */
 export function fitPicture(
-  width: number, height: number, frameWidth: number, frameHeight: number, mode: Transform["fitMode"] = "contain",
+  width: number, height: number, frameWidth: number, frameHeight: number, mode?: Transform["fitMode"],
 ): { width: number; height: number } {
   if (mode === "stretch") return { width: frameWidth, height: frameHeight };
   if (mode === "none" || !(width > 0 && height > 0)) return { width, height };
   const x = frameWidth / width, y = frameHeight / height;
-  const s = mode === "cover" ? Math.max(x, y) : Math.min(x, y);
+  const cover = mode ? mode === "cover" : Math.abs(y / x - 1) <= FILL_WITHIN;
+  const s = cover ? Math.max(x, y) : Math.min(x, y);
   return { width: width * s, height: height * s };
+}
+
+/** Does the frame show beside this picture? */
+export function leavesBars(
+  width: number, height: number, frameWidth: number, frameHeight: number, mode?: Transform["fitMode"],
+): boolean {
+  const shown = fitPicture(width, height, frameWidth, frameHeight, mode);
+  return shown.width < frameWidth - 1 || shown.height < frameHeight - 1;
 }
 
 export function isTilted(t: PictureTransform | undefined): boolean {
