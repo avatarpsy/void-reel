@@ -10,6 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import { clipLevels, clipPan, gainAt } from "../audio/clip-levels";
 import { flattenCompoundAudio } from "./flatten-compounds";
 import type { Clip, Project, Track } from "../types";
 
@@ -148,5 +149,30 @@ describe("flattenCompoundAudio", () => {
     const ids = flattenCompoundAudio(p).tracks[0]!.clips.map((c) => c.id);
     expect(ids[0]).toBe("plain");
     expect(ids).toHaveLength(3);
+  });
+
+  it("keeps the source in place under a trimmed head at 2x, and backwards", () => {
+    const seq = (over: Partial<Clip>) => ({ ...SEQ, content: { ...SEQ.content, tracks: [track("t1", [clip({ id: "in", inPoint: 4, outPoint: 14, speed: 2, ...over })])] } });
+    const [forward] = flattenCompoundAudio(project([track("v", [instance({ inPoint: 1, duration: 3 })])], [seq({})])).tracks[0]!.clips;
+    expect(forward).toMatchObject({ duration: 3, inPoint: 6, outPoint: 12 });
+    const [backward] = flattenCompoundAudio(project([track("v", [instance({ inPoint: 1, duration: 3 })])], [seq({ reversed: true })])).tracks[0]!.clips;
+    expect(backward).toMatchObject({ duration: 3, inPoint: 6, outPoint: 12 });
+  });
+
+  it("hears the sequence through its own line and fade, and its tracks through their faders", () => {
+    const line = [{ id: "k", time: 0, property: "volume", value: 1, easing: "linear" as const }, { id: "l", time: 10, property: "volume", value: 0, easing: "linear" as const }];
+    const seq = { ...SEQ, content: { ...SEQ.content, tracks: [{ ...track("t1", [clip({ id: "in", startTime: 5, volume: 0.8 })]), volume: 0.5, pan: 0.3 }] } };
+    const [piece] = flattenCompoundAudio(project([track("v", [instance({ keyframes: line, fade: { fadeIn: 0, fadeOut: 2 } })])], [seq])).tracks[0]!.clips;
+    const levels = clipLevels(piece!);
+    expect(gainAt(levels, 5, 0)).toBeCloseTo(0.2, 3);
+    expect(gainAt(levels, 5, 3)).toBeCloseTo(0.08, 3);
+    expect(gainAt(levels, 5, 4)).toBeCloseTo(0.02, 2);
+    expect(gainAt(levels, 5, 5)).toBe(0);
+    expect(clipPan(piece!)).toBeCloseTo(0.3);
+  });
+
+  it("plays only the solo tracks of a sequence", () => {
+    const seq = { ...SEQ, content: { ...SEQ.content, tracks: [track("a", [clip({ id: "a1" })]), { ...track("b", [clip({ id: "b1" })]), solo: true }] } };
+    expect(flattenCompoundAudio(project([track("v", [instance()])], [seq])).tracks[0]!.clips.map((c) => c.id)).toEqual(["inst::b1"]);
   });
 });

@@ -96,6 +96,7 @@ interface ClipLike {
   keyframes?: Keyframe[];
 }
 
+/** Footage is placed in pixels, titles and graphics in shares of the frame. */
 type ClipType = "regular" | "text";
 
 interface CanvasDimensions {
@@ -103,19 +104,26 @@ interface CanvasDimensions {
   height: number;
 }
 
+/** How far to carry the clip so that it is out of the frame. */
 function calculateSlideOffsets(
   baseTransform: Transform,
-  _canvas: CanvasDimensions,
+  canvas: CanvasDimensions,
+  clipType: ClipType,
 ): { left: number; right: number; up: number; down: number } {
-  const posX = baseTransform.position.x;
-  const posY = baseTransform.position.y;
+  const { x, y } = baseTransform.position;
+  if (clipType === "regular") {
+    // Footage is placed in pixels from the middle of the frame. Sliding it by
+    // the shares titles use moved it one pixel.
+    const wide = (canvas.width * (1 + baseTransform.scale.x)) / 2;
+    const tall = (canvas.height * (1 + baseTransform.scale.y)) / 2;
+    return { left: wide + x, right: wide - x, up: tall + y, down: tall - y };
+  }
   const buffer = 0.1;
-
   return {
-    left: posX + 0.5 + buffer,
-    right: 1 - posX + 0.5 + buffer,
-    up: posY + 0.5 + buffer,
-    down: 1 - posY + 0.5 + buffer,
+    left: x + 0.5 + buffer,
+    right: 1 - x + 0.5 + buffer,
+    up: y + 0.5 + buffer,
+    down: 1 - y + 0.5 + buffer,
   };
 }
 
@@ -127,10 +135,10 @@ export function generateClipTransitionKeyframes(
   clip: ClipLike,
   entryConfig: TransitionConfig,
   exitConfig: TransitionConfig,
-  _clipType: ClipType,
+  clipType: ClipType,
   canvas: CanvasDimensions,
 ): Keyframe[] {
-  return generateKeyframes(clip, entryConfig, exitConfig, _clipType, canvas);
+  return generateKeyframes(clip, entryConfig, exitConfig, clipType, canvas);
 }
 
 export type { TransitionPreset, TransitionConfig, ClipLike, CanvasDimensions };
@@ -139,7 +147,7 @@ function generateKeyframes(
   clip: ClipLike,
   entryConfig: TransitionConfig,
   exitConfig: TransitionConfig,
-  _clipType: ClipType,
+  clipType: ClipType,
   canvas: CanvasDimensions,
 ): Keyframe[] {
   const keyframes: Keyframe[] = [];
@@ -149,7 +157,7 @@ function generateKeyframes(
   const entryEnd = entryConfig.duration;
   const exitStart = duration - exitConfig.duration;
 
-  const offsets = calculateSlideOffsets(baseTransform, canvas);
+  const offsets = calculateSlideOffsets(baseTransform, canvas, clipType);
 
   if (entryConfig.preset !== "none") {
     switch (entryConfig.preset) {
@@ -249,14 +257,14 @@ function generateKeyframes(
             id: `kf-entry-scale-0`,
             time: 0,
             property: "scale.x",
-            value: 0.3,
+            value: 0.3 * baseTransform.scale.x,
             easing: entryConfig.easing,
           },
           {
             id: `kf-entry-scale-1`,
             time: 0,
             property: "scale.y",
-            value: 0.3,
+            value: 0.3 * baseTransform.scale.y,
             easing: entryConfig.easing,
           },
           {
@@ -295,14 +303,14 @@ function generateKeyframes(
             id: `kf-entry-scale-0`,
             time: 0,
             property: "scale.x",
-            value: 1.8,
+            value: 1.8 * baseTransform.scale.x,
             easing: entryConfig.easing,
           },
           {
             id: `kf-entry-scale-1`,
             time: 0,
             property: "scale.y",
-            value: 1.8,
+            value: 1.8 * baseTransform.scale.y,
             easing: entryConfig.easing,
           },
           {
@@ -355,14 +363,14 @@ function generateKeyframes(
             id: `kf-entry-scale-0`,
             time: 0,
             property: "scale.x",
-            value: 0.5,
+            value: 0.5 * baseTransform.scale.x,
             easing: entryConfig.easing,
           },
           {
             id: `kf-entry-scale-1`,
             time: 0,
             property: "scale.y",
-            value: 0.5,
+            value: 0.5 * baseTransform.scale.y,
             easing: entryConfig.easing,
           },
           {
@@ -431,6 +439,25 @@ function generateKeyframes(
       case "iris-rectangle":
       case "iris-diamond":
       case "iris-star":
+        if (clipType === "regular") {
+          keyframes.push(
+            {
+              id: `kf-entry-iris-0`,
+              time: 0,
+              property: entryConfig.preset.replace("-", "."),
+              value: 0,
+              easing: entryConfig.easing,
+            },
+            {
+              id: `kf-entry-iris-1`,
+              time: entryEnd,
+              property: entryConfig.preset.replace("-", "."),
+              value: 1,
+              easing: entryConfig.easing,
+            },
+          );
+          break;
+        }
         keyframes.push(
           {
             id: `kf-entry-scale-0`,
@@ -591,14 +618,14 @@ function generateKeyframes(
             id: `kf-exit-scale-2`,
             time: duration,
             property: "scale.x",
-            value: 1.8,
+            value: 1.8 * baseTransform.scale.x,
             easing: exitConfig.easing,
           },
           {
             id: `kf-exit-scale-3`,
             time: duration,
             property: "scale.y",
-            value: 1.8,
+            value: 1.8 * baseTransform.scale.y,
             easing: exitConfig.easing,
           },
           {
@@ -637,14 +664,14 @@ function generateKeyframes(
             id: `kf-exit-scale-2`,
             time: duration,
             property: "scale.x",
-            value: 0.3,
+            value: 0.3 * baseTransform.scale.x,
             easing: exitConfig.easing,
           },
           {
             id: `kf-exit-scale-3`,
             time: duration,
             property: "scale.y",
-            value: 0.3,
+            value: 0.3 * baseTransform.scale.y,
             easing: exitConfig.easing,
           },
           {
@@ -697,14 +724,14 @@ function generateKeyframes(
             id: `kf-exit-scale-2`,
             time: duration,
             property: "scale.x",
-            value: 0.5,
+            value: 0.5 * baseTransform.scale.x,
             easing: exitConfig.easing,
           },
           {
             id: `kf-exit-scale-3`,
             time: duration,
             property: "scale.y",
-            value: 0.5,
+            value: 0.5 * baseTransform.scale.y,
             easing: exitConfig.easing,
           },
           {
@@ -759,6 +786,25 @@ function generateKeyframes(
       case "iris-rectangle":
       case "iris-diamond":
       case "iris-star":
+        if (clipType === "regular") {
+          keyframes.push(
+            {
+              id: `kf-exit-iris-0`,
+              time: exitStart,
+              property: exitConfig.preset.replace("-", "."),
+              value: 1,
+              easing: exitConfig.easing,
+            },
+            {
+              id: `kf-exit-iris-1`,
+              time: duration,
+              property: exitConfig.preset.replace("-", "."),
+              value: 0,
+              easing: exitConfig.easing,
+            },
+          );
+          break;
+        }
         keyframes.push(
           {
             id: `kf-exit-scale-0`,
@@ -837,12 +883,14 @@ function detectCurrentTransitions(clip: ClipLike): {
     const rotKf = entryKfs.find((kf) => kf.property === "rotation");
     const blurKf = entryKfs.find((kf) => kf.property === "blur");
 
-    if (blurKf) entry.preset = "blur";
+    const irisKf = entryKfs.find((kf) => kf.property.startsWith("iris."));
+    if (irisKf) entry.preset = irisKf.property.replace(".", "-") as TransitionPreset;
+    else if (blurKf) entry.preset = "blur";
     else if (rotKf) entry.preset = "rotate";
     else if (scaleKf && Number(scaleKf.value) === 0)
       entry.preset = "iris-circle";
-    else if (scaleKf && Number(scaleKf.value) < 1) entry.preset = "zoom-in";
-    else if (scaleKf && Number(scaleKf.value) > 1) entry.preset = "zoom-out";
+    else if (scaleKf && Number(scaleKf.value) < clip.transform.scale.x) entry.preset = "zoom-in";
+    else if (scaleKf && Number(scaleKf.value) > clip.transform.scale.x) entry.preset = "zoom-out";
     else if (posXKf && Number(posXKf.value) < clip.transform.position.x)
       entry.preset = "slide-left";
     else if (posXKf && Number(posXKf.value) > clip.transform.position.x)
@@ -879,12 +927,14 @@ function detectCurrentTransitions(clip: ClipLike): {
       (kf) => kf.property === "blur" && kf.time === clip.duration,
     );
 
-    if (blurKf) exit.preset = "blur";
+    const irisKf = exitKfs.find((kf) => kf.property.startsWith("iris."));
+    if (irisKf) exit.preset = irisKf.property.replace(".", "-") as TransitionPreset;
+    else if (blurKf) exit.preset = "blur";
     else if (rotKf) exit.preset = "rotate";
     else if (scaleKf && Number(scaleKf.value) === 0)
       exit.preset = "iris-circle";
-    else if (scaleKf && Number(scaleKf.value) > 1) exit.preset = "zoom-in";
-    else if (scaleKf && Number(scaleKf.value) < 1) exit.preset = "zoom-out";
+    else if (scaleKf && Number(scaleKf.value) > clip.transform.scale.x) exit.preset = "zoom-in";
+    else if (scaleKf && Number(scaleKf.value) < clip.transform.scale.x) exit.preset = "zoom-out";
     else if (posXKf && Number(posXKf.value) < clip.transform.position.x)
       exit.preset = "slide-left";
     else if (posXKf && Number(posXKf.value) > clip.transform.position.x)
@@ -997,7 +1047,7 @@ export const ClipTransitionSection: React.FC<ClipTransitionSectionProps> = ({
 
     const canvas = { width: settings.width, height: settings.height };
     const clipTypeForKeyframes: ClipType =
-      clip.type === "regular" || clip.type === "text" ? clip.type : "regular";
+      clip.type === "regular" ? "regular" : "text";
     const newKeyframes = generateKeyframes(
       clip.data,
       { preset: entryPreset, duration: entryDuration, easing: entryEasing },

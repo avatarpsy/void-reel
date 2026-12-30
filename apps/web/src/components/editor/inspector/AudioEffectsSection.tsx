@@ -1,14 +1,6 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useState } from "react";
 import { ChevronDown, Volume2 } from "lucide-react";
-import {
-  getAudioBridgeEffects,
-  initializeAudioBridgeEffects,
-  type EQBandConfig,
-  type CompressorConfig,
-  type ReverbConfig,
-  type DelayConfig,
-  DEFAULT_EQ_BANDS,
-} from "../../../bridges/audio-bridge-effects";
+import { AUDIO_EFFECTS, EQ_BANDS, setClipAudioEffect, type EqBand } from "../../../services/clip-audio-effects";
 import { useProjectStore } from "../../../stores/project-store";
 import { LabeledSlider as Slider } from "@openreel/ui";
 
@@ -105,292 +97,35 @@ interface AudioEffectsSectionProps {
   clipId: string;
 }
 
-/**
- * AudioEffectsSection Component
- *
- * - 13.1: Display audio effect controls (EQ, compressor, reverb, delay)
- * - 13.2: Apply EQ with frequency band adjustments
- * - 13.3: Apply compressor with threshold, ratio, attack, release
- * - 13.4: Apply reverb with room size, damping, wet/dry
- * - 13.5: Apply delay with time, feedback, wet level
- */
+const formatFrequency = (freq: number) => (freq >= 1000 ? `${freq / 1000}kHz` : `${freq}Hz`);
+const HAS_GAIN = ["lowshelf", "highshelf", "peaking"];
+
+/** The clip's sound effects, straight from the project: an undo, a reload or
+ *  an agent's edit shows here at once. */
 export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
   clipId,
 }) => {
-  // Get store methods
-  const toggleAudioEffect = useProjectStore((state) => state.toggleAudioEffect);
-  const getAudioEffects = useProjectStore((state) => state.getAudioEffects);
+  const effects = useProjectStore((state) => state.getClip(clipId)?.audioEffects);
+  const effect = (type: string) => effects?.find((e) => e.type === type);
+  const isOn = (type: string) => effect(type)?.enabled ?? false;
+  const values = (type: string) =>
+    ({ ...AUDIO_EFFECTS[type].defaults, ...effect(type)?.params }) as Record<string, number>;
+  const toggle = (type: string) => (enabled: boolean) => setClipAudioEffect(clipId, type, type === "eq" ? { bands: eqBands } : {}, enabled);
+  const change = (type: string) => (key: string, value: number) => setClipAudioEffect(clipId, type, { [key]: value });
 
-  // Local state for audio effects
-  const [eqEnabled, setEqEnabled] = useState(false);
-  const [eqEffectId, setEqEffectId] = useState<string | null>(null);
-  const [eqBands, setEqBands] = useState<
-    Array<{ frequency: string; gain: number }>
-  >([
-    { frequency: "60Hz", gain: 0 },
-    { frequency: "250Hz", gain: 0 },
-    { frequency: "1kHz", gain: 0 },
-    { frequency: "4kHz", gain: 0 },
-    { frequency: "16kHz", gain: 0 },
-  ]);
+  // Bands somebody else set (an agent's highpass, a 3 kHz dip) stay as they
+  // are; those with a gain get a fader beside the five usual ones.
+  const saved = (effect("eq")?.params as { bands?: EqBand[] } | undefined)?.bands ?? [];
+  const eqBands = [
+    ...saved,
+    ...EQ_BANDS.filter((b) => !saved.some((s) => s.frequency === b.frequency && s.type === b.type)),
+  ].sort((a, b) => a.frequency - b.frequency);
+  const handleEqBandChange = (index: number, gain: number) =>
+    setClipAudioEffect(clipId, "eq", { bands: eqBands.map((b, i) => (i === index ? { ...b, gain } : b)) });
 
-  const [compressorEnabled, setCompressorEnabled] = useState(false);
-  const [compressorEffectId, setCompressorEffectId] = useState<string | null>(
-    null,
-  );
-  const [compressor, setCompressor] = useState<CompressorConfig>({
-    threshold: -20,
-    ratio: 4,
-    attack: 0.01,
-    release: 0.1,
-  });
-
-  const [reverbEnabled, setReverbEnabled] = useState(false);
-  const [reverbEffectId, setReverbEffectId] = useState<string | null>(null);
-  const [reverb, setReverb] = useState<ReverbConfig>({
-    roomSize: 0.5,
-    damping: 0.5,
-    wetLevel: 0.3,
-  });
-
-  const [delayEnabled, setDelayEnabled] = useState(false);
-  const [delayEffectId, setDelayEffectId] = useState<string | null>(null);
-  const [delay, setDelay] = useState<DelayConfig>({
-    time: 0.25,
-    feedback: 0.3,
-    wetLevel: 0.25,
-  });
-
-  // Initialize bridge and load existing effects
-  useEffect(() => {
-    const initBridge = async () => {
-      try {
-        await initializeAudioBridgeEffects();
-      } catch (error) {
-        console.error("Failed to initialize AudioBridgeEffects:", error);
-      }
-    };
-    initBridge();
-
-    // Load existing effects from clip
-    const effects = getAudioEffects(clipId);
-    for (const effect of effects) {
-      if (effect.type === "eq") {
-        setEqEnabled(effect.enabled);
-        setEqEffectId(effect.id);
-        const params = effect.params as { bands?: EQBandConfig[] };
-        if (params.bands) {
-          setEqBands(
-            params.bands.map((b) => ({
-              frequency: formatFrequency(b.frequency),
-              gain: b.gain,
-            })),
-          );
-        }
-      } else if (effect.type === "compressor") {
-        setCompressorEnabled(effect.enabled);
-        setCompressorEffectId(effect.id);
-        const params = effect.params as Partial<CompressorConfig>;
-        setCompressor((prev) => ({ ...prev, ...params }));
-      } else if (effect.type === "reverb") {
-        setReverbEnabled(effect.enabled);
-        setReverbEffectId(effect.id);
-        const params = effect.params as Partial<ReverbConfig>;
-        setReverb((prev) => ({ ...prev, ...params }));
-      } else if (effect.type === "delay") {
-        setDelayEnabled(effect.enabled);
-        setDelayEffectId(effect.id);
-        const params = effect.params as Partial<DelayConfig>;
-        setDelay((prev) => ({ ...prev, ...params }));
-      }
-    }
-  }, [clipId, getAudioEffects]);
-
-  // Format frequency for display
-  const formatFrequency = (freq: number): string => {
-    if (freq >= 1000) {
-      return `${freq / 1000}kHz`;
-    }
-    return `${freq}Hz`;
-  };
-
-  // Parse frequency from display string
-  const parseFrequency = (freqStr: string): number => {
-    if (freqStr.includes("kHz")) {
-      return parseFloat(freqStr) * 1000;
-    }
-    return parseFloat(freqStr);
-  };
-
-  // Handle EQ toggle
-  const handleEqToggle = useCallback(
-    (enabled: boolean) => {
-      const bridge = getAudioBridgeEffects();
-
-      if (enabled && !eqEffectId) {
-        // Create new EQ effect
-        const bands: EQBandConfig[] = eqBands.map((b, i) => ({
-          type: DEFAULT_EQ_BANDS[i].type,
-          frequency: parseFrequency(b.frequency),
-          gain: b.gain,
-          q: DEFAULT_EQ_BANDS[i].q,
-        }));
-
-        const result = bridge.applyEQ(clipId, bands);
-
-        if (result.success && result.effectId) {
-          setEqEffectId(result.effectId);
-        }
-      } else if (eqEffectId) {
-        // Toggle existing effect
-
-        toggleAudioEffect(clipId, eqEffectId, enabled);
-      }
-
-      setEqEnabled(enabled);
-    },
-    [clipId, eqEffectId, eqBands, toggleAudioEffect],
-  );
-
-  // Handle EQ band change
-  const handleEqBandChange = useCallback(
-    (index: number, gain: number) => {
-      const bridge = getAudioBridgeEffects();
-
-      setEqBands((bands) => {
-        const newBands = bands.map((band, i) =>
-          i === index ? { ...band, gain } : band,
-        );
-
-        // Update effect if it exists
-        if (eqEffectId && eqEnabled) {
-          const eqBandConfigs: EQBandConfig[] = newBands.map((b, i) => ({
-            type: DEFAULT_EQ_BANDS[i].type,
-            frequency: parseFrequency(b.frequency),
-            gain: b.gain,
-            q: DEFAULT_EQ_BANDS[i].q,
-          }));
-          bridge.updateEQ(clipId, eqEffectId, eqBandConfigs);
-        }
-
-        return newBands;
-      });
-    },
-    [clipId, eqEffectId, eqEnabled],
-  );
-
-  // Handle compressor toggle
-  const handleCompressorToggle = useCallback(
-    (enabled: boolean) => {
-      const bridge = getAudioBridgeEffects();
-
-      if (enabled && !compressorEffectId) {
-        const result = bridge.applyCompressor(clipId, compressor);
-        if (result.success && result.effectId) {
-          setCompressorEffectId(result.effectId);
-        }
-      } else if (compressorEffectId) {
-        toggleAudioEffect(clipId, compressorEffectId, enabled);
-      }
-
-      setCompressorEnabled(enabled);
-    },
-    [clipId, compressorEffectId, compressor, toggleAudioEffect],
-  );
-
-  // Handle compressor change
-  const handleCompressorChange = useCallback(
-    (key: keyof CompressorConfig, value: number) => {
-      const bridge = getAudioBridgeEffects();
-
-      setCompressor((prev) => {
-        const newCompressor = { ...prev, [key]: value };
-
-        if (compressorEffectId && compressorEnabled) {
-          bridge.updateCompressor(clipId, compressorEffectId, newCompressor);
-        }
-
-        return newCompressor;
-      });
-    },
-    [clipId, compressorEffectId, compressorEnabled],
-  );
-
-  // Handle reverb toggle
-  const handleReverbToggle = useCallback(
-    (enabled: boolean) => {
-      const bridge = getAudioBridgeEffects();
-
-      if (enabled && !reverbEffectId) {
-        const result = bridge.applyReverb(clipId, reverb);
-
-        if (result.success && result.effectId) {
-          setReverbEffectId(result.effectId);
-        }
-      } else if (reverbEffectId) {
-        toggleAudioEffect(clipId, reverbEffectId, enabled);
-      }
-
-      setReverbEnabled(enabled);
-    },
-    [clipId, reverbEffectId, reverb, toggleAudioEffect],
-  );
-
-  // Handle reverb change
-  const handleReverbChange = useCallback(
-    (key: keyof ReverbConfig, value: number) => {
-      const bridge = getAudioBridgeEffects();
-
-      setReverb((prev) => {
-        const newReverb = { ...prev, [key]: value };
-
-        if (reverbEffectId && reverbEnabled) {
-          bridge.updateReverb(clipId, reverbEffectId, newReverb);
-        }
-
-        return newReverb;
-      });
-    },
-    [clipId, reverbEffectId, reverbEnabled],
-  );
-
-  // Handle delay toggle
-  const handleDelayToggle = useCallback(
-    (enabled: boolean) => {
-      const bridge = getAudioBridgeEffects();
-
-      if (enabled && !delayEffectId) {
-        const result = bridge.applyDelay(clipId, delay);
-
-        if (result.success && result.effectId) {
-          setDelayEffectId(result.effectId);
-        }
-      } else if (delayEffectId) {
-        toggleAudioEffect(clipId, delayEffectId, enabled);
-      }
-
-      setDelayEnabled(enabled);
-    },
-    [clipId, delayEffectId, delay, toggleAudioEffect],
-  );
-
-  // Handle delay change
-  const handleDelayChange = useCallback(
-    (key: keyof DelayConfig, value: number) => {
-      const bridge = getAudioBridgeEffects();
-
-      setDelay((prev) => {
-        const newDelay = { ...prev, [key]: value };
-
-        if (delayEffectId && delayEnabled) {
-          bridge.updateDelay(clipId, delayEffectId, newDelay);
-        }
-
-        return newDelay;
-      });
-    },
-    [clipId, delayEffectId, delayEnabled],
-  );
+  const compressor = values("compressor");
+  const reverb = values("reverb");
+  const delay = values("delay");
 
   return (
     <div className="space-y-3">
@@ -403,15 +138,15 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
 
       <SubSection
         title="Equalizer"
-        enabled={eqEnabled}
-        onToggle={handleEqToggle}
+        enabled={isOn("eq")}
+        onToggle={toggle("eq")}
         defaultOpen
       >
         <div className="flex justify-around py-2">
-          {eqBands.map((band, index) => (
+          {eqBands.map((band, index) => HAS_GAIN.includes(band.type) && (
             <EQBand
-              key={band.frequency}
-              frequency={band.frequency}
+              key={`${band.type}-${band.frequency}-${index}`}
+              frequency={formatFrequency(band.frequency)}
               gain={band.gain}
               onChange={(gain) => handleEqBandChange(index, gain)}
             />
@@ -420,15 +155,34 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
       </SubSection>
 
       <SubSection
+        title="Noise Reduction"
+        enabled={isOn("noiseReduction")}
+        onToggle={toggle("noiseReduction")}
+      >
+        <Slider
+          label="Reduction"
+          value={values("noiseReduction").reduction * 100}
+          onChange={(v) => change("noiseReduction")("reduction", v / 100)}
+          min={0}
+          max={100}
+          unit="%"
+        />
+        <p className="text-[9px] text-text-muted">
+          Good on steady room noise, like a fan or an air conditioner. Weak on
+          traffic.
+        </p>
+      </SubSection>
+
+      <SubSection
         title="Compressor"
-        enabled={compressorEnabled}
-        onToggle={handleCompressorToggle}
+        enabled={isOn("compressor")}
+        onToggle={toggle("compressor")}
       >
         <div className="space-y-2">
           <Slider
             label="Threshold"
             value={compressor.threshold}
-            onChange={(v) => handleCompressorChange("threshold", v)}
+            onChange={(v) => change("compressor")("threshold", v)}
             min={-60}
             max={0}
             unit="dB"
@@ -436,7 +190,7 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
           <Slider
             label="Ratio"
             value={compressor.ratio}
-            onChange={(v) => handleCompressorChange("ratio", v)}
+            onChange={(v) => change("compressor")("ratio", v)}
             min={1}
             max={20}
             step={0.5}
@@ -445,7 +199,7 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
           <Slider
             label="Attack"
             value={compressor.attack * 1000}
-            onChange={(v) => handleCompressorChange("attack", v / 1000)}
+            onChange={(v) => change("compressor")("attack", v / 1000)}
             min={1}
             max={100}
             step={1}
@@ -454,7 +208,7 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
           <Slider
             label="Release"
             value={compressor.release * 1000}
-            onChange={(v) => handleCompressorChange("release", v / 1000)}
+            onChange={(v) => change("compressor")("release", v / 1000)}
             min={10}
             max={1000}
             unit="ms"
@@ -464,14 +218,14 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
 
       <SubSection
         title="Reverb"
-        enabled={reverbEnabled}
-        onToggle={handleReverbToggle}
+        enabled={isOn("reverb")}
+        onToggle={toggle("reverb")}
       >
         <div className="space-y-2">
           <Slider
             label="Room Size"
             value={reverb.roomSize * 100}
-            onChange={(v) => handleReverbChange("roomSize", v / 100)}
+            onChange={(v) => change("reverb")("roomSize", v / 100)}
             min={0}
             max={100}
             unit="%"
@@ -479,7 +233,7 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
           <Slider
             label="Damping"
             value={reverb.damping * 100}
-            onChange={(v) => handleReverbChange("damping", v / 100)}
+            onChange={(v) => change("reverb")("damping", v / 100)}
             min={0}
             max={100}
             unit="%"
@@ -487,7 +241,7 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
           <Slider
             label="Wet/Dry"
             value={reverb.wetLevel * 100}
-            onChange={(v) => handleReverbChange("wetLevel", v / 100)}
+            onChange={(v) => change("reverb")("wetLevel", v / 100)}
             min={0}
             max={100}
             unit="%"
@@ -497,14 +251,14 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
 
       <SubSection
         title="Delay"
-        enabled={delayEnabled}
-        onToggle={handleDelayToggle}
+        enabled={isOn("delay")}
+        onToggle={toggle("delay")}
       >
         <div className="space-y-2">
           <Slider
             label="Time"
             value={delay.time * 1000}
-            onChange={(v) => handleDelayChange("time", v / 1000)}
+            onChange={(v) => change("delay")("time", v / 1000)}
             min={1}
             max={2000}
             unit="ms"
@@ -512,7 +266,7 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
           <Slider
             label="Feedback"
             value={delay.feedback * 100}
-            onChange={(v) => handleDelayChange("feedback", v / 100)}
+            onChange={(v) => change("delay")("feedback", v / 100)}
             min={0}
             max={95}
             unit="%"
@@ -520,7 +274,7 @@ export const AudioEffectsSection: React.FC<AudioEffectsSectionProps> = ({
           <Slider
             label="Wet Level"
             value={delay.wetLevel * 100}
-            onChange={(v) => handleDelayChange("wetLevel", v / 100)}
+            onChange={(v) => change("delay")("wetLevel", v / 100)}
             min={0}
             max={100}
             unit="%"

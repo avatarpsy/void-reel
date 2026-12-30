@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { Slider } from "@openreel/ui";
 import { clipSourceTime, maskAt, type MaskParams, type MaskPlace, type MaskShape } from "@openreel/core";
-import { asUndoStep, startUndoStep } from "../../../services/clip-engine-state";
+import { asUndoStep } from "../../../services/clip-engine-state";
 import {
   addMask, masksOf, onNextPreviewStroke, polygonMask, removeMask, toClipFrame, updateMask, type ClipMask,
 } from "../../../services/picture-tools";
@@ -39,8 +39,7 @@ const MaskSlider: React.FC<{
   max: number;
   unit: string;
   onChange: (value: number) => void;
-  onDone: () => void;
-}> = ({ label, value, min, max, unit, onChange, onDone }) => (
+}> = ({ label, value, min, max, unit, onChange }) => (
   <div className="space-y-1">
     <div className="flex items-center justify-between">
       <label className="text-[9px] text-text-muted">{label}</label>
@@ -56,7 +55,6 @@ const MaskSlider: React.FC<{
       step={1}
       value={[Math.round(value)]}
       onValueChange={(v) => onChange(v[0])}
-      onValueCommit={onDone}
     />
   </div>
 );
@@ -74,8 +72,6 @@ const MaskItem: React.FC<{
   onDelete: () => void;
   onDuplicate: () => void;
   onChange: (params: Partial<MaskParams>) => void;
-  onSlide: (params: Partial<MaskParams>) => void;
-  onSlideDone: () => void;
 }> = ({
   mask,
   place,
@@ -87,13 +83,11 @@ const MaskItem: React.FC<{
   onDelete,
   onDuplicate,
   onChange,
-  onSlide,
-  onSlideDone,
 }) => {
   const shape = MASK_SHAPES.find((s) => s.id === mask.shape)!;
   const MaskIcon = mask.drawn ? Pen : shape.icon;
   const slider = (label: string, value: number, min: number, max: number, unit: string, params: (v: number) => Partial<MaskParams>) => (
-    <MaskSlider label={label} value={value} min={min} max={max} unit={unit} onChange={(v) => onSlide(params(v))} onDone={onSlideDone} />
+    <MaskSlider label={label} value={value} min={min} max={max} unit={unit} onChange={(v) => onChange(params(v))} />
   );
 
   return (
@@ -243,21 +237,6 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
   const change = (mask: ClipMask, params: Partial<MaskParams>) =>
     asUndoStep(clipId, "Change mask", () => updateMask(clipId, mask.id, params, sourceTime));
 
-  /** One drag of a slider is one undo step. */
-  const drag = useRef<(() => void) | null>(null);
-  const endDrag = () => {
-    drag.current?.();
-    drag.current = null;
-  };
-  useEffect(() => endDrag, [clipId]);
-  const slide = (mask: ClipMask, params: Partial<MaskParams>) => {
-    if (!drag.current) {
-      drag.current = startUndoStep(clipId, "Change mask");
-      // A drag that ends where it began sends no commit.
-      window.addEventListener("pointerup", () => setTimeout(endDrag), { once: true });
-    }
-    updateMask(clipId, mask.id, params, sourceTime);
-  };
   const remove = (ids: string[]) =>
     asUndoStep(clipId, "Delete mask", () => ids.forEach((id) => removeMask(clipId, id)));
 
@@ -371,8 +350,6 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
                   add(params);
                 }}
                 onChange={(params) => change(mask, params)}
-                onSlide={(params) => slide(mask, params)}
-                onSlideDone={endDrag}
               />
             ))}
           </div>

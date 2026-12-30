@@ -1,351 +1,172 @@
+/**
+ * NOISE REDUCTION: lowers a steady background (hiss, fan, traffic hum) under
+ * speech, without a sample of the noise.
+ *
+ * The noise level of every frequency is read from the quietest moments around
+ * each point, so no step where the person marks "only noise" is needed and a
+ * background that changes slowly is followed. Each frequency is then turned
+ * down by how likely it is to be noise there (log-MMSE, Ephraim and Malah
+ * 1985), which avoids the ringing of plain spectral subtraction. Where nothing
+ * around a frequency stands out from the noise, all of it goes down alike, so
+ * the pauses keep a quiet even background instead of a warble.
+ *
+ * Both channels share one gain, so the stereo picture does not move. Output
+ * is sample-aligned with the input.
+ */
 import { FFT } from "./fft";
-import { WasmFFT, getWasmFFT, initWasmFFT } from "../wasm/fft";
 
-export interface NoiseProfile {
-  readonly frequencyBins: Float32Array;
-  readonly magnitudes: Float32Array;
-  readonly standardDeviations: Float32Array;
-  readonly sampleRate: number;
-  readonly fftSize: number;
+/** How far noise is turned down, dB: 12 at 0.5, 18 at 1. Deeper takes the soft
+ *  consonants of a noisy recording with it. */
+const reductionDb = (amount: number) => 18 * Math.pow(amount, 0.6);
+/** Frames averaged into one reading of the noise. */
+const BLOCK = 8;
+/** Seconds either side that count as "around here". */
+const REACH_SEC = 6;
+/** Share of the readings taken as noise only. */
+const QUANTILE = 0.1;
+/** The quiet tenth of steady noise lies about 1.6x below its average; a little
+ *  more leaves the pauses without a warble. */
+const QUANTILE_BIAS = 2;
+const SMOOTHING = 0.92;
+/** Frequencies on each side that are asked whether something speaks here. */
+const NEAR = 16;
+/** Below this a frame is digital silence and says nothing about the noise. */
+const EMPTY = 1e-10;
+
+/** Exponential integral E1 (Abramowitz and Stegun 5.1.53, 5.1.56). */
+function expint(x: number): number {
+  if (x < 1) {
+    return -Math.log(x) - 0.57721566 + x * (0.99999193 + x * (-0.24991055 + x * (0.05519968 + x * (-0.00976004 + x * 0.00107857))));
+  }
+  const a = x * (x * (x * (x + 8.5733287401) + 18.059016973) + 8.6347608925) + 0.2677737343;
+  const b = x * (x * (x * (x + 9.5733223454) + 25.6329561486) + 21.0996530827) + 3.9584969228;
+  return (a / b) * (Math.exp(-x) / x);
 }
 
-export interface NoiseReductionConfig {
-  threshold: number;
-  reduction: number;
-  attack: number;
-  release: number;
-  smoothing: number;
-}
+const pause = () => new Promise<void>((r) => setTimeout(r));
 
-export const DEFAULT_NOISE_REDUCTION_CONFIG: NoiseReductionConfig = {
-  threshold: -40,
-  reduction: 0.5,
-  attack: 10,
-  release: 100,
-  smoothing: 0.5,
-};
+export async function reduceNoise(
+  channels: Float32Array[],
+  sampleRate: number,
+  reduction: number,
+): Promise<Float32Array[]> {
+  const length = channels[0]?.length ?? 0;
+  const amount = Math.max(0, Math.min(1, reduction));
+  if (length === 0 || amount === 0) return channels;
 
-export class SpectralNoiseReducer {
-  private config: NoiseReductionConfig;
-  private noiseProfile: NoiseProfile | null = null;
-  private fftSize: number;
-  private hopSize: number;
-  private fft: FFT | WasmFFT;
-  private wasmInitialized: boolean = false;
+  const size = sampleRate > 32000 ? 2048 : sampleRate > 16000 ? 1024 : 512;
+  const hop = size / 4;
+  const bins = size / 2 + 1;
+  const fft = new FFT(size);
+  const window = Float32Array.from({ length: size }, (_, i) => Math.sin((Math.PI * (i + 0.5)) / size));
+  const frames = Math.ceil((length + size) / hop);
+  const left = channels[0];
+  // A stereo pair goes through one transform as real and imaginary part.
+  const right = channels[1];
+  const re = new Float32Array(size);
+  const im = new Float32Array(size);
+  const power = new Float32Array(bins);
 
-  constructor(config: Partial<NoiseReductionConfig> = {}) {
-    this.config = { ...DEFAULT_NOISE_REDUCTION_CONFIG, ...config };
-    this.fftSize = 2048;
-    this.hopSize = this.fftSize / 4;
-    this.fft = getWasmFFT(this.fftSize);
-    this.initWasm();
+  const analyse = (frame: number) => {
+    const at = frame * hop - size + hop;
+    for (let i = 0; i < size; i++) {
+      const s = at + i;
+      const inside = s >= 0 && s < length;
+      re[i] = inside ? left[s] * window[i] : 0;
+      im[i] = inside && right ? right[s] * window[i] : 0;
+    }
+    fft.transform(re, im);
+    for (let k = 0; k < bins; k++) {
+      const m = (size - k) % size;
+      power[k] = (re[k] * re[k] + im[k] * im[k] + re[m] * re[m] + im[m] * im[m]) / 2;
+    }
+  };
+
+  // First pass: how loud each frequency is, one reading per block.
+  const blocks = Math.ceil(frames / BLOCK);
+  const readings = new Float32Array(blocks * bins);
+  const heard: boolean[] = [];
+  for (let b = 0; b < blocks; b++) {
+    const row = readings.subarray(b * bins, (b + 1) * bins);
+    let all = true;
+    for (let f = b * BLOCK; f < (b + 1) * BLOCK; f++) {
+      analyse(f);
+      let sum = 0;
+      for (let k = 0; k < bins; k++) { row[k] += power[k] / BLOCK; sum += power[k]; }
+      if (sum / (size * size) < EMPTY) all = false;
+    }
+    heard[b] = all;
+    if (b % 32 === 31) await pause();
   }
 
-  private async initWasm(): Promise<void> {
-    if (this.wasmInitialized) return;
-    try {
-      await initWasmFFT();
-      if (this.fft instanceof WasmFFT) {
-        await this.fft.ensureWasm();
+  // The noise around a moment: the quiet end of the readings near it.
+  const perSecond = sampleRate / (hop * BLOCK);
+  const step = Math.max(1, Math.round(perSecond));
+  const reach = Math.round(REACH_SEC * perSecond);
+  const noiseAround = (block: number): Float32Array => {
+    // At the ends of the file the same length of sound is used, shifted in.
+    const from = Math.max(0, Math.min(block - reach, blocks - 2 * reach));
+    const rows: number[] = [];
+    for (let b = from; b < Math.min(blocks, from + 2 * reach + 1); b++) if (heard[b]) rows.push(b);
+    const out = new Float32Array(bins);
+    if (rows.length === 0) return out;
+    const values = new Float32Array(rows.length);
+    const rank = Math.floor(QUANTILE * (rows.length - 1));
+    for (let k = 0; k < bins; k++) {
+      for (let i = 0; i < rows.length; i++) values[i] = readings[rows[i] * bins + k];
+      out[k] = values.sort()[rank] * QUANTILE_BIAS;
+    }
+    return out.map((v, k) => (out[Math.max(0, k - 1)] + v + out[Math.min(bins - 1, k + 1)]) / 3);
+  };
+
+  // Second pass: turn every frequency down by how much of it is noise.
+  const lowest = Math.pow(10, -reductionDb(amount) / 20);
+  const out = channels.slice(0, 2).map(() => new Float32Array(length));
+  const kept = new Float32Array(bins);
+  const over = new Float32Array(bins);
+  const sums = new Float64Array(bins + 1);
+  const level = new Float32Array(bins);
+  let noise = noiseAround(0);
+  let next = noise;
+  let anchor = 0;
+  for (let f = 0; f < frames; f++) {
+    const block = f / BLOCK;
+    if (f === 0 || block >= anchor + step) {
+      if (f > 0) { anchor += step; noise = next; }
+      next = anchor + step < blocks ? noiseAround(anchor + step) : noise;
+      await pause();
+    }
+    const mix = Math.min(1, (block - anchor) / step);
+    analyse(f);
+    for (let k = 0; k < bins; k++) {
+      level[k] = noise[k] + (next[k] - noise[k]) * mix;
+      // How far this moment stands out from the noise, over the last few frames.
+      over[k] = 0.7 * over[k] + 0.3 * (level[k] > 0 ? Math.min(8, power[k] / level[k]) : 8);
+      sums[k + 1] = sums[k] + over[k];
+    }
+    for (let k = 0; k < bins; k++) {
+      let gain = 1;
+      if (level[k] > 0) {
+        const post = Math.min(1e4, power[k] / level[k]);
+        const prior = Math.max(0.003, SMOOTHING * (kept[k] / level[k]) + (1 - SMOOTHING) * Math.max(0, post - 1));
+        const wiener = prior / (1 + prior);
+        gain = Math.min(1, wiener * Math.exp(0.5 * expint(Math.max(1e-6, wiener * post))));
       }
-      this.wasmInitialized = true;
-    } catch {
-      this.wasmInitialized = false;
+      kept[k] = gain * gain * power[k];
+      const from = Math.max(0, k - NEAR);
+      const to = Math.min(bins, k + NEAR + 1);
+      const speaks = Math.max(0, Math.min(1, ((sums[to] - sums[from]) / (to - from) - 1.3) / 0.7));
+      gain = lowest * Math.pow(Math.max(lowest, gain) / lowest, speaks);
+      re[k] *= gain; im[k] *= gain;
+      if (k > 0 && k < size / 2) { re[size - k] *= gain; im[size - k] *= gain; }
+    }
+    fft.transform(im, re);
+    const at = f * hop - size + hop;
+    for (let i = Math.max(0, -at); i < size && at + i < length; i++) {
+      const w = window[i] / (2 * size);
+      out[0][at + i] += re[i] * w;
+      if (right) out[1][at + i] += im[i] * w;
     }
   }
-
-  learnNoiseProfile(noiseBuffer: AudioBuffer): NoiseProfile {
-    const channelData = noiseBuffer.getChannelData(0);
-    const sampleRate = noiseBuffer.sampleRate;
-    const numFrames =
-      Math.floor((channelData.length - this.fftSize) / this.hopSize) + 1;
-
-    if (numFrames < 1) {
-      throw new Error("Noise sample too short for analysis");
-    }
-
-    const halfFFT = this.fftSize / 2;
-    const magnitudeSum = new Float32Array(halfFFT);
-    const magnitudeSumSq = new Float32Array(halfFFT);
-
-    // Analyze each frame
-    for (let frame = 0; frame < numFrames; frame++) {
-      const start = frame * this.hopSize;
-      const frameData = this.extractFrame(channelData, start);
-      const magnitudes = this.computeMagnitudeSpectrum(frameData);
-
-      for (let i = 0; i < halfFFT; i++) {
-        magnitudeSum[i] += magnitudes[i];
-        magnitudeSumSq[i] += magnitudes[i] * magnitudes[i];
-      }
-    }
-    const meanMagnitudes = new Float32Array(halfFFT);
-    const stdMagnitudes = new Float32Array(halfFFT);
-
-    for (let i = 0; i < halfFFT; i++) {
-      meanMagnitudes[i] = magnitudeSum[i] / numFrames;
-      const variance =
-        magnitudeSumSq[i] / numFrames - meanMagnitudes[i] * meanMagnitudes[i];
-      stdMagnitudes[i] = Math.sqrt(Math.max(0, variance));
-    }
-    const frequencyBins = new Float32Array(halfFFT);
-    const binWidth = sampleRate / this.fftSize;
-    for (let i = 0; i < halfFFT; i++) {
-      frequencyBins[i] = i * binWidth;
-    }
-
-    this.noiseProfile = {
-      frequencyBins,
-      magnitudes: meanMagnitudes,
-      standardDeviations: stdMagnitudes,
-      sampleRate,
-      fftSize: this.fftSize,
-    };
-
-    return this.noiseProfile;
-  }
-
-  getNoiseProfile(): NoiseProfile | null {
-    return this.noiseProfile;
-  }
-
-  setNoiseProfile(profile: NoiseProfile): void {
-    this.noiseProfile = profile;
-    if (this.fftSize !== profile.fftSize) {
-      this.fftSize = profile.fftSize;
-      this.hopSize = this.fftSize / 4;
-      this.fft = getWasmFFT(this.fftSize);
-      this.initWasm();
-    }
-  }
-
-  async processBuffer(
-    inputBuffer: AudioBuffer,
-    context: BaseAudioContext,
-  ): Promise<AudioBuffer> {
-    if (!this.noiseProfile) {
-      throw new Error("No noise profile set. Call learnNoiseProfile() first.");
-    }
-
-    const numChannels = inputBuffer.numberOfChannels;
-    const outputBuffer = context.createBuffer(
-      numChannels,
-      inputBuffer.length,
-      inputBuffer.sampleRate,
-    );
-
-    for (let channel = 0; channel < numChannels; channel++) {
-      const inputData = inputBuffer.getChannelData(channel);
-      const outputData = outputBuffer.getChannelData(channel);
-      this.processChannel(inputData, outputData);
-    }
-
-    return outputBuffer;
-  }
-
-  private processChannel(input: Float32Array, output: Float32Array): void {
-    const numFrames =
-      Math.floor((input.length - this.fftSize) / this.hopSize) + 1;
-    output.fill(0);
-
-    // Overlap-add buffer for reconstruction
-    const overlapBuffer = new Float32Array(input.length);
-    for (let frame = 0; frame < numFrames; frame++) {
-      const start = frame * this.hopSize;
-      const frameData = this.extractFrame(input, start);
-
-      // Compute magnitude and phase
-      const { magnitudes, phases } = this.computeSpectrum(frameData);
-      const processedMagnitudes = this.applySpectralSubtraction(magnitudes);
-
-      // Reconstruct time-domain signal
-      const reconstructed = this.reconstructFrame(processedMagnitudes, phases);
-
-      // Overlap-add
-      for (let i = 0; i < this.fftSize; i++) {
-        if (start + i < overlapBuffer.length) {
-          overlapBuffer[start + i] += reconstructed[i];
-        }
-      }
-    }
-
-    // Normalize by overlap factor and copy to output
-    const overlapFactor = this.fftSize / this.hopSize;
-    for (let i = 0; i < output.length; i++) {
-      output[i] = overlapBuffer[i] / overlapFactor;
-    }
-  }
-
-  private extractFrame(input: Float32Array, start: number): Float32Array {
-    const frame = new Float32Array(this.fftSize);
-
-    for (let i = 0; i < this.fftSize; i++) {
-      const idx = start + i;
-      const sample = idx < input.length ? input[idx] : 0;
-      const window =
-        0.5 * (1 - Math.cos((2 * Math.PI * i) / (this.fftSize - 1)));
-      frame[i] = sample * window;
-    }
-
-    return frame;
-  }
-
-  private computeMagnitudeSpectrum(frame: Float32Array): Float32Array {
-    const { real, imag } = this.fft.forward(frame);
-    return this.fft.getMagnitude(real, imag);
-  }
-
-  private computeSpectrum(frame: Float32Array): {
-    magnitudes: Float32Array;
-    phases: Float32Array;
-  } {
-    const { real, imag } = this.fft.forward(frame);
-    return this.fft.getMagnitudeAndPhase(real, imag);
-  }
-
-  private applySpectralSubtraction(magnitudes: Float32Array): Float32Array {
-    if (!this.noiseProfile) {
-      return magnitudes;
-    }
-
-    const halfFFT = magnitudes.length;
-    const result = new Float32Array(halfFFT);
-    const thresholdLinear = Math.pow(10, this.config.threshold / 20);
-
-    for (let i = 0; i < halfFFT; i++) {
-      const noiseMag = this.noiseProfile.magnitudes[i] || 0;
-      const noiseStd = this.noiseProfile.standardDeviations[i] || 0;
-
-      // Spectral subtraction with over-subtraction factor
-      const overSubtraction = 1 + this.config.reduction;
-      const subtracted =
-        magnitudes[i] - overSubtraction * (noiseMag + noiseStd);
-
-      // Spectral floor to prevent musical noise
-      const floor = noiseMag * (1 - this.config.reduction) * thresholdLinear;
-      const smoothed = Math.max(subtracted, floor);
-      result[i] =
-        smoothed * (1 - this.config.smoothing) +
-        magnitudes[i] * this.config.smoothing;
-    }
-
-    return result;
-  }
-
-  private reconstructFrame(
-    magnitudes: Float32Array,
-    phases: Float32Array,
-  ): Float32Array {
-    const { real, imag } = this.fft.fromMagnitudeAndPhase(magnitudes, phases);
-    const timeDomain = this.fft.inverse(real, imag);
-    return this.fft.applySynthesisWindow(timeDomain);
-  }
-
-  setConfig(config: Partial<NoiseReductionConfig>): void {
-    this.config = { ...this.config, ...config };
-  }
-
-  getConfig(): NoiseReductionConfig {
-    return { ...this.config };
-  }
-}
-
-export function detectNoiseSegments(
-  buffer: AudioBuffer,
-  threshold: number = -50,
-  minDuration: number = 0.5,
-): Array<{ start: number; end: number }> {
-  const channelData = buffer.getChannelData(0);
-  const sampleRate = buffer.sampleRate;
-  const thresholdLinear = Math.pow(10, threshold / 20);
-  const windowSize = Math.floor(sampleRate * 0.05); // 50ms windows
-
-  const segments: Array<{ start: number; end: number }> = [];
-  let segmentStart: number | null = null;
-
-  for (let i = 0; i < channelData.length; i += windowSize) {
-    const end = Math.min(i + windowSize, channelData.length);
-    let sumSquares = 0;
-    for (let j = i; j < end; j++) {
-      sumSquares += channelData[j] * channelData[j];
-    }
-    const rms = Math.sqrt(sumSquares / (end - i));
-
-    const isQuiet = rms < thresholdLinear;
-    const currentTime = i / sampleRate;
-
-    if (isQuiet && segmentStart === null) {
-      segmentStart = currentTime;
-    } else if (!isQuiet && segmentStart !== null) {
-      const duration = currentTime - segmentStart;
-      if (duration >= minDuration) {
-        segments.push({ start: segmentStart, end: currentTime });
-      }
-      segmentStart = null;
-    }
-  }
-  if (segmentStart !== null) {
-    const duration = buffer.duration - segmentStart;
-    if (duration >= minDuration) {
-      segments.push({ start: segmentStart, end: buffer.duration });
-    }
-  }
-
-  return segments;
-}
-
-export function extractAudioSegment(
-  buffer: AudioBuffer,
-  start: number,
-  end: number,
-  context: BaseAudioContext,
-): AudioBuffer {
-  const startSample = Math.floor(start * buffer.sampleRate);
-  const endSample = Math.floor(end * buffer.sampleRate);
-  const length = endSample - startSample;
-
-  const extracted = context.createBuffer(
-    buffer.numberOfChannels,
-    length,
-    buffer.sampleRate,
-  );
-
-  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
-    const sourceData = buffer.getChannelData(channel);
-    const destData = extracted.getChannelData(channel);
-
-    for (let i = 0; i < length; i++) {
-      destData[i] = sourceData[startSample + i] || 0;
-    }
-  }
-
-  return extracted;
-}
-
-export async function autoLearnNoiseProfile(
-  buffer: AudioBuffer,
-  context: BaseAudioContext,
-): Promise<NoiseProfile | null> {
-  const segments = detectNoiseSegments(buffer, -50, 0.5);
-
-  if (segments.length === 0) {
-    return null;
-  }
-
-  // Use the longest quiet segment
-  const longestSegment = segments.reduce((longest, current) => {
-    const currentDuration = current.end - current.start;
-    const longestDuration = longest.end - longest.start;
-    return currentDuration > longestDuration ? current : longest;
-  });
-  const noiseSegment = extractAudioSegment(
-    buffer,
-    longestSegment.start,
-    longestSegment.end,
-    context,
-  );
-
-  // Learn profile
-  const reducer = new SpectralNoiseReducer();
-  return reducer.learnNoiseProfile(noiseSegment);
+  return out;
 }

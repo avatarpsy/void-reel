@@ -31,6 +31,8 @@ import {
   Maximize,
 } from "lucide-react";
 import { useProjectStore } from "../../stores/project-store";
+import { getSpeedEngine, type ClipEngineState } from "@openreel/core";
+import { asUndoStep, captureClipEngineState, deleteGraphic } from "../../services/clip-engine-state";
 import { useTimelineStore, ZOOM_PRESETS } from "../../stores/timeline-store";
 import { useUIStore } from "../../stores/ui-store";
 
@@ -117,8 +119,6 @@ export const Timeline: React.FC = () => {
     removeClip,
     addTrack,
     reorderTrack,
-    deleteShapeClip,
-    deleteSVGClip,
     deleteTextClip,
     removeMarker,
     updateMarker,
@@ -434,11 +434,7 @@ export const Timeline: React.FC = () => {
 
       const graphicClip = allShapeClips.find((gc) => gc.id === id);
       if (graphicClip) {
-        if (graphicClip.type === "svg") {
-          deleteSVGClip(id);
-        } else {
-          deleteShapeClip(id);
-        }
+        deleteGraphic(id);
         continue;
       }
 
@@ -452,8 +448,6 @@ export const Timeline: React.FC = () => {
     allTextClips,
     allShapeClips,
     deleteTextClip,
-    deleteShapeClip,
-    deleteSVGClip,
   ]);
 
   const handleBackgroundClick = useCallback(() => {
@@ -938,9 +932,17 @@ export const Timeline: React.FC = () => {
     const textClips: Array<{ clipId: string; state: any }> = [];
     const invClips: Array<{ clipId: string; state: any }> = [];
     const invTextClips: Array<{ clipId: string; state: any }> = [];
+    const engines: Array<{ clipId: string; state: ClipEngineState }> = [];
+    const invEngines: typeof engines = [];
     for (const [id, b] of session.before) {
       if (session.executorCommitted.has(id)) continue; // already an executor entry
-      if (b.kind === "shape") continue; // graphics aren't executor-reachable
+      if (b.kind === "shape") {
+        const now = captureClipEngineState(id);
+        if (!now.graphic || now.graphic.startTime === b.state.startTime) continue;
+        engines.push({ clipId: id, state: now });
+        invEngines.push({ clipId: id, state: { ...now, graphic: b.state } });
+        continue;
+      }
       let after: any = null;
       if (b.kind === "text") after = freshText.find((t) => t?.id === id);
       else
@@ -954,12 +956,12 @@ export const Timeline: React.FC = () => {
       (b.kind === "text" ? textClips : clips).push({ clipId: id, state: a });
       (b.kind === "text" ? invTextClips : invClips).push({ clipId: id, state: b.state });
     }
-    if (clips.length > 0 || textClips.length > 0) {
+    if (clips.length > 0 || textClips.length > 0 || engines.length > 0) {
       const now = Date.now();
-      const label = clips.length + textClips.length > 1 ? "Move clips" : "Move clip";
+      const label = clips.length + textClips.length + engines.length > 1 ? "Move clips" : "Move clip";
       (useProjectStore.getState() as any).actionHistory.push(
-        { id: `move-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips, textClips } },
-        { id: `move-inv-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: invClips, textClips: invTextClips } },
+        { id: `move-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips, textClips, engines } },
+        { id: `move-inv-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: invClips, textClips: invTextClips, engines: invEngines } },
       );
       useProjectStore.setState((s) => ({ project: { ...s.project, modifiedAt: Date.now() } }));
     }
@@ -1142,15 +1144,16 @@ export const Timeline: React.FC = () => {
         return kf;
       });
 
-      if (graphicClip.type === "sticker" || graphicClip.type === "emoji") {
-        graphicsEngine.updateStickerClip(clipId, updates);
-      } else if (graphicClip.type === "svg") {
-        graphicsEngine.updateSVGClip(clipId, updates);
-      } else {
-        graphicsEngine.updateShapeClip(clipId, updates);
-      }
-
-      useProjectStore.getState().updateClipKeyframes(clipId, adjustedKeyframes);
+      asUndoStep(clipId, "Trim graphic", () => {
+        const change = { ...updates, keyframes: adjustedKeyframes };
+        if (graphicClip.type === "sticker" || graphicClip.type === "emoji") {
+          graphicsEngine.updateStickerClip(clipId, change);
+        } else if (graphicClip.type === "svg") {
+          graphicsEngine.updateSVGClip(clipId, change);
+        } else {
+          graphicsEngine.updateShapeClip(clipId, change);
+        }
+      });
 
       useProjectStore.setState((state) => ({
         project: { ...state.project, modifiedAt: Date.now() },
@@ -1229,6 +1232,11 @@ export const Timeline: React.FC = () => {
       const oldDuration = clip.duration;
       const oldInPoint = clip.inPoint ?? 0;
       const oldOutPoint = clip.outPoint ?? oldInPoint + clip.duration;
+      // Source seconds per timeline second: 2 for a 2x clip. Reversed, the
+      // left edge shows the END of the source.
+      const retimed = getSpeedEngine().getClipSpeedData(clipId);
+      const rate = retimed ? (oldOutPoint - oldInPoint) / Math.max(0.01, oldDuration) : 1;
+      const backwards = !!retimed && getSpeedEngine().isReverse(clipId);
 
       // Premiere/Resolve trim bounds:
       //  • never overlap a neighbouring clip on the same track,
@@ -1264,31 +1272,35 @@ export const Timeline: React.FC = () => {
         // Hard stops: previous clip's end, and the media's own start
         // (startTime - oldInPoint is where source time 0 sits on the
         // timeline — dragging further left would freeze the first frame).
-        const minTime = Math.max(prevEnd, clip.startTime - oldInPoint);
+        const before = backwards ? sourceDur - oldOutPoint : oldInPoint;
+        const minTime = Math.max(prevEnd, clip.startTime - before / rate);
         const clampedTime = Math.max(newTime, minTime);
         const trimDelta = clampedTime - clip.startTime;
-        const nextInPoint = Math.max(0, oldInPoint + trimDelta);
-        const nextDuration = Math.max(0.1, oldOutPoint - nextInPoint);
+        const nextInPoint = backwards ? oldInPoint : Math.max(0, oldInPoint + trimDelta * rate);
+        const nextOutPoint = backwards ? oldOutPoint - trimDelta * rate : oldOutPoint;
+        const nextDuration = Math.max(0.1, (nextOutPoint - nextInPoint) / rate);
 
         updates = {
           startTime: clampedTime,
           inPoint: nextInPoint,
-          outPoint: oldOutPoint,
+          outPoint: nextOutPoint,
           duration: nextDuration,
         };
       } else {
         const maxDuration = Math.min(
           Number.isFinite(nextStart) ? Math.max(0.1, nextStart - clip.startTime) : Infinity,
-          Number.isFinite(sourceDur) ? Math.max(0.1, sourceDur - oldInPoint) : Infinity,
+          Number.isFinite(sourceDur) || backwards
+            ? Math.max(0.1, (backwards ? oldOutPoint : sourceDur - oldInPoint) / rate)
+            : Infinity,
         );
         const nextDuration = Math.min(
           Math.max(0.1, newTime - clip.startTime),
           maxDuration,
         );
-        const nextOutPoint = oldInPoint + nextDuration;
-
         updates = {
-          outPoint: nextOutPoint,
+          ...(backwards
+            ? { inPoint: Math.max(0, oldOutPoint - nextDuration * rate) }
+            : { outPoint: oldInPoint + nextDuration * rate }),
           duration: nextDuration,
         };
       }

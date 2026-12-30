@@ -1,4 +1,4 @@
-import React, { useRef } from "react";
+import React from "react";
 import {
   User,
   ImageIcon,
@@ -13,7 +13,7 @@ import { CutoutCancelled } from "@openreel/cutout";
 import { toast } from "../../../stores/notification-store";
 import { useProjectStore } from "../../../stores/project-store";
 import { backgroundRemovalOf, removeBackground, setBackgroundRemoval, useCutoutJobs, type CutoutLook } from "../../../services/background-removal";
-import { asUndoStep, startUndoStep } from "../../../services/clip-engine-state";
+import { asUndoStep } from "../../../services/clip-engine-state";
 
 interface BackgroundRemovalSectionProps {
   clipId: string;
@@ -47,20 +47,6 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
   const settings = { ...CUTOUT_DEFAULTS, enabled: false, backgroundImageId: undefined, notes: [] as string[], kept: 0, ...backgroundRemovalOf(clipId) };
   const again = settings.notes.some((n) => /again/i.test(n));
 
-  // A drag is one undo step.
-  const drag = useRef<(() => void) | null>(null);
-  const slideDone = () => {
-    drag.current?.();
-    drag.current = null;
-  };
-  const slide = (updates: CutoutLook) => {
-    if (!drag.current) {
-      drag.current = startUndoStep(clipId, "Background removal");
-      // A drag that ends where it began sends no commit.
-      window.addEventListener("pointerup", () => setTimeout(slideDone), { once: true });
-    }
-    setBackgroundRemoval(clipId, updates);
-  };
   const updateSettings = (updates: CutoutLook) =>
     asUndoStep(clipId, "Background removal", () => setBackgroundRemoval(clipId, updates));
 
@@ -175,8 +161,7 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
                 max={50}
                 step={1}
                 value={[settings.blurAmount]}
-                onValueChange={(value) => slide({ blurAmount: value[0] })}
-                onValueCommit={slideDone}
+                onValueChange={(value) => updateSettings({ blurAmount: value[0] })}
               />
             </div>
           )}
@@ -203,8 +188,7 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
               <input
                 type="color"
                 value={settings.backgroundColor}
-                onChange={(e) => slide({ backgroundColor: e.target.value })}
-                onBlur={slideDone}
+                onChange={(e) => updateSettings({ backgroundColor: e.target.value })}
                 className="w-full h-8 rounded cursor-pointer"
               />
             </div>
@@ -244,8 +228,7 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
               max={10}
               step={1}
               value={[settings.edgeBlur]}
-              onValueChange={(value) => slide({ edgeBlur: value[0] })}
-              onValueCommit={slideDone}
+              onValueChange={(value) => updateSettings({ edgeBlur: value[0] })}
             />
           </div>
 
@@ -263,8 +246,7 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
               max={100}
               step={1}
               value={[settings.threshold * 100]}
-              onValueChange={(value) => slide({ threshold: value[0] / 100 })}
-              onValueCommit={slideDone}
+              onValueChange={(value) => updateSettings({ threshold: value[0] / 100 })}
             />
           </div>
 

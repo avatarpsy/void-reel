@@ -416,7 +416,9 @@ describe("ExportEngine", () => {
         }),
       });
 
-      mockRenderAudio.mockResolvedValue({ buffer: { duration: 15 } });
+      mockRenderAudio.mockImplementation(async (_project, _start, duration) => ({
+        buffer: { numberOfChannels: 1, sampleRate: 1000, length: duration * 1000, duration, getChannelData: () => new Float32Array(duration * 1000) },
+      }));
 
       await exportEngine.initialize();
 

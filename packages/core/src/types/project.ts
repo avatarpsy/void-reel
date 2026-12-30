@@ -12,6 +12,8 @@ export interface ProjectSettings {
   readonly frameRate: number;
   readonly sampleRate: number;
   readonly channels: number;
+  /** Master fader, linear, 1 = unchanged. */
+  readonly masterVolume?: number | null;
 }
 
 export interface Project {

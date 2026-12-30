@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { TimelineBeatMarker } from "@openreel/core";
-import { nearestBeat } from "./beat-sync";
+import { nearestBeat } from "../../services/beats";
 
 const beat = (time: number, isDownbeat = false): TimelineBeatMarker =>
   ({ time, strength: 1, index: 0, isDownbeat }) as TimelineBeatMarker;

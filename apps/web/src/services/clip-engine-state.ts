@@ -14,8 +14,14 @@ import { useProjectStore } from "../stores/project-store";
 
 const graphics = () => useEngineStore.getState().getGraphicsEngine();
 
+/** Delete a shape, SVG or sticker, whichever it is. False: there is no such graphic. */
+export function deleteGraphic(id: string): boolean {
+  const s = useProjectStore.getState();
+  return s.deleteShapeClip(id) || s.deleteSVGClip(id) || s.deleteStickerClip(id);
+}
+
 /** Every shape, SVG and sticker on the timeline. */
-export function allGraphicClips(): Array<{ id: string; trackId: string }> {
+export function allGraphicClips(): Array<{ id: string; trackId: string; type: string }> {
   const g = graphics();
   return g ? [...g.getAllShapeClips(), ...g.getAllSVGClips(), ...g.getAllStickerClips()] : [];
 }
@@ -131,28 +137,55 @@ export function watchCreations(label: string): { join: () => void; discard: () =
   };
 }
 
-/** A panel's edit of one clip as an undo step, like an agent's edit. */
-export function asUndoStep<T>(clipId: string, label: string, edit: () => T): T {
-  const done = startUndoStep(clipId, label);
-  const result = edit();
-  done();
-  return result;
-}
+type PanelStep = { params: { label: string; clips: object[]; textClips: object[]; engines: object[] } };
+let recording = false;
+let last: { clipId: string; label: string; at: number; step: PanelStep; after: string } | null = null;
 
-/** For a drag: everything until the returned function is called is one undo step. */
-export function startUndoStep(clipId: string, label: string): () => void {
-  const snap = () => ({ clip: structuredClone(useProjectStore.getState().getClip(clipId)), engine: captureClipEngineState(clipId) });
-  const before = snap();
-  let open = true;
-  return () => {
-    if (!open) return;
-    open = false;
-    const after = snap();
-    if (JSON.stringify(before) === JSON.stringify(after)) return;
-    const entry = (id: string, { clip, engine }: typeof before) => ({
-      id: `${id}-${Date.now().toString(36)}`, type: "clip/applyState", timestamp: Date.now(),
-      params: { label, clips: clip ? [{ clipId, state: clip }] : [], engines: [{ clipId, state: engine }] },
-    });
-    useProjectStore.getState().actionHistory.push(entry("panel", after) as never, entry("panel-inv", before) as never);
-  };
+/**
+ * A panel's edit of one clip as an undo step, like an agent's edit. The steps
+ * of one slider drag follow each other closely and stay one entry.
+ * `inOpenStep`: record it in a step that is already open, too.
+ */
+export function asUndoStep<T>(clipId: string, label: string, edit: () => T, inOpenStep = false): T {
+  // An open step (an agent's edit, a paste) already keeps the before and after.
+  const history = useProjectStore.getState().actionHistory;
+  if (recording || (!inOpenStep && history.hasOpenGroup())) return edit();
+  const snap = () => ({
+    clip: structuredClone(useProjectStore.getState().getClip(clipId)) ?? null,
+    text: structuredClone(useEngineStore.getState().getTitleEngine()?.getTextClip(clipId)) ?? null,
+    engine: captureClipEngineState(clipId),
+  });
+  type Snap = ReturnType<typeof snap>;
+  const params = ({ clip, text, engine }: Snap, isText: boolean, isGraphic: boolean) => ({
+    label,
+    clips: clip ? [{ clipId, state: clip }] : [],
+    // Null: there was no such title or graphic, so there is none again.
+    textClips: isText ? [{ clipId, state: text }] : [],
+    engines: [{ clipId, state: isGraphic ? { graphic: null, ...engine } : engine }],
+  });
+
+  const same = last && last.clipId === clipId && last.label === label && Date.now() - last.at < 400
+    && history.peekUndo()?.action === last.step as unknown
+    && !history.getSnapshots().some((s) => s.stackIndex >= history.getUndoStackSize())
+    && !history.canRedo() ? last : null;
+  const before = same ? null : snap();
+  recording = true;
+  let result: T;
+  try { result = edit(); } finally { recording = false; }
+  const after = snap();
+  const now = JSON.stringify(after);
+  if (now === (same ? same.after : JSON.stringify(before))) return result;
+  if (same) {
+    const p = same.step.params;
+    Object.assign(p, params(after, p.textClips.length > 0, "graphic" in (p.engines[0] as { state: object }).state));
+    Object.assign(same, { at: Date.now(), after: now });
+    return result;
+  }
+  const isText = !!(before!.text || after.text), isGraphic = !!(before!.engine.graphic || after.engine.graphic);
+  const entry = (id: string, p: PanelStep["params"]) =>
+    ({ id: `${id}-${Date.now().toString(36)}`, type: "clip/applyState", timestamp: Date.now(), params: p });
+  const step = entry("panel", params(after, isText, isGraphic));
+  history.push(step as never, entry("panel-inv", params(before!, isText, isGraphic)) as never);
+  last = { clipId, label, at: Date.now(), step, after: now };
+  return result;
 }

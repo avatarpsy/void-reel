@@ -1,744 +1,341 @@
-import type { Effect } from "../types/timeline";
-import type { AudioEffectParams, EQBand } from "../types/effects";
-import { FFT } from "./fft";
+/**
+ * A CLIP'S SOUND EFFECTS, FOR PREVIEW AND EXPORT.
+ *
+ * There used to be two implementations: this one for the export and a second
+ * one built from live nodes for the preview. They disagreed (noise reduction
+ * and gain did nothing in the preview, a compressed voice was 3 dB louder
+ * there, two clips on one track shared one chain). Now the chain is run once
+ * over the media's sound, and both play the result.
+ *
+ * The WHOLE media file is processed, not the trimmed part, so a split, a trim
+ * or a move never changes how a moment sounds. What reverb and delay still have
+ * to say when a clip ends is its ring (heard-timeline.ts places it).
+ */
+import type { Clip, Effect } from "../types/timeline";
+import type { AudioEffectParams } from "../types/effects";
+import { gate, limit } from "./dynamics";
+import { reduceNoise } from "./noise-reduction";
+import { isRetimed, renderRetimedAudio } from "./retimed-audio";
 
-export interface AudioEffectChainConfig {
-  readonly effects: Effect[];
-  readonly sampleRate?: number;
+const clamp = (v: number | undefined, fallback: number, lo: number, hi: number) =>
+  Math.max(lo, Math.min(hi, Number.isFinite(v) ? (v as number) : fallback));
+
+/** The browser's compressor looks this far ahead, and is this late. */
+const COMPRESSOR_DELAY_SEC = 0.006;
+
+interface NodePair { input: AudioNode; output: AudioNode }
+
+function eqNodes(context: BaseAudioContext, params: Partial<AudioEffectParams["eq"]>): NodePair | null {
+  const filters = (params.bands ?? []).map((band) => {
+    const f = context.createBiquadFilter();
+    f.type = band.type;
+    f.frequency.value = clamp(band.frequency, 1000, 20, 20000);
+    f.gain.value = clamp(band.gain, 0, -24, 24);
+    f.Q.value = clamp(band.q, 1, 0.1, 18);
+    return f;
+  });
+  if (filters.length === 0) return null;
+  for (let i = 1; i < filters.length; i++) filters[i - 1].connect(filters[i]);
+  return { input: filters[0], output: filters[filters.length - 1] };
 }
 
-export interface ReverbConfig {
-  readonly roomSize: number; // 0 to 1
-  readonly damping: number; // 0 to 1
-  readonly wetLevel: number; // 0 to 1
-  readonly dryLevel: number; // 0 to 1
-  readonly preDelay: number; // 0 to 100 ms
+function compressorNode(context: BaseAudioContext, params: Partial<AudioEffectParams["compressor"]>): NodePair {
+  const c = context.createDynamicsCompressor();
+  c.threshold.value = clamp(params.threshold, -24, -60, 0);
+  c.ratio.value = clamp(params.ratio, 4, 1, 20);
+  c.attack.value = clamp(params.attack, 0.003, 0.001, 1);
+  c.release.value = clamp(params.release, 0.25, 0.01, 1);
+  c.knee.value = clamp(params.knee, 30, 0, 40);
+  return { input: c, output: c };
 }
 
-export interface SimpleNoiseProfile {
-  readonly frequencyBins: Float32Array;
-  readonly magnitudes: Float32Array;
-  readonly sampleRate: number;
+const roomSeconds = (roomSize: number) => 0.5 + roomSize * 3.5;
+
+/** The room as decaying noise. Seeded, so a render is the same every time. */
+function impulseResponse(context: BaseAudioContext, roomSize: number, damping: number): AudioBuffer {
+  const rate = context.sampleRate;
+  const duration = roomSeconds(roomSize);
+  const length = Math.floor(rate * duration);
+  const buffer = context.createBuffer(2, length, rate);
+  let seed = 20260101;
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < length; i++) {
+      seed = (seed * 16807) % 2147483647;
+      const t = i / length;
+      // The last part runs out to nothing, or the room stops with a cut.
+      const end = Math.min(1, (1 - t) / 0.2);
+      data[i] = ((seed / 2147483647) * 2 - 1) * Math.exp(-3 * t) * (1 - damping * t) * end;
+    }
+  }
+  return buffer;
 }
 
-export interface EffectProcessingResult {
-  readonly buffer: AudioBuffer;
-  readonly appliedEffects: string[];
+function reverbNodes(context: BaseAudioContext, params: Partial<AudioEffectParams["reverb"]>): NodePair {
+  const input = context.createGain();
+  const output = context.createGain();
+  const dry = context.createGain();
+  const wet = context.createGain();
+  const wait = context.createDelay(0.1);
+  const room = context.createConvolver();
+  dry.gain.value = clamp(params.dryLevel, 0.7, 0, 1);
+  wet.gain.value = clamp(params.wetLevel, 0.5, 0, 1);
+  wait.delayTime.value = clamp(params.preDelay, 0, 0, 100) / 1000;
+  room.buffer = impulseResponse(context, clamp(params.roomSize, 0.5, 0, 1), clamp(params.damping, 0.5, 0, 1));
+  input.connect(dry).connect(output);
+  input.connect(wait).connect(room).connect(wet).connect(output);
+  return { input, output };
 }
 
-interface EffectNodePair {
-  input: AudioNode;
-  output: AudioNode;
+function delayNodes(context: BaseAudioContext, params: Partial<AudioEffectParams["delay"]>): NodePair {
+  const input = context.createGain();
+  const output = context.createGain();
+  const dry = context.createGain();
+  const wet = context.createGain();
+  const echo = context.createDelay(2);
+  const feedback = context.createGain();
+  const amount = clamp(params.wetLevel, 0.5, 0, 1);
+  echo.delayTime.value = clamp(params.time, 0.5, 0, 2);
+  feedback.gain.value = clamp(params.feedback, 0.3, 0, 0.95);
+  wet.gain.value = amount;
+  dry.gain.value = 1 - amount;
+  input.connect(dry).connect(output);
+  input.connect(echo).connect(wet).connect(output);
+  echo.connect(feedback).connect(echo);
+  return { input, output };
 }
 
-export class AudioEffectsEngine {
-  private audioContext: AudioContext | OfflineAudioContext | null = null;
-  private impulseResponses: Map<string, AudioBuffer> = new Map();
-  private noiseProfiles: Map<string, SimpleNoiseProfile> = new Map();
-  private initialized = false;
+function gainNode(context: BaseAudioContext, params: Partial<AudioEffectParams["gain"]>): NodePair {
+  const g = context.createGain();
+  g.gain.value = clamp(params.value, 1, 0, 4);
+  return { input: g, output: g };
+}
 
-  constructor(context?: AudioContext | OfflineAudioContext) {
-    this.audioContext = context || null;
+const NODES: Record<string, (context: BaseAudioContext, params: never) => NodePair | null> = {
+  eq: eqNodes, compressor: compressorNode, reverb: reverbNodes, delay: delayNodes, gain: gainNode,
+};
+
+async function throughNodes(buffer: AudioBuffer, effects: ReadonlyArray<Effect>): Promise<AudioBuffer> {
+  const rate = buffer.sampleRate;
+  const late = Math.floor(COMPRESSOR_DELAY_SEC * rate) * effects.filter((e) => e.type === "compressor").length;
+  const context = new OfflineAudioContext(buffer.numberOfChannels, buffer.length + late, rate);
+  const source = context.createBufferSource();
+  source.buffer = buffer;
+  let last: AudioNode = source;
+  for (const effect of effects) {
+    const pair = NODES[effect.type](context, effect.params as never);
+    if (!pair) continue;
+    last.connect(pair.input);
+    last = pair.output;
   }
+  last.connect(context.destination);
+  source.start(0);
+  const rendered = await context.startRendering();
+  if (late === 0) return rendered;
+  return toBuffer(channelsOf(rendered).map((c) => c.subarray(late)), rate);
+}
 
-  async initialize(
-    context?: AudioContext | OfflineAudioContext,
-  ): Promise<void> {
-    if (context) {
-      this.audioContext = context;
-    }
+const channelsOf = (b: AudioBuffer) => Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
 
-    if (!this.audioContext) {
-      this.audioContext = new AudioContext({
-        latencyHint: "interactive",
-        sampleRate: 48000,
-      });
-    }
+function toBuffer(channels: Float32Array[], sampleRate: number): AudioBuffer {
+  const out = new AudioBuffer({ numberOfChannels: channels.length, length: channels[0].length, sampleRate });
+  channels.forEach((c, i) => out.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+  return out;
+}
 
-    this.initialized = true;
-  }
-
-  isInitialized(): boolean {
-    return this.initialized && this.audioContext !== null;
-  }
-
-  getAudioContext(): AudioContext | OfflineAudioContext {
-    this.ensureInitialized();
-    return this.audioContext!;
-  }
-
-  private ensureInitialized(): void {
-    if (!this.initialized || !this.audioContext) {
-      throw new Error(
-        "AudioEffectsEngine not initialized. Call initialize() first.",
-      );
-    }
-  }
-
-  async applyEffectChain(
-    buffer: AudioBuffer,
-    effects: Effect[],
-  ): Promise<EffectProcessingResult> {
-    this.ensureInitialized();
-
-    const enabledEffects = effects.filter((e) => e.enabled);
-    if (enabledEffects.length === 0) {
-      return { buffer, appliedEffects: [] };
-    }
-    const offlineContext = new OfflineAudioContext(
-      buffer.numberOfChannels,
-      buffer.length,
-      buffer.sampleRate,
-    );
-    const source = offlineContext.createBufferSource();
-    source.buffer = buffer;
-    const { firstNode, lastNode, appliedEffects } = await this.buildEffectChain(
-      offlineContext,
-      enabledEffects,
-    );
-    if (firstNode && lastNode) {
-      source.connect(firstNode);
-      lastNode.connect(offlineContext.destination);
-    } else {
-      source.connect(offlineContext.destination);
-    }
-
-    source.start(0);
-
-    const processedBuffer = await offlineContext.startRendering();
-
-    return {
-      buffer: processedBuffer,
-      appliedEffects,
-    };
-  }
-
-  private async buildEffectChain(
-    context: BaseAudioContext,
-    effects: Effect[],
-  ): Promise<{
-    firstNode: AudioNode | null;
-    lastNode: AudioNode | null;
-    appliedEffects: string[];
-  }> {
-    let firstNode: AudioNode | null = null;
-    let lastNode: AudioNode | null = null;
-    const appliedEffects: string[] = [];
-
-    for (const effect of effects) {
-      if (!effect.enabled) {
-        continue;
-      }
-
-      const nodePair = await this.createEffectNode(context, effect);
-      if (!nodePair) {
-        continue;
-      }
-
-      appliedEffects.push(effect.type);
-
-      if (!firstNode) {
-        firstNode = nodePair.input;
-      }
-
-      if (lastNode) {
-        lastNode.connect(nodePair.input);
-      }
-
-      lastNode = nodePair.output;
-    }
-
-    return { firstNode, lastNode, appliedEffects };
-  }
-
-  private async createEffectNode(
-    context: BaseAudioContext,
-    effect: Effect,
-  ): Promise<EffectNodePair | null> {
-    switch (effect.type) {
-      case "eq":
-        return this.createEQNodePair(context, effect);
-      case "compressor":
-        return this.createCompressorNodePair(context, effect);
-      case "reverb":
-        return await this.createReverbNode(context, effect);
-      case "delay":
-        return this.createDelayNode(context, effect);
-      case "noiseReduction":
-        return this.createNoiseReductionNodePair(context, effect);
-      case "gain":
-        return this.createGainNodePair(context, effect);
-      default:
-        return null;
+/** The chain over a whole recording, in order. */
+export async function applyAudioEffects(buffer: AudioBuffer, effects: ReadonlyArray<Effect>): Promise<AudioBuffer> {
+  let out = buffer;
+  let nodes: Effect[] = [];
+  const flush = async () => {
+    if (nodes.length > 0) out = await throughNodes(out, nodes);
+    nodes = [];
+  };
+  for (const effect of effects) {
+    if (effect.type in NODES) { nodes.push(effect); continue; }
+    await flush();
+    const p = effect.params as Record<string, number>;
+    const channels = channelsOf(out);
+    if (effect.type === "noiseReduction") {
+      out = toBuffer(await reduceNoise(channels, out.sampleRate, clamp(p.reduction, 0.5, 0, 1)), out.sampleRate);
+    } else if (effect.type === "limiter") {
+      out = toBuffer(limit(channels, out.sampleRate, clamp(p.ceiling, -1, -24, 0)), out.sampleRate);
+    } else if (effect.type === "gate") {
+      out = toBuffer(gate(channels, out.sampleRate, {
+        threshold: clamp(p.threshold, -45, -80, 0),
+        reduction: clamp(p.reduction, 20, 0, 80),
+        attack: clamp(p.attack, 0.005, 0.001, 0.1),
+        release: clamp(p.release, 0.15, 0.01, 2),
+      }), out.sampleRate);
     }
   }
+  await flush();
+  return out;
+}
 
-  private createEQNodePair(
-    context: BaseAudioContext,
-    effect: Effect,
-  ): EffectNodePair | null {
-    const params = effect.params as AudioEffectParams["eq"];
-    const bands = params?.bands;
+/** The effects of a clip that are switched on. */
+export function activeAudioEffects(clip: { audioEffects?: ReadonlyArray<Effect> }): Effect[] {
+  return (clip.audioEffects ?? []).filter((e) => e.enabled !== false);
+}
 
-    if (!bands || bands.length === 0) {
+interface Processed {
+  done: Map<string, AudioBuffer>;
+  running: Map<string, Promise<AudioBuffer>>;
+  /** The chain each clip was last heard with. */
+  heard: Map<string, string>;
+}
+/** Processed sound lives as long as the media sound it came from. */
+const processed = new WeakMap<AudioBuffer, Processed>();
+/** Chains kept per media file: a few clips of one take, and the last undo. */
+const KEEP = 6;
+
+export const chainKey = (effects: ReadonlyArray<Effect>) => JSON.stringify(effects.map((e) => [e.type, e.params]));
+
+/** The media's sound with the chain applied, made once per chain. */
+export function processedAudio(buffer: AudioBuffer, effects: ReadonlyArray<Effect>): Promise<AudioBuffer> {
+  if (effects.length === 0) return Promise.resolve(buffer);
+  let entry = processed.get(buffer);
+  if (!entry) processed.set(buffer, (entry = { done: new Map(), running: new Map(), heard: new Map() }));
+  const key = chainKey(effects);
+  const have = entry.done.get(key);
+  if (have) return Promise.resolve(have);
+  const busy = entry.running.get(key);
+  if (busy) return busy;
+  const { done, running } = entry;
+  const job = applyAudioEffects(buffer, effects)
+    .catch((error) => {
+      // A failed reverb should cost the reverb, not the sound.
+      console.warn("[audio effects] chain failed, playing the clip without it:", error);
+      return buffer;
+    })
+    .then((out) => {
+      if (done.size >= KEEP) done.delete(done.keys().next().value as string);
+      done.set(key, out);
+      running.delete(key);
+      return out;
+    });
+  running.set(key, job);
+  return job;
+}
+
+/**
+ * What a clip can play right now. Until a new chain is ready this is what the
+ * clip played before, so turning a knob never leaves a hole. One chain runs at
+ * a time per media file; a drag ends on its last value.
+ */
+export function playableAudio(clipId: string, buffer: AudioBuffer, effects: ReadonlyArray<Effect>): AudioBuffer {
+  const entry = processed.get(buffer);
+  if (effects.length === 0) { entry?.heard.delete(clipId); return buffer; }
+  const key = chainKey(effects);
+  const have = entry?.done.get(key);
+  if (have) { entry!.heard.set(clipId, key); return have; }
+  if (!entry?.running.size) void processedAudio(buffer, effects);
+  return entry?.done.get(entry.heard.get(clipId) ?? "") ?? buffer;
+}
+
+/**
+ * Reverb and delay added since they ring on after their clip carry this
+ * version. One saved without it stops with the clip, as it did when it was
+ * saved, also when its settings are changed later.
+ */
+const RING_VERSION = 2;
+const RINGING = new Set(["reverb", "delay"]);
+/** What to add to the settings of an effect that is added now. */
+export const currentSound = (type: string): { v?: number } => (RINGING.has(type) ? { v: RING_VERSION } : {});
+/** True for a reverb or delay that stops with its clip. */
+export const endsWithClip = ({ type, params }: Pick<Effect, "type" | "params">): boolean =>
+  RINGING.has(type) && !(Number(params.v) >= RING_VERSION);
+
+const LONGEST_RING_SEC = 10;
+
+/** How long a chain is still heard after the sound stops: to the end of the
+ *  room, and until the echoes are 60 dB down. */
+export function ringOf(effects: ReadonlyArray<Effect>): { seconds: number; fadeOut: number } {
+  let seconds = 0;
+  for (const effect of effects) {
+    if (endsWithClip(effect)) continue;
+    const { type, params } = effect;
+    const p = params as Record<string, number>;
+    if (type === "reverb" && clamp(p.wetLevel, 0.5, 0, 1) > 0) {
+      seconds += roomSeconds(clamp(p.roomSize, 0.5, 0, 1)) + clamp(p.preDelay, 0, 0, 100) / 1000;
+    } else if (type === "delay" && clamp(p.wetLevel, 0.5, 0, 1) > 0) {
+      const feedback = clamp(p.feedback, 0.3, 0, 0.95);
+      seconds += clamp(p.time, 0.5, 0, 2) * (1 + (feedback > 0 ? Math.ceil(Math.log(0.001) / Math.log(feedback)) : 0));
+    }
+  }
+  if (seconds > LONGEST_RING_SEC) return { seconds: LONGEST_RING_SEC, fadeOut: LONGEST_RING_SEC / 2 };
+  return { seconds, fadeOut: Math.min(0.02, seconds) };
+}
+
+/** What rings after `clip` ends: its last seconds and then silence through the
+ *  chain, from the moment it ends. */
+async function renderRing(buffer: AudioBuffer, clip: Clip): Promise<AudioBuffer> {
+  const effects = activeAudioEffects(clip);
+  const first = effects.findIndex((e) => RINGING.has(e.type) && !endsWithClip(e));
+  const { seconds } = ringOf(effects);
+  let heard = await processedAudio(buffer, effects.slice(0, first));
+  const rate = heard.sampleRate;
+  let last = Math.round(((clip.inPoint ?? 0) + clip.duration) * rate);
+  if (isRetimed({ ...clip, clipId: clip.id })) {
+    const from = Math.max(0, clip.duration - seconds - 1);
+    heard = renderRetimedAudio(heard, { ...clip, clipId: clip.id, inPoint: clip.inPoint ?? 0 }, from);
+    last = heard.length;
+  }
+  const lead = Math.min(last, Math.ceil((seconds + 1) * rate));
+  const cut = channelsOf(heard).map((c) => {
+    const x = new Float32Array(lead + Math.ceil(seconds * rate));
+    x.set(c.subarray(last - lead, last));
+    return x;
+  });
+  const rung = await applyAudioEffects(toBuffer(cut, rate), effects.slice(first));
+  return toBuffer(channelsOf(rung).map((c) => c.subarray(lead)), rate);
+}
+
+interface Rings { done: Map<string, AudioBuffer>; running: Map<string, Promise<AudioBuffer | null>> }
+const rings = new WeakMap<AudioBuffer, Rings>();
+const KEEP_RINGS = 40;
+
+const ringKey = (clip: Clip) => JSON.stringify([
+  chainKey(activeAudioEffects(clip)), clip.inPoint, clip.duration, clip.speed, clip.reversed,
+  isRetimed({ ...clip, clipId: clip.id }) ? clip.id : "",
+]);
+
+function ringAudio(buffer: AudioBuffer, clip: Clip): Promise<AudioBuffer | null> {
+  let entry = rings.get(buffer);
+  if (!entry) rings.set(buffer, (entry = { done: new Map(), running: new Map() }));
+  const { done, running } = entry;
+  const key = ringKey(clip);
+  const have = done.get(key);
+  if (have) return Promise.resolve(have);
+  const busy = running.get(key);
+  if (busy) return busy;
+  const job = renderRing(buffer, clip)
+    .then((out) => {
+      if (done.size >= KEEP_RINGS) done.delete(done.keys().next().value as string);
+      done.set(key, out);
+      return out;
+    })
+    .catch((error) => {
+      console.warn("[audio effects] no ring after the clip:", error);
       return null;
-    }
-
-    let firstNode: BiquadFilterNode | null = null;
-    let lastNode: BiquadFilterNode | null = null;
-
-    for (const band of bands) {
-      const filter = context.createBiquadFilter();
-      filter.type = this.mapEQBandType(band.type);
-      filter.frequency.value = Math.max(20, Math.min(20000, band.frequency));
-      filter.gain.value = Math.max(-24, Math.min(24, band.gain));
-      filter.Q.value = Math.max(0.1, Math.min(18, band.q));
-
-      if (!firstNode) {
-        firstNode = filter;
-      }
-
-      if (lastNode) {
-        lastNode.connect(filter);
-      }
-
-      lastNode = filter;
-    }
-
-    if (!firstNode || !lastNode) return null;
-    return { input: firstNode, output: lastNode };
-  }
-
-  createEQNode(context: BaseAudioContext, effect: Effect): AudioNode | null {
-    const pair = this.createEQNodePair(context, effect);
-    return pair?.input ?? null;
-  }
-
-  private mapEQBandType(type: EQBand["type"]): BiquadFilterType {
-    const typeMap: Record<EQBand["type"], BiquadFilterType> = {
-      lowshelf: "lowshelf",
-      highshelf: "highshelf",
-      peaking: "peaking",
-      lowpass: "lowpass",
-      highpass: "highpass",
-      notch: "notch",
-    };
-    return typeMap[type] || "peaking";
-  }
-
-  private createCompressorNodePair(
-    context: BaseAudioContext,
-    effect: Effect,
-  ): EffectNodePair {
-    const compressor = this.createCompressorNode(context, effect);
-    return { input: compressor, output: compressor };
-  }
-
-  createCompressorNode(
-    context: BaseAudioContext,
-    effect: Effect,
-  ): DynamicsCompressorNode {
-    const params = effect.params as AudioEffectParams["compressor"];
-    const compressor = context.createDynamicsCompressor();
-
-    compressor.threshold.value = Math.max(
-      -60,
-      Math.min(0, params?.threshold ?? -24),
-    );
-    compressor.ratio.value = Math.max(1, Math.min(20, params?.ratio ?? 4));
-    compressor.attack.value = Math.max(
-      0.001,
-      Math.min(1, params?.attack ?? 0.003),
-    );
-    compressor.release.value = Math.max(
-      0.01,
-      Math.min(3, params?.release ?? 0.25),
-    );
-    compressor.knee.value = Math.max(0, Math.min(40, params?.knee ?? 30));
-
-    return compressor;
-  }
-
-  async createReverbNode(
-    context: BaseAudioContext,
-    effect: Effect,
-  ): Promise<EffectNodePair> {
-    const params = effect.params as AudioEffectParams["reverb"];
-
-    const inputGain = context.createGain();
-    const dryGain = context.createGain();
-    const wetGain = context.createGain();
-    const outputGain = context.createGain();
-    const convolver = context.createConvolver();
-
-    dryGain.gain.value = params?.dryLevel ?? 0.7;
-    wetGain.gain.value = params?.wetLevel ?? 0.5;
-
-    const impulseResponse = await this.getOrCreateImpulseResponse(
-      context,
-      params?.roomSize ?? 0.5,
-      params?.damping ?? 0.5,
-    );
-    convolver.buffer = impulseResponse;
-
-    let preDelayNode: DelayNode | null = null;
-    if (params?.preDelay && params.preDelay > 0) {
-      preDelayNode = context.createDelay(0.1);
-      preDelayNode.delayTime.value = Math.min(0.1, params.preDelay / 1000);
-    }
-
-    inputGain.connect(dryGain);
-    dryGain.connect(outputGain);
-
-    if (preDelayNode) {
-      inputGain.connect(preDelayNode);
-      preDelayNode.connect(convolver);
-    } else {
-      inputGain.connect(convolver);
-    }
-    convolver.connect(wetGain);
-    wetGain.connect(outputGain);
-
-    return { input: inputGain, output: outputGain };
-  }
-
-  private async getOrCreateImpulseResponse(
-    context: BaseAudioContext,
-    roomSize: number,
-    damping: number,
-  ): Promise<AudioBuffer> {
-    const key = `${roomSize.toFixed(2)}_${damping.toFixed(2)}`;
-
-    if (this.impulseResponses.has(key)) {
-      return this.impulseResponses.get(key)!;
-    }
-
-    const impulseResponse = this.generateImpulseResponse(
-      context,
-      roomSize,
-      damping,
-    );
-    this.impulseResponses.set(key, impulseResponse);
-
-    return impulseResponse;
-  }
-
-  generateImpulseResponse(
-    context: BaseAudioContext,
-    roomSize: number,
-    damping: number,
-  ): AudioBuffer {
-    const sampleRate = context.sampleRate;
-    // Duration based on room size (0.5s to 4s)
-    const duration = 0.5 + roomSize * 3.5;
-    const length = Math.floor(sampleRate * duration);
-    const channels = 2;
-
-    const impulseBuffer = context.createBuffer(channels, length, sampleRate);
-
-    for (let channel = 0; channel < channels; channel++) {
-      const channelData = impulseBuffer.getChannelData(channel);
-
-      for (let i = 0; i < length; i++) {
-        const t = i / sampleRate;
-        // Exponential decay
-        const decay = Math.exp((-3 * t) / duration);
-        // Random noise with decay
-        const noise = (Math.random() * 2 - 1) * decay;
-        const dampingFactor = 1 - (damping * t) / duration;
-        channelData[i] = noise * dampingFactor;
-      }
-    }
-
-    return impulseBuffer;
-  }
-
-  createDelayNode(context: BaseAudioContext, effect: Effect): EffectNodePair {
-    const params = effect.params as AudioEffectParams["delay"];
-
-    const inputGain = context.createGain();
-    const delayNode = context.createDelay(2);
-    const feedbackGain = context.createGain();
-    const wetGain = context.createGain();
-    const dryGain = context.createGain();
-    const outputGain = context.createGain();
-
-    delayNode.delayTime.value = Math.max(0, Math.min(2, params?.time ?? 0.5));
-    feedbackGain.gain.value = Math.max(
-      0,
-      Math.min(0.95, params?.feedback ?? 0.3),
-    );
-    wetGain.gain.value = params?.wetLevel ?? 0.5;
-    dryGain.gain.value = 1 - (params?.wetLevel ?? 0.5);
-
-    inputGain.connect(dryGain);
-    dryGain.connect(outputGain);
-
-    inputGain.connect(delayNode);
-    delayNode.connect(feedbackGain);
-    feedbackGain.connect(delayNode);
-    delayNode.connect(wetGain);
-    wetGain.connect(outputGain);
-
-    return { input: inputGain, output: outputGain };
-  }
-
-  private createGainNodePair(
-    context: BaseAudioContext,
-    effect: Effect,
-  ): EffectNodePair {
-    const gainNode = this.createGainNode(context, effect);
-    return { input: gainNode, output: gainNode };
-  }
-
-  createGainNode(context: BaseAudioContext, effect: Effect): GainNode {
-    const params = effect.params as AudioEffectParams["gain"];
-    const gainNode = context.createGain();
-    gainNode.gain.value = Math.max(0, Math.min(4, params?.value ?? 1));
-    return gainNode;
-  }
-
-  private createNoiseReductionNodePair(
-    context: BaseAudioContext,
-    effect: Effect,
-  ): EffectNodePair {
-    const params = effect.params as AudioEffectParams["noiseReduction"];
-
-    const inputGain = context.createGain();
-    const outputGain = context.createGain();
-
-    const bands = this.createNoiseReductionBands(context, params);
-
-    for (const band of bands) {
-      inputGain.connect(band.filter);
-      band.filter.connect(band.gate);
-      band.gate.connect(outputGain);
-    }
-
-    return { input: inputGain, output: outputGain };
-  }
-
-  createNoiseReductionNode(
-    context: BaseAudioContext,
-    effect: Effect,
-  ): AudioNode {
-    const pair = this.createNoiseReductionNodePair(context, effect);
-    return pair.input;
-  }
-
-  private createNoiseReductionBands(
-    context: BaseAudioContext,
-    params?: AudioEffectParams["noiseReduction"],
-  ): Array<{ filter: BiquadFilterNode; gate: GainNode }> {
-    const threshold = params?.threshold ?? -40;
-    const reduction = params?.reduction ?? 0.5;
-    const thresholdLinear = Math.pow(10, threshold / 20);
-
-    // Define frequency bands (octave-based)
-    const frequencies = [63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-    const bands: Array<{ filter: BiquadFilterNode; gate: GainNode }> = [];
-
-    for (let i = 0; i < frequencies.length; i++) {
-      const filter = context.createBiquadFilter();
-      filter.type = "peaking";
-      filter.frequency.value = frequencies[i];
-      filter.Q.value = 1.4; // ~1 octave bandwidth
-
-      const gate = context.createGain();
-      // Lower frequencies typically have more noise, apply more reduction
-      const frequencyFactor = 1 - (i / frequencies.length) * 0.3;
-      // Scale reduction by threshold sensitivity
-      const thresholdScale = Math.min(1, thresholdLinear * 10);
-      gate.gain.value = 1 - reduction * frequencyFactor * thresholdScale;
-
-      bands.push({ filter, gate });
-    }
-
-    return bands;
-  }
-
-  async learnNoiseProfile(
-    buffer: AudioBuffer,
-    profileId: string,
-  ): Promise<SimpleNoiseProfile> {
-    this.ensureInitialized();
-
-    const fftSize = 2048;
-    const hopSize = fftSize / 2; // 50% overlap for better frequency resolution
-    const channelData = buffer.getChannelData(0);
-    const numFrames = Math.max(
-      1,
-      Math.floor((channelData.length - fftSize) / hopSize) + 1,
-    );
-    const fft = new FFT(fftSize);
-
-    // Accumulate magnitude spectrum across all frames
-    const magnitudes = new Float32Array(fftSize / 2);
-    const frameBuffer = new Float32Array(fftSize);
-
-    for (let frame = 0; frame < numFrames; frame++) {
-      const start = frame * hopSize;
-      for (let i = 0; i < fftSize; i++) {
-        frameBuffer[i] = channelData[start + i] || 0;
-      }
-      const windowedFrame = fft.applyHannWindow(frameBuffer);
-
-      // Perform FFT
-      const { real, imag } = fft.forward(windowedFrame);
-
-      // Accumulate magnitude spectrum
-      const frameMagnitude = fft.getMagnitude(real, imag);
-      for (let i = 0; i < magnitudes.length; i++) {
-        magnitudes[i] += frameMagnitude[i];
-      }
-    }
-
-    // Average the magnitudes across all frames
-    for (let i = 0; i < magnitudes.length; i++) {
-      magnitudes[i] /= numFrames;
-    }
-    const frequencyBins = new Float32Array(fftSize / 2);
-    const binWidth = buffer.sampleRate / fftSize;
-    for (let i = 0; i < frequencyBins.length; i++) {
-      frequencyBins[i] = i * binWidth;
-    }
-
-    const profile: SimpleNoiseProfile = {
-      frequencyBins,
-      magnitudes,
-      sampleRate: buffer.sampleRate,
-    };
-
-    this.noiseProfiles.set(profileId, profile);
-
-    return profile;
-  }
-
-  getNoiseProfile(profileId: string): SimpleNoiseProfile | undefined {
-    return this.noiseProfiles.get(profileId);
-  }
-
-  async applyNoiseReductionWithProfile(
-    buffer: AudioBuffer,
-    profileId: string,
-    reduction: number = 0.5,
-  ): Promise<AudioBuffer> {
-    this.ensureInitialized();
-
-    const profile = this.noiseProfiles.get(profileId);
-    if (!profile) {
-      throw new Error(`Noise profile '${profileId}' not found`);
-    }
-    const offlineContext = new OfflineAudioContext(
-      buffer.numberOfChannels,
-      buffer.length,
-      buffer.sampleRate,
-    );
-
-    const source = offlineContext.createBufferSource();
-    source.buffer = buffer;
-    const inputGain = offlineContext.createGain();
-    const outputGain = offlineContext.createGain();
-    const filters = this.createProfileBasedFilters(
-      offlineContext,
-      profile,
-      reduction,
-    );
-
-    source.connect(inputGain);
-
-    if (filters.length > 0) {
-      // Chain filters in series for cumulative noise reduction
-      let lastNode: AudioNode = inputGain;
-      for (const filter of filters) {
-        lastNode.connect(filter);
-        lastNode = filter;
-      }
-      lastNode.connect(outputGain);
-    } else {
-      inputGain.connect(outputGain);
-    }
-
-    outputGain.connect(offlineContext.destination);
-    source.start(0);
-
-    return offlineContext.startRendering();
-  }
-
-  private createProfileBasedFilters(
-    context: BaseAudioContext,
-    profile: SimpleNoiseProfile,
-    reduction: number,
-  ): BiquadFilterNode[] {
-    const filters: BiquadFilterNode[] = [];
-    const magnitudes = profile.magnitudes;
-    const frequencyBins = profile.frequencyBins;
-    const { mean, stdDev } = this.calculateNoiseStatistics(magnitudes);
-    const peakThreshold = mean + stdDev * 2; // Peaks are 2 std devs above mean
-
-    // Track which frequency regions have been addressed
-    const addressedBins = new Set<number>();
-
-    // Pass 1: Identify and filter tonal noise peaks (narrow-band noise like hum or buzz)
-    // Tonal noise has narrow frequency bandwidth, so we use notch filters for surgical removal
-    for (let i = 2; i < magnitudes.length - 2; i++) {
-      const mag = magnitudes[i];
-      const freq = frequencyBins[i];
-
-      // Skip very low frequencies (handled separately) and already addressed bins
-      if (freq < 60 || addressedBins.has(i)) continue;
-
-      // Detect local peaks using 5-point comparison for robustness against noise
-      const isPeak =
-        mag > magnitudes[i - 2] &&
-        mag > magnitudes[i - 1] &&
-        mag > magnitudes[i + 1] &&
-        mag > magnitudes[i + 2] &&
-        mag > peakThreshold;
-
-      if (isPeak) {
-        const filter = context.createBiquadFilter();
-        filter.type = "notch"; // Narrow-band attenuation
-        filter.frequency.value = Math.max(20, Math.min(20000, freq));
-        // Peak sharpness determines Q (quality factor): sharper peaks need narrower filters
-        const peakSharpness =
-          mag / ((magnitudes[i - 1] + magnitudes[i + 1]) / 2);
-        filter.Q.value = Math.min(30, Math.max(5, peakSharpness * 10));
-
-        filters.push(filter);
-
-        // Mark surrounding bins as addressed to avoid overlapping filters
-        for (let j = i - 2; j <= i + 2; j++) {
-          addressedBins.add(j);
-        }
-      }
-    }
-
-    // Pass 2: Add broadband noise reduction using parametric EQ
-    // Broadband noise (like air conditioning) is spread across frequencies; use gentle EQ reduction
-    // Divide spectrum into musical octave-based bands for natural-sounding processing
-    const bandCenters = [125, 250, 500, 1000, 2000, 4000, 8000];
-    const binWidth = profile.sampleRate / (magnitudes.length * 2);
-
-    for (const centerFreq of bandCenters) {
-      const binIndex = Math.round(centerFreq / binWidth);
-      if (binIndex >= magnitudes.length || addressedBins.has(binIndex))
-        continue;
-
-      // Calculate local average energy for this frequency band
-      const bandStart = Math.max(0, binIndex - 5);
-      const bandEnd = Math.min(magnitudes.length - 1, binIndex + 5);
-      let bandAvg = 0;
-      for (let i = bandStart; i <= bandEnd; i++) {
-        bandAvg += magnitudes[i];
-      }
-      bandAvg /= bandEnd - bandStart + 1;
-
-      // Only reduce bands with elevated noise (>20% above mean)
-      if (bandAvg > mean * 1.2) {
-        const filter = context.createBiquadFilter();
-        filter.type = "peaking"; // Gentle reduction vs surgical notch
-        filter.frequency.value = centerFreq;
-        filter.Q.value = 1.4; // ~1 octave bandwidth for natural sound
-        // Gain reduction proportional to noise excess above baseline
-        const noiseRatio = (bandAvg - mean) / mean;
-        const gainReduction = -reduction * Math.min(12, noiseRatio * 6);
-        filter.gain.value = gainReduction;
-
-        filters.push(filter);
-      }
-    }
-
-    // Pass 3: Add high-pass filter for low frequency rumble (wind noise, vibration, etc.)
-    // Low frequency energy concentrated <200Hz is typically noise, not signal
-    const lowFreqEnergy = this.calculateLowFrequencyEnergy(
-      magnitudes,
-      binWidth,
-    );
-    if (lowFreqEnergy > mean * 1.5) {
-      const highpass = context.createBiquadFilter();
-      highpass.type = "highpass";
-      highpass.frequency.value = 80;
-      highpass.Q.value = 0.707; // Butterworth: maximally flat response
-      filters.push(highpass);
-    }
-    // Fallback: always add minimal high-pass to remove DC/sub-bass artifacts
-    if (filters.length === 0) {
-      const highpass = context.createBiquadFilter();
-      highpass.type = "highpass";
-      highpass.frequency.value = 60;
-      highpass.Q.value = 0.5;
-      filters.push(highpass);
-    }
-
-    return filters;
-  }
-
-  private calculateNoiseStatistics(magnitudes: Float32Array): {
-    mean: number;
-    stdDev: number;
-  } {
-    let sum = 0;
-    for (let i = 0; i < magnitudes.length; i++) {
-      sum += magnitudes[i];
-    }
-    const mean = sum / magnitudes.length;
-
-    let varianceSum = 0;
-    for (let i = 0; i < magnitudes.length; i++) {
-      const diff = magnitudes[i] - mean;
-      varianceSum += diff * diff;
-    }
-    const stdDev = Math.sqrt(varianceSum / magnitudes.length);
-
-    return { mean, stdDev };
-  }
-
-  private calculateLowFrequencyEnergy(
-    magnitudes: Float32Array,
-    binWidth: number,
-  ): number {
-    const maxBin = Math.min(magnitudes.length, Math.ceil(200 / binWidth));
-    let energy = 0;
-    for (let i = 0; i < maxBin; i++) {
-      energy += magnitudes[i];
-    }
-    return energy / maxBin;
-  }
-
-  clearImpulseResponseCache(): void {
-    this.impulseResponses.clear();
-  }
-
-  clearNoiseProfiles(): void {
-    this.noiseProfiles.clear();
-  }
-
-  async dispose(): Promise<void> {
-    this.clearImpulseResponseCache();
-    this.clearNoiseProfiles();
-
-    if (this.audioContext && "close" in this.audioContext) {
-      await (this.audioContext as AudioContext).close();
-    }
-
-    this.audioContext = null;
-    this.initialized = false;
-  }
-}
-let audioEffectsEngineInstance: AudioEffectsEngine | null = null;
-
-export function getAudioEffectsEngine(): AudioEffectsEngine {
-  if (!audioEffectsEngineInstance) {
-    audioEffectsEngineInstance = new AudioEffectsEngine();
-  }
-  return audioEffectsEngineInstance;
+    })
+    .finally(() => running.delete(key));
+  running.set(key, job);
+  return job;
 }
 
-export async function initializeAudioEffectsEngine(
-  context?: AudioContext | OfflineAudioContext,
-): Promise<AudioEffectsEngine> {
-  const engine = getAudioEffectsEngine();
-  await engine.initialize(context);
-  return engine;
+type Sounding = Clip & { readonly rings?: Clip };
+
+/** The sound to play for a clip of the heard timeline: the media with its chain
+ *  in it, or what rings after a clip. */
+export function clipAudio(buffer: AudioBuffer, clip: Sounding): Promise<AudioBuffer | null> {
+  return clip.rings ? ringAudio(buffer, clip.rings) : processedAudio(buffer, activeAudioEffects(clip));
+}
+
+/** The same, for the live scheduler: what is ready now. */
+export function clipAudioNow(buffer: AudioBuffer, clip: Sounding): AudioBuffer | null {
+  if (!clip.rings) return playableAudio(clip.id, buffer, activeAudioEffects(clip));
+  const have = rings.get(buffer)?.done.get(ringKey(clip.rings));
+  if (!have) void ringAudio(buffer, clip.rings);
+  return have ?? null;
 }

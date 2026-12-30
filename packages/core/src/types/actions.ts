@@ -188,6 +188,7 @@ export type TransitionAction =
         clipBId: string;
         transitionType: TransitionType;
         duration: number;
+        params?: Record<string, unknown>;
       };
     }
   | { type: "transition/remove"; params: { transitionId: string } }
@@ -297,8 +298,8 @@ export type ClipStateAction = {
     label?: string;
     /** Timeline media clips: full clip objects to install, keyed by id. */
     clips?: Array<{ clipId: string; state: Record<string, unknown> }>;
-    /** Title-engine text clips: full text-clip objects, keyed by id. */
-    textClips?: Array<{ clipId: string; state: Record<string, unknown> }>;
+    /** Title-engine text clips: full text-clip objects, keyed by id. Null = no such title. */
+    textClips?: Array<{ clipId: string; state: Record<string, unknown> | null }>;
     /** What the app keeps for a clip outside the clip itself (effect chain,
      *  retiming). Handed back through `ActionExecutorOptions.applyEngineState`. */
     engines?: Array<{ clipId: string; state: ClipEngineState }>;
@@ -316,9 +317,11 @@ export interface ClipEngineState {
   graphic?: Record<string, unknown> | null;
 }
 
+/** Only what is given is put back. */
 export interface TimelineMetaState {
-  markers: import("./timeline").Marker[];
-  trackNames: Array<{ trackId: string; name: string; role?: import("./timeline").Track["role"] }>;
+  markers?: import("./timeline").Marker[];
+  beats?: Pick<import("./timeline").Timeline, "beatMarkers" | "beatAnalysis">;
+  trackNames?: Array<{ trackId: string; name: string; role?: import("./timeline").Track["role"] }>;
 }
 
 export type TimelineAction =

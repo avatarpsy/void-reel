@@ -22,17 +22,30 @@ export interface RetimedClip {
   reversed?: boolean;
 }
 
-export function isRetimed(clip: Pick<RetimedClip, "clipId" | "speed" | "reversed">): boolean {
-  if ((clip.speed || 1) !== 1 || clip.reversed) return true;
-  const data = getSpeedEngine().getClipSpeedData(clip.clipId);
+/** A ramp or a freeze frame: more than one speed for the whole clip. */
+export function hasSpeedChanges(clipId: string): boolean {
+  const data = getSpeedEngine().getClipSpeedData(speedIdOf(clipId));
   return !!data && (data.keyframes.length > 0 || data.freezeFrames.length > 0);
 }
+
+export function isRetimed(clip: Pick<RetimedClip, "clipId" | "speed" | "reversed">): boolean {
+  return (clip.speed || 1) !== 1 || !!clip.reversed || hasSpeedChanges(clip.clipId);
+}
+
+/** A clip inside a nested sequence is `sequence::clip`; its speed is the clip's. */
+const speedIdOf = (clipId: string) => clipId.split("::").pop() as string;
 
 /** Playback time inside the clip → seconds into the clip's source span. */
 function sourceMap(clip: RetimedClip): (t: number) => number {
   const engine = getSpeedEngine();
-  if (engine.getClipSpeedData(clip.clipId)) return (t) => engine.getSourceTimeAtPlaybackTime(clip.clipId, t);
-  // No engine entry (a copy inside a nested sequence): the clip's own fields.
+  const id = speedIdOf(clip.clipId);
+  const nested = id !== clip.clipId;
+  const fits = () => Math.abs(engine.getEffectiveDuration(id) - clip.duration) < 0.01;
+  if (engine.getClipSpeedData(id) && (fits() || (!nested && hasSpeedChanges(id)))) {
+    return (t) => engine.getSourceTimeAtPlaybackTime(id, t);
+  }
+  // No engine entry, or a copy of another length (cut shorter by its sequence,
+  // longer under a crossfade): the clip's own fields.
   const speed = clip.speed || 1;
   const span = clip.duration * speed;
   return (t) => Math.max(0, Math.min(span, clip.reversed ? span - t * speed : t * speed));
@@ -43,7 +56,6 @@ function sourceMap(clip: RetimedClip): (t: number) => number {
  * `from` seconds into the clip, `length` seconds long, to play at normal rate.
  */
 export function renderRetimedAudio(
-  context: BaseAudioContext,
   buffer: AudioBuffer,
   clip: RetimedClip,
   from = 0,
@@ -51,7 +63,7 @@ export function renderRetimedAudio(
 ): AudioBuffer {
   const rate = buffer.sampleRate;
   const frames = Math.max(1, Math.round(length * rate));
-  const out = context.createBuffer(buffer.numberOfChannels, frames, rate);
+  const out = new AudioBuffer({ numberOfChannels: buffer.numberOfChannels, length: frames, sampleRate: rate });
   const at = sourceMap(clip);
   const step = Math.max(1, Math.round(rate / 100));
   const blocks = Math.ceil(frames / step);
@@ -79,14 +91,14 @@ const cache = new WeakMap<AudioBuffer, Map<string, AudioBuffer>>();
 
 /** The whole retimed clip, kept per media buffer; for the live scheduler, which
  *  asks again on every tick. */
-export function cachedRetimedAudio(context: BaseAudioContext, buffer: AudioBuffer, clip: RetimedClip): AudioBuffer {
-  const key = JSON.stringify([clip, getSpeedEngine().getClipSpeedData(clip.clipId) ?? null]);
+export function cachedRetimedAudio(buffer: AudioBuffer, clip: RetimedClip): AudioBuffer {
+  const key = JSON.stringify([clip, getSpeedEngine().getClipSpeedData(speedIdOf(clip.clipId)) ?? null]);
   let byKey = cache.get(buffer);
   if (!byKey) cache.set(buffer, (byKey = new Map()));
   let hit = byKey.get(key);
   if (!hit) {
     if (byKey.size >= 8) byKey.delete(byKey.keys().next().value as string);
-    byKey.set(key, (hit = renderRetimedAudio(context, buffer, clip)));
+    byKey.set(key, (hit = renderRetimedAudio(buffer, clip)));
   }
   return hit;
 }

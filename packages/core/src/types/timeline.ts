@@ -215,6 +215,8 @@ export interface Effect {
 
 export type FitMode = "contain" | "cover" | "stretch" | "none";
 
+export type IrisShape = "circle" | "rectangle" | "diamond" | "star";
+
 export interface Transform {
   readonly position: { x: number; y: number };
   readonly scale: { x: number; y: number };
@@ -222,6 +224,10 @@ export interface Transform {
   readonly anchor: { x: number; y: number };
   readonly opacity: number;
   readonly borderRadius?: number;
+  /** Softness in pixels, only while an entry or exit is running. */
+  readonly blur?: number;
+  /** A picture seen through a growing hole; `open` runs from 0 to 1. */
+  readonly iris?: { shape: IrisShape; open: number };
   readonly fitMode?: FitMode;
   readonly rotate3d?: { x: number; y: number; z: number };
   readonly perspective?: number;

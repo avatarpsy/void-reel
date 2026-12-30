@@ -86,6 +86,12 @@ export const surface: InspectorSurface<VolumeAutomationConfig> = {
     if (!exec || typeof exec.execute !== "function") {
       return { ok: false, error: "actionExecutor not available on store" };
     }
+    const now = surface.read!(clip, ctx) as { fadeIn?: number; fadeOut?: number; points?: Array<{ time: number; value: number }> } | null;
+    const asked = [...(config.automationPoints ?? [])].sort((a, b) => a.time - b.time);
+    if (
+      (config.fadeIn ?? now?.fadeIn ?? 0) === (now?.fadeIn ?? 0) && (config.fadeOut ?? now?.fadeOut ?? 0) === (now?.fadeOut ?? 0)
+      && (!config.automationPoints || JSON.stringify(asked.map((p) => [p.time, p.value])) === JSON.stringify((now?.points ?? []).map((p) => [p.time, p.value])))
+    ) return { ok: true, note: "nothing changed" };
     const errors: string[] = [];
     let didAny = false;
 

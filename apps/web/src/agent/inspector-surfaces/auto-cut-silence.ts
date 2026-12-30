@@ -1,25 +1,6 @@
 /**
- * Inspector surface: Auto-Cut Silence.
- *
- * Exposes the editor's existing silence-cutting bridge to the agent, so
- * "clean up the pauses in my recording" is a single deterministic call.
- *
- * Why this matters for the record→explainer flow: without it the agent could
- * only remove pauses INDIRECTLY — transcribe the take (a paid STT round-trip),
- * infer gaps from word timestamps, then issue one remove_range per gap. That is
- * slow, costs credits, and is only as accurate as the transcript's timings.
- * This surface reads the actual waveform instead: it is exact, instant, free,
- * and runs entirely on-device (Web Audio decode + amplitude analysis in
- * @openreel/core's audio engine — no API, no model, no network).
- *
- * It wraps the SAME bridge the Auto-Cut Silence Inspector section drives
- * (analyzeClip → cutSilence), per the surface design rules — the agent and the
- * button cannot diverge.
- *
- * Requires the clip's media BLOB to be present locally, which is true for
- * anything the user recorded or imported. A cloud-only clip (an AI-generated
- * scene that was never materialized) has no blob and is reported as skipped
- * rather than silently doing nothing.
+ * Cut the pauses out of a recorded take, by its sound, on this computer. The
+ * same bridge as the inspector's Auto Cut Silence.
  */
 import type { InspectorSurface } from "./types";
 import {
@@ -29,7 +10,7 @@ import {
 } from "../../bridges/silence-cut-bridge";
 
 interface AutoCutSilenceConfig {
-  /** dBFS below which a 100 ms window counts as silence. Default -40. */
+  /** dB a pause stays under. Default: worked out from the recording. */
   thresholdDb?: number;
   /** Ignore silences shorter than this (seconds). Default 0.5. */
   minSilenceSec?: number;
@@ -54,7 +35,7 @@ export const surface: InspectorSurface<AutoCutSilenceConfig> = {
         minimum: -80,
         maximum: -10,
         description:
-          "Silence threshold in dBFS (default -40). Lower = stricter, cuts less. Raise toward -30 for a noisy room, drop toward -50 for a very quiet one.",
+          "A pause is where no peak is louder than this, in dB. Leave it out: it is worked out from the recording's own room noise and voice. Higher cuts more.",
       },
       minSilenceSec: {
         type: "number",
@@ -99,13 +80,12 @@ export const surface: InspectorSurface<AutoCutSilenceConfig> = {
       const analysis = await bridge.analyzeClip(clip.id, settings);
       const found = analysis.silentRegions.length;
       const across = analysis.pieceCount > 1 ? ` across ${analysis.pieceCount} clips of this take` : "";
-      // Retimed pieces are never cut (clip/split does not know speed); say so.
       const leftAlone = analysis.skipped > 0
-        ? ` ${analysis.skipped} clip${analysis.skipped === 1 ? "" : "s"} of this take ${analysis.skipped === 1 ? "is" : "are"} sped up, slowed or reversed and ${analysis.skipped === 1 ? "was" : "were"} left alone.`
+        ? ` ${analysis.skipped} clip${analysis.skipped === 1 ? "" : "s"} of this take ${analysis.skipped === 1 ? "is" : "are"} reversed or ramped and ${analysis.skipped === 1 ? "was" : "were"} left alone.`
         : "";
 
       if (found === 0) {
-        return { ok: true, note: `No silence found at this threshold${across} — nothing cut.${leftAlone}` };
+        return { ok: true, note: `nothing changed: no pause of ${settings.minSilenceDuration}s or more${across}.${leftAlone}` };
       }
 
       const summary = (n: number, sec: number) =>
@@ -136,16 +116,7 @@ export const surface: InspectorSurface<AutoCutSilenceConfig> = {
           (res.cut > 0 ? " The cut pieces have new clip ids; call read_timeline before the next edit." : ""),
       };
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // The common, actionable failure: the clip's bytes aren't in the browser.
-      if (/blob not found/i.test(msg)) {
-        return {
-          ok: false,
-          error:
-            "This clip has no local audio to analyse (it's a cloud asset). Auto-cut silence works on recordings and imported files.",
-        };
-      }
-      return { ok: false, error: msg };
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   },
   /**

@@ -23,7 +23,7 @@ export const surface: InspectorSurface<TextAnimationConfig> = {
     type: "object",
     required: ["preset"],
     properties: {
-      preset: { enum: PRESETS },
+      preset: { enum: PRESETS, description: "slide-left moves to the left: it comes from the right and leaves on the left. The other slides follow their names too. Loops for the whole title: wave, shake, glitch, rainbow." },
       inSec: { type: "number", minimum: 0, maximum: 10, description: "Seconds to come in. Default 0.5." },
       outSec: { type: "number", minimum: 0, maximum: 10, description: "Seconds to leave. Default 0.5." },
     },

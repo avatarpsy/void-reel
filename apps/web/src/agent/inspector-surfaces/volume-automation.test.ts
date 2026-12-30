@@ -13,6 +13,8 @@
  */
 import { describe, it, expect, vi } from "vitest";
 
+// Loaded here, not inside the first test: it can take longer than one test may.
+import "../../stores/project-store";
 import { surface } from "./volume-automation";
 
 type Act = { type: string; params: Record<string, unknown> };

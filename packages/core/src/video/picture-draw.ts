@@ -3,8 +3,9 @@
  * draw through here, in PROJECT pixels: at another output size the caller
  * scales the context, so nothing in here depends on the size of the file.
  */
-import type { Keyframe, Transform } from "../types/timeline";
+import type { IrisShape, Keyframe, Transform } from "../types/timeline";
 import { animationEngine } from "./animation-engine";
+import { blurred } from "./picture-looks";
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Picture = ImageBitmap | OffscreenCanvas | HTMLCanvasElement | HTMLVideoElement;
@@ -35,6 +36,11 @@ const ANIMATED: Record<string, (t: Transform, v: number) => Partial<Transform>> 
   rotation: (_, rotation) => ({ rotation }),
   opacity: (_, opacity) => ({ opacity }),
   borderRadius: (_, borderRadius) => ({ borderRadius }),
+  blur: (_, blur) => ({ blur: Math.max(0, blur) }),
+  "iris.circle": (_, open) => ({ iris: { shape: "circle", open } }),
+  "iris.rectangle": (_, open) => ({ iris: { shape: "rectangle", open } }),
+  "iris.diamond": (_, open) => ({ iris: { shape: "diamond", open } }),
+  "iris.star": (_, open) => ({ iris: { shape: "star", open } }),
   perspective: (_, perspective) => ({ perspective }),
   "rotate3d.x": (t, x) => ({ rotate3d: { y: 0, z: 0, ...t.rotate3d, x } }),
   "rotate3d.y": (t, y) => ({ rotate3d: { x: 0, z: 0, ...t.rotate3d, y } }),
@@ -117,6 +123,35 @@ function underShadow(ctx: Ctx, { offsetX = 5, offsetY = 5, blur = 10, opacity = 
   ctx.restore();
 }
 
+/** Cuts the hole of an iris round the middle of the box; fully open it covers it. */
+function throughIris(to: Ctx, shape: IrisShape, open: number, x: number, y: number, width: number, height: number): void {
+  const across = Math.hypot(width, height) / 2;
+  to.beginPath();
+  if (shape === "rectangle") to.rect(x - (width / 2) * open, y - (height / 2) * open, width * open, height * open);
+  else if (shape === "circle") to.arc(x, y, across * open, 0, Math.PI * 2);
+  else {
+    const points = shape === "star" ? 10 : 4;
+    // The star's inner corners sit at 45% and must clear the box too.
+    const reach = shape === "star" ? across / 0.42 : (width + height) / 2;
+    for (let i = 0; i < points; i++) {
+      const r = reach * open * (shape === "star" && i % 2 ? 0.45 : 1);
+      const angle = (i * 2 * Math.PI) / points - Math.PI / 2;
+      to.lineTo(x + Math.cos(angle) * r, y + Math.sin(angle) * r);
+    }
+    to.closePath();
+  }
+  to.clip();
+}
+
+/** The picture softened, `radius` in its own pixels, its edges kept. */
+function softened(picture: Picture, radius: number): Picture {
+  if (radius < 0.3) return picture;
+  const { width, height } = pictureSize(picture);
+  const still = new OffscreenCanvas(width, height);
+  still.getContext("2d")!.drawImage(picture, 0, 0);
+  return blurred(still, radius);
+}
+
 export function drawPicture(
   ctx: Ctx, picture: Picture, transform: PictureTransform | undefined,
   frameWidth: number, frameHeight: number, blend: GlobalCompositeOperation = "source-over",
@@ -130,14 +165,18 @@ export function drawPicture(
   const anchor = t.anchor ?? { x: 0.5, y: 0.5 };
   const left = -box.width * anchor.x, top = -box.height * anchor.y;
 
+  const shown = t.blur ? softened(picture, (t.blur * from.width) / box.width) : picture;
   const flat = (to: Ctx) => {
+    if (t.iris && t.iris.open < 1) {
+      throughIris(to, t.iris.shape, Math.max(0, t.iris.open), left + box.width / 2, top + box.height / 2, box.width, box.height);
+    }
     const radius = Math.min(t.borderRadius ?? 0, box.width / 2, box.height / 2);
     if (radius > 0) {
       to.beginPath();
       to.roundRect(left, top, box.width, box.height, radius);
       to.clip();
     }
-    to.drawImage(picture, from.x, from.y, from.width, from.height, left, top, box.width, box.height);
+    to.drawImage(shown, from.x, from.y, from.width, from.height, left, top, box.width, box.height);
   };
 
   ctx.save();

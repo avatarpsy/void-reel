@@ -256,6 +256,23 @@ export class TitleEngine {
     height: number,
     time: number = 0,
   ): TextMetrics {
+    // A throw half way must not leave this title's move and fade on the
+    // canvas: everything drawn after it would land off screen.
+    ctx.save();
+    try {
+      return this.paintText(ctx, clip, width, height, time);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  private paintText(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    clip: TextClip,
+    width: number,
+    height: number,
+    time: number,
+  ): TextMetrics {
     const animatedState = textAnimationEngine.getAnimatedState(clip, time);
     let { opacity, transform, style, visibleText, characterStates } =
       animatedState;
@@ -286,8 +303,6 @@ export class TitleEngine {
 
     const metrics = this.measureText(visibleText, style, width);
 
-    ctx.save();
-
     const posX = transform.position.x * width;
     const posY = transform.position.y * height;
 
@@ -295,16 +310,20 @@ export class TitleEngine {
     ctx.rotate((transform.rotation * Math.PI) / 180);
     ctx.scale(transform.scale.x, transform.scale.y);
     ctx.globalAlpha = opacity;
+    if (transform.blur) ctx.filter = `blur(${transform.blur}px)`;
 
     this.applyTextStyle(ctx, style);
 
     // Fit the frame (see wrapTextToWidth). Word-timed captions scale
     // themselves in the word renderer and keep their single line.
     if (!(clip.captionWords && clip.captionWords.length > 0)) {
-      const sx = Math.max(0.01, Math.abs(transform.scale.x));
+      // At its resting size: measured while it grows, the lines broke anew on the way.
+      const sizes = (clip.keyframes ?? []).filter((k) => k.property === "scale.x").map((k) => Math.abs(Number(k.value)));
+      const sx = Math.max(0.01, ...(sizes.length ? sizes : [Math.abs(clip.transform.scale.x)]));
       visibleText = wrapTextToWidth((s) => ctx.measureText(s).width, visibleText, (width * 0.9) / sx);
     }
     const lines = visibleText.split("\n");
+    const added = lines.length > animatedState.visibleText.split("\n").length;
     const lineHeight = style.fontSize * style.lineHeight;
     const totalHeight = lines.length * lineHeight;
     let startY = -totalHeight / 2 + lineHeight / 2;
@@ -315,19 +334,27 @@ export class TitleEngine {
       startY = -totalHeight;
     }
 
-    // Kinetic captions draw their own (layout-tight) background inside the
-    // shared word renderer; skip the block-background fill here so they don't
-    // get a double box on export (preview has no pre-fill — parity).
-    const isKineticCaption =
-      !!clip.captionWords &&
-      clip.captionWords.length > 0 &&
-      clip.captionHighlight !== false;
-    if (style.backgroundColor && !isKineticCaption) {
-      const bgWidth = metrics.width + 20;
-      const bgHeight = totalHeight;
-      ctx.fillStyle = style.backgroundColor;
-      ctx.fillRect(-bgWidth / 2, -bgHeight / 2, bgWidth, bgHeight);
+    // Lines we added must not run off the frame: a title near the bottom edge
+    // lost its last line. Measured where the title rests, so a slide still
+    // enters from outside.
+    if (added && !clip.transform.rotation) {
+      const sy = Math.max(0.01, Math.abs(clip.transform.scale.y));
+      const top = clip.transform.position.y * height + (startY - lineHeight / 2) * sy;
+      const bottom = top + totalHeight * sy;
+      const margin = height * 0.03;
+      if (bottom - top <= height - 2 * margin) {
+        startY += (Math.max(0, margin - top) - Math.max(0, bottom - (height - margin))) / sy;
+      }
     }
+
+    // One box per line, behind the line wherever it is aligned.
+    const drawBox = (line: string, y: number) => {
+      if (!style.backgroundColor || !line) return;
+      const wide = ctx.measureText(line).width;
+      const left = style.textAlign === "left" ? 0 : style.textAlign === "right" ? -wide : -wide / 2;
+      ctx.fillStyle = style.backgroundColor;
+      ctx.fillRect(left - 10, y - lineHeight / 2, wide + 20, lineHeight);
+    };
 
     if (characterStates && characterStates.length > 0) {
       let charIdx = 0;
@@ -335,6 +362,7 @@ export class TitleEngine {
         const line = lines[i];
         const y = startY + i * lineHeight;
         let xOffset = 0;
+        drawBox(line, y);
 
         const lineWidth = ctx.measureText(line).width;
         const startX =
@@ -355,6 +383,8 @@ export class TitleEngine {
               startX + xOffset + charState.offsetX + charWidth / 2,
               y + charState.offsetY,
             );
+            // Placed by its middle whatever the title's own alignment.
+            ctx.textAlign = "center";
             ctx.rotate((charState.rotation * Math.PI) / 180);
             ctx.scale(charState.scale, charState.scale);
 
@@ -396,13 +426,7 @@ export class TitleEngine {
         const line = lines[i];
         const y = startY + i * lineHeight;
 
-        if (style.backgroundColor) {
-          const lineMetrics = ctx.measureText(line);
-          const bgWidth = lineMetrics.width + 20;
-          const bgHeight = lineHeight;
-          ctx.fillStyle = style.backgroundColor;
-          ctx.fillRect(-bgWidth / 2, y - bgHeight / 2, bgWidth, bgHeight);
-        }
+        drawBox(line, y);
 
         if (style.strokeColor && style.strokeWidth) {
           ctx.strokeStyle = style.strokeColor;
@@ -414,8 +438,6 @@ export class TitleEngine {
         ctx.fillText(line, 0, y);
       }
     }
-
-    ctx.restore();
 
     return metrics;
   }

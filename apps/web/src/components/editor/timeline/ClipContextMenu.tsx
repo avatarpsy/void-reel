@@ -80,7 +80,7 @@ export const ClipContextMenu: React.FC<ClipContextMenuProps> = ({
     mediaItem.metadata.channels > 0;
 
   const hasEffects = clip.effects && clip.effects.length > 0;
-  const hasCopiedEffects = copiedEffects && copiedEffects.length > 0;
+  const hasCopiedEffects = copiedEffects !== null;
 
   const handleCopy = () => {
     copyClips([clip.id]);

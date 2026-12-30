@@ -6,8 +6,7 @@ import {
   type StickerClip,
   type Keyframe,
   type EmphasisAnimation,
-  renderCaptionWordHighlight,
-  wrapTextToWidth,
+  titleEngine,
 } from "@openreel/core";
 import {
   animateTransform, blendOpacityOf, drawBlended, drawGraphic, drawPicture, emphasisAt, graphicPose, hasEffectKeyframes, paintOrder, svgUrl, type Clip,
@@ -67,7 +66,7 @@ const renderTextClipToCanvasUnsafe = (
     textClip,
     clipLocalTime,
   );
-  let { opacity, transform, style, visibleText, characterStates } =
+  let { opacity, transform, style, visibleText } =
     animatedState;
 
   if (opacity <= 0 || visibleText.length === 0) {
@@ -144,142 +143,9 @@ const renderTextClipToCanvasUnsafe = (
   ensureFontLoaded(style.fontFamily, style.fontSize);
 
   ctx.save();
-  // finally-restore (bottom of function): a throw mid-render must never leak
-  // the translate/rotate/alpha into the caller's ctx — a leaked transform
-  // makes every subsequent layer draw offscreen, which reads as a dead
-  // preview even though the loop is alive.
   try {
-
-  const posX = transform.position.x * canvasWidth;
-  const posY = transform.position.y * canvasHeight;
-
-  ctx.translate(posX, posY);
-  ctx.rotate((transform.rotation * Math.PI) / 180);
-  ctx.scale(transform.scale.x, transform.scale.y);
-  ctx.globalAlpha = opacity;
-
-  const fontWeight =
-    typeof style.fontWeight === "number"
-      ? style.fontWeight
-      : style.fontWeight === "bold"
-        ? 700
-        : 400;
-  ctx.font = `${style.fontStyle} ${fontWeight} ${style.fontSize}px "${style.fontFamily}"`;
-  ctx.textAlign = style.textAlign as CanvasTextAlign;
-  ctx.textBaseline = "middle";
-
-  if (style.shadowColor && style.shadowBlur) {
-    ctx.shadowColor = style.shadowColor;
-    ctx.shadowBlur = style.shadowBlur;
-    ctx.shadowOffsetX = style.shadowOffsetX || 0;
-    ctx.shadowOffsetY = style.shadowOffsetY || 0;
-  }
-
-  // Fit the frame — same rule as the export renderer (TitleEngine.renderText).
-  if (!(textClip.captionWords && textClip.captionWords.length > 0)) {
-    const sx = Math.max(0.01, Math.abs(transform.scale.x));
-    visibleText = wrapTextToWidth((s) => ctx.measureText(s).width, visibleText, (canvasWidth * 0.9) / sx);
-  }
-  const lines = visibleText.split("\n");
-  const lineHeight = style.fontSize * style.lineHeight;
-  const totalHeight = lines.length * lineHeight;
-  let startY = -totalHeight / 2 + lineHeight / 2;
-
-  if (style.verticalAlign === "top") {
-    startY = 0;
-  } else if (style.verticalAlign === "bottom") {
-    startY = -totalHeight;
-  }
-
-  if (characterStates && characterStates.length > 0) {
-    // Render text with per-character animations (rotation, scale, opacity, offset)
-    // Each character is transformed around its center before drawing
-    let charIdx = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const y = startY + i * lineHeight;
-      let xOffset = 0;
-
-      const lineWidth = ctx.measureText(line).width;
-      const startX =
-        style.textAlign === "center"
-          ? -lineWidth / 2
-          : style.textAlign === "right"
-            ? -lineWidth
-            : 0;
-
-      for (const char of line) {
-        if (charIdx < characterStates.length) {
-          const charState = characterStates[charIdx];
-          const charWidth = ctx.measureText(char).width;
-
-          ctx.save();
-          ctx.globalAlpha = opacity * charState.opacity;
-          // Translate to character center, apply transforms, then draw at origin
-          ctx.translate(
-            startX + xOffset + charState.offsetX + charWidth / 2,
-            y + charState.offsetY,
-          );
-          ctx.rotate((charState.rotation * Math.PI) / 180);
-          ctx.scale(charState.scale, charState.scale);
-
-          if (style.strokeColor && style.strokeWidth) {
-            ctx.strokeStyle = style.strokeColor;
-            ctx.lineWidth = style.strokeWidth;
-            ctx.strokeText(char, 0, 0);
-          }
-          ctx.fillStyle = style.color;
-          ctx.fillText(char, 0, 0);
-          ctx.restore();
-
-          xOffset += charWidth;
-        }
-        charIdx++;
-      }
-      charIdx++;
-    }
-  } else if (
-    textClip.captionWords &&
-    textClip.captionWords.length > 0 &&
-    textClip.captionHighlight !== false
-  ) {
-    // Kinetic caption: phrase drawn word-by-word, active word highlighted +
-    // scaled in sync with speech. Shared renderer keeps preview == export.
-    renderCaptionWordHighlight(ctx, textClip.captionWords, clipLocalTime, {
-      color: style.color,
-      highlightColor: textClip.captionHighlightColor || "#FFE600",
-      strokeColor: style.strokeColor,
-      strokeWidth: style.strokeWidth,
-      fontSize: style.fontSize,
-      centerY: startY,
-      canvasWidth,
-      backgroundColor: style.backgroundColor,
-      animationStyle: textClip.captionAnimation,
-    });
-  } else {
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const y = startY + i * lineHeight;
-
-      if (style.backgroundColor) {
-        const metrics = ctx.measureText(line);
-        const bgWidth = metrics.width + 20;
-        const bgHeight = lineHeight;
-        ctx.fillStyle = style.backgroundColor;
-        ctx.fillRect(-bgWidth / 2, y - bgHeight / 2, bgWidth, bgHeight);
-      }
-
-      if (style.strokeColor && style.strokeWidth) {
-        ctx.strokeStyle = style.strokeColor;
-        ctx.lineWidth = style.strokeWidth;
-        ctx.strokeText(line, 0, y);
-      }
-
-      ctx.fillStyle = style.color;
-      ctx.fillText(line, 0, y);
-    }
-  }
-
+    ctx.shadowColor = "transparent";
+    titleEngine.drawText(ctx, textClip, canvasWidth, canvasHeight, clipLocalTime);
   } finally {
     ctx.restore();
   }

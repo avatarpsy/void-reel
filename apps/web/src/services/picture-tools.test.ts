@@ -5,7 +5,7 @@ import { getSurface, resolveTargetClips } from "../agent/inspector-surfaces";
 import { validateSurfaceConfig } from "../agent/inspector-surfaces/validate-config";
 import { useEngineStore } from "../stores/engine-store";
 import { projectSnapshotForSave, useProjectStore } from "../stores/project-store";
-import { asUndoStep, startUndoStep } from "./clip-engine-state";
+import { asUndoStep } from "./clip-engine-state";
 import { greenScreenOf, masksOf, setGreenScreen, toClipFrame, updateMask } from "./picture-tools";
 
 const st = () => useProjectStore.getState();
@@ -69,14 +69,12 @@ describe("masks", () => {
     expect(path[1].x).toBeCloseTo(0.7);
   });
 
-  it("makes one undo step of a drag, however slow", async () => {
+  it("makes one undo step of a drag", async () => {
     await mask({ shape: "ellipse" });
     const depth = () => st().actionHistory.serialize().undoStack.length;
     const [m] = masksOf("a"), before = depth();
-    const done = startUndoStep("a", "Change mask");
-    for (const x of [0.4, 0.3, 0.2]) updateMask("a", m.id, { x });
-    done();
-    done();
+    await new Promise((r) => setTimeout(r, 600)); // later than the history joins steps
+    for (const x of [0.4, 0.3, 0.2]) asUndoStep("a", "Change mask", () => updateMask("a", m.id, { x }));
     expect(depth()).toBe(before + 1);
     await st().undo();
     expect(masksOf("a")[0].x).toBe(0.5);

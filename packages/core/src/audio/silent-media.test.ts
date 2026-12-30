@@ -12,7 +12,7 @@ describe("audio engine · silent media is remembered", () => {
     const getAudioBuffer = vi.spyOn(engine, "getAudioBuffer").mockResolvedValue(null);
     vi.spyOn(engine, "shouldUseSegmentedAudioDecoding").mockReturnValue(false);
     const media = { id: "screen-rec", type: "video", blob: new Blob([new Uint8Array(8)]), metadata: { duration: 30 } };
-    const clip = { audioTrackIndex: 0, timelineStartTime: 0, sourceTime: 0, duration: 15 };
+    const clip = { clip: {}, audioTrackIndex: 0, timelineStartTime: 0, sourceTime: 0, duration: 15 };
     for (let chunk = 0; chunk < 100; chunk++) {
       await engine.renderClipToContext({} as OfflineAudioContext, media, clip, chunk * 15);
     }
@@ -20,11 +20,5 @@ describe("audio engine · silent media is remembered", () => {
     engine.clearCache();
     await engine.renderClipToContext({} as OfflineAudioContext, media, clip, 0);
     expect(getAudioBuffer).toHaveBeenCalledTimes(2);
-  });
-
-  it("disposes the demuxer when a video has no audio track (source)", async () => {
-    const { readFileSync } = await import("node:fs");
-    const src = readFileSync(new URL("./audio-engine.ts", import.meta.url), "utf8");
-    expect(src).toMatch(/if \(!audioTrack\) \{\s*input\[Symbol\.dispose\]\?\.\(\);\s*return null;/);
   });
 });

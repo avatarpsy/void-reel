@@ -61,6 +61,32 @@ describe("clip-edits", () => {
     expect((await run("clip-edits", { op: "roll", seconds: 1 }, "b")).error).toMatch(/no clip starts where/);
   });
 
+  it("slides a clip between its neighbours", async () => {
+    const { project } = st();
+    const [t] = project.timeline.tracks;
+    useProjectStore.setState({ project: { ...project, timeline: { ...project.timeline, tracks: [{ ...t, clips: [...t.clips, clipOf("c", 8)] }] } } });
+    for (const seconds of [1.5, -1]) expect((await run("clip-edits", { op: "slide", seconds }, "b")).ok).toBe(true);
+    expect(["a", "b", "c"].map((id) => clips().find((c) => c.id === id)!).map((c) => [c.startTime, c.duration, c.inPoint, c.outPoint])).toEqual([
+      [0, 4.5, 2, 6.5], [4.5, 4, 2, 6], [8.5, 3.5, 2.5, 6],
+    ]);
+    expect((await run("clip-edits", { op: "slide", seconds: 9 }, "b")).error).toMatch(/Allowed: -2.5 to 3.4/);
+    expect((await run("clip-edits", { op: "slide", seconds: 1 }, "a")).error).toMatch(/right before and right after/);
+  });
+
+  it("keeps the settings of a transition, and refuses one it does not know", async () => {
+    expect((await run("clip-transitions", { type: "slide", durationSec: 0.5, params: { direction: "up" } })).ok).toBe(true);
+    expect(st().project.timeline.tracks[0].transitions[0].params).toMatchObject({ direction: "up", v: 2 });
+    expect((await run("clip-transitions", { type: "slide", params: { speed: 3 } })).error).toMatch(/speed/);
+  });
+
+  it("puts an SRT in as real captions, styles them and gives them back", async () => {
+    const srt = "1\n00:00:00,500 --> 00:00:02,000\nHello there";
+    expect((await st().importSRT(srt)).success).toBe(true);
+    expect(await st().applySubtitleStylePreset("bold")).toBe(true);
+    expect(st().getAllTextClips()[0]).toMatchObject({ text: "Hello there", startTime: 0.5, style: { fontFamily: "Impact", color: "#ffff00" } });
+    expect((await st().exportSRT()).trim()).toBe(srt);
+  });
+
   it("duplicates with trim and speed, in one undo step", async () => {
     getSpeedEngine().setClipSpeed("a", 2, 4);
     const depth = st().actionHistory;
@@ -144,8 +170,18 @@ describe("effects", () => {
   it("names the field and the allowed values", async () => {
     expect((await run("video-effects", { op: "add", effectType: "sparkle" })).error).toMatch(/effectType/);
     expect((await run("video-effects", { op: "add", effectType: "blur", params: { radius: 999 } })).error).toMatch(/params\.radius/);
-    expect((await run("audio-effects", { op: "add", effect: { type: "noiseReduction" } })).error).toMatch(/effect\.type/);
+    expect((await run("audio-effects", { op: "add", effect: { type: "denoise" } })).error).toMatch(/effect\.type/);
     expect((await run("audio-effects", { op: "add", effect: { type: "eq" } })).error).toMatch(/effect\.params\.bands/);
+  });
+
+  it("an audio effect is one undo, and the same again changes nothing", async () => {
+    const add = { op: "add", effect: { type: "noiseReduction", params: { reduction: 0.6 } } };
+    expect((await run("audio-effects", add)).note).toMatch(/^added/);
+    expect((await run("audio-effects", add)).note).toMatch(/nothing changed/);
+    await useProjectStore.getState().undo();
+    expect(read("audio-effects")).toBeNull();
+    await useProjectStore.getState().redo();
+    expect(read("audio-effects")).toEqual([expect.objectContaining({ type: "noiseReduction", params: { reduction: 0.6 } })]);
   });
 
   it("adding a type twice changes the one there", async () => {
@@ -186,5 +222,38 @@ describe("effects", () => {
     expect(read("color-advanced")).toEqual({ wheels: expect.objectContaining({ gain: 1.2 }) });
     expect((await run("color-advanced", { lut: { cube: "nonsense" } })).error).toMatch(/^lut\.cube/);
     expect((await run("color-advanced", { curves: { rgb: [{ x: 1, y: 1 }, { x: 0, y: 0 }] } })).error).toMatch(/^curves\.rgb/);
+  });
+});
+
+describe("multicam", () => {
+  const twoCameras = () => {
+    const { project } = st();
+    const [t] = project.timeline.tracks;
+    useProjectStore.setState({ project: { ...project, timeline: { ...project.timeline, tracks: [
+      { ...t, clips: [{ ...clipOf("wide", 0), duration: 8, inPoint: 0, outPoint: 8 }] },
+      { ...t, id: "t2", clips: [{ ...clipOf("close", 1), trackId: "t2", duration: 6, inPoint: 2, outPoint: 8 }] },
+    ] } } });
+  };
+
+  it("shows one camera at a time and one camera's sound throughout", async () => {
+    twoCameras();
+    const r = await run("multicam", { angles: ["wide", "close"], cuts: [{ time: 2, angle: "close" }, { time: 5, angle: "wide" }] });
+    expect(r).toMatchObject({ ok: true, note: expect.stringMatching(/^3 shots/) });
+    const seen = st().project.timeline.tracks.map((t) => t.clips.map((c) => [c.startTime, c.startTime + c.duration, c.inPoint, !!c.muted]));
+    expect(seen).toEqual([[[0, 2, 0, true], [5, 8, 5, true]], [[2, 5, 3, true]], [[0, 8, 0, false]]]);
+  });
+
+  it("the sound stops with the film", async () => {
+    twoCameras();
+    await run("multicam", { angles: ["wide", "close"], cuts: [{ time: 2, angle: "close" }] });
+    const [sound] = st().project.timeline.tracks.at(-1)!.clips;
+    expect([sound.startTime, sound.duration]).toEqual([0, 7]);
+  });
+
+  it("refuses a camera that was not rolling, and changes nothing", async () => {
+    twoCameras();
+    const r = await run("multicam", { angles: ["wide", "close"], cuts: [{ time: 6, angle: "close" }, { time: 7.5, angle: "wide" }] });
+    expect(r.error).toMatch(/cuts\[0\]: close covers 1s to 7s, not 6s to 7.5s/);
+    expect(clips()).toHaveLength(2);
   });
 });

@@ -10,7 +10,7 @@ import { ChannelStrip } from "./ChannelStrip";
 import type { ChannelStripState } from "./types";
 import { volumeToDb, formatDb } from "./types";
 import { Transport } from "../editor/Transport";
-import { getRealtimeAudioGraph } from "@openreel/core";
+import { getRealtimeAudioGraph, masterVolumeOf } from "@openreel/core";
 
 /** Output rates worth offering: CD, broadcast/DAW standard, and hi-res. */
 const SAMPLE_RATES = [44100, 48000, 96000] as const;
@@ -145,7 +145,7 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
   const audioGraphRef = useRef<ReturnType<typeof getRealtimeAudioGraph> | null>(null);
 
   // Local state for master volume and levels
-  const [masterVolume, setMasterVolume] = useState(1);
+  const masterVolume = project?.settings ? masterVolumeOf(project) : 1;
   const [masterPeakLevel, setMasterPeakLevel] = useState(0);
   const [masterRmsLevel, setMasterRmsLevel] = useState(0);
 
@@ -172,51 +172,10 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
     }
   }, []);
 
-  // Sync initial volume/pan/master from graph when mixer opens (e.g. after playback)
+  // The faders show what is saved: after a load, an undo or an agent's edit.
   useEffect(() => {
-    if (!visible || !audioGraphRef.current) return;
-    const graph = audioGraphRef.current;
-    try {
-      if (typeof graph.getMasterVolume === "function") {
-        setMasterVolume(graph.getMasterVolume());
-      }
-      /**
-       * THE PROJECT IS THE SOURCE OF TRUTH; THE GRAPH IS THIS SESSION'S COPY.
-       *
-       * The graph only knows about a track once playback has built it, so on a
-       * freshly loaded project it answers unity for everything. Reading it first
-       * would therefore show every fader at 0 dB on a mix that is saved at
-       * something else — and then the first fader move would write that wrong
-       * value back. `Track.volume` is what was saved, so it wins; the graph is
-       * consulted only for a track the project has no value for yet.
-       */
-      setTrackVolumes((prev) => {
-        const next = { ...prev };
-        audioTracks.forEach((t) => {
-          next[t.id] =
-            typeof t.volume === "number"
-              ? t.volume
-              : (typeof graph.getTrackVolume === "function"
-                  ? graph.getTrackVolume(t.id)
-                  : 1);
-        });
-        return next;
-      });
-      setTrackPans((prev) => {
-        const next = { ...prev };
-        audioTracks.forEach((t) => {
-          next[t.id] =
-            typeof t.pan === "number"
-              ? t.pan
-              : (typeof graph.getTrackPan === "function"
-                  ? graph.getTrackPan(t.id)
-                  : 0);
-        });
-        return next;
-      });
-    } catch {
-      // Graph not ready yet
-    }
+    setTrackVolumes(Object.fromEntries(audioTracks.map((t) => [t.id, t.volume ?? 1])));
+    setTrackPans(Object.fromEntries(audioTracks.map((t) => [t.id, t.pan ?? 0])));
   }, [visible, audioTracks]);
 
   // Check if any track has solo enabled (for Requirement 20.4)
@@ -301,9 +260,9 @@ export const AudioMixer: React.FC<AudioMixerProps> = ({
 
   // Handle master volume change
   const handleMasterVolumeChange = useCallback((volume: number) => {
-    setMasterVolume(volume);
     audioGraphRef.current?.setMasterVolume(volume);
-  }, []);
+    void updateSettings({ masterVolume: volume });
+  }, [updateSettings]);
 
   /**
    * LEVEL METERING — read off the audio graph, not inferred from the faders.

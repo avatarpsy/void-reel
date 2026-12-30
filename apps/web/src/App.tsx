@@ -1,5 +1,6 @@
 import { useEffect, useCallback, useRef, lazy, Suspense, useState } from "react";
 import { slimForSave } from "./services/project-slim";
+import { canvasSizeOf } from "./services/canvas-shape";
 import { ToastContainer } from "./components/Toast";
 import { ScriptViewDialog } from "./components/editor/ScriptViewDialog";
 import { SearchModal } from "./components/editor/SearchModal";
@@ -8,7 +9,7 @@ import { WelcomeScreen } from "./components/welcome";
 import { SharePage } from "./pages/SharePage";
 import { useUIStore } from "./stores/ui-store";
 import { useTimelineStore } from "./stores/timeline-store";
-import { useProjectStore } from "./stores/project-store";
+import { TITLE_COPY, useProjectStore } from "./stores/project-store";
 import { useEngineStore } from "./stores/engine-store";
 import { liveSwapAuthority, LIVE_SWAP_AUTHORITY_TTL_MS, normSwapUrl, recordLiveSwap } from "./services/live-swap-authority";
 import { planTakeWindow } from "./services/replace-clip-take";
@@ -255,8 +256,10 @@ export function consolidateCaptionTextClips(
     .filter(isAnchor)
     .map((c) => ({ start: c.startTime, end: c.startTime + c.duration }));
   const counts = new Map<string, number>();
-  for (const c of clips) counts.set(dupKey(c), (counts.get(dupKey(c)) ?? 0) + 1);
+  const onPurpose = (c: import("@openreel/core").TextClip) => c.id.startsWith(TITLE_COPY);
+  for (const c of clips) if (!onPurpose(c)) counts.set(dupKey(c), (counts.get(dupKey(c)) ?? 0) + 1);
   const isDuplicated = (c: import("@openreel/core").TextClip) =>
+    !onPurpose(c) &&
     (counts.get(dupKey(c)) ?? 0) >= 2;
 
   const out: import("@openreel/core").TextClip[] = [];
@@ -1254,15 +1257,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             // frame. Avoids the recovery-branch round-trip that would
             // otherwise lose in-flight chat-generated assets.
             const aspect = String(msg.aspect || "").trim();
-            const ASPECT_DIMS: Record<string, { width: number; height: number }> = {
-              "16:9": { width: 1920, height: 1080 },
-              "9:16": { width: 1080, height: 1920 },
-              "1:1":  { width: 1080, height: 1080 },
-              "4:3":  { width: 1440, height: 1080 },
-              "3:4":  { width: 1080, height: 1440 },
-              "21:9": { width: 2560, height: 1080 },
-            };
-            const dim = ASPECT_DIMS[aspect];
+            const dim = canvasSizeOf(aspect);
             if (!dim) {
               reply({ type: "voidspace:error", requestId: msg.requestId, error: `unknown aspect: ${aspect}` });
               break;
@@ -4767,53 +4762,6 @@ function LocalApp() {
               await fetchSceneListContext(userId, sceneListId);
             } catch (contextErr) {
               console.warn("[Voidspace] Failed to refresh scene list context:", contextErr);
-            }
-
-            // Force the canvas dimensions to honor the iframe URL's
-            // `aspect=` param even when recovery loaded settings from
-            // a stale local save. The studio-ai page mints the iframe
-            // with the user's CURRENT aspect choice; recovered settings
-            // come from whatever the project was when autosave last
-            // fired. Without this override, the editor reverts to its
-            // own default (1920x1080) on every reopen of a 9:16 / 1:1
-            // project. The additive-merge path below preserves user
-            // edits but doesn't touch `settings`, so we patch it here
-            // once at recovery time.
-            try {
-              const sp = new URLSearchParams(window.location.search);
-              const urlAspect = sp.get("aspect");
-              const ASPECT_DIMS: Record<string, { width: number; height: number }> = {
-                "16:9": { width: 1920, height: 1080 },
-                "9:16": { width: 1080, height: 1920 },
-                "1:1":  { width: 1080, height: 1080 },
-                "4:3":  { width: 1440, height: 1080 },
-                "3:4":  { width: 1080, height: 1440 },
-                "21:9": { width: 2560, height: 1080 },
-              };
-              const dim = urlAspect ? ASPECT_DIMS[urlAspect] : null;
-              if (dim) {
-                const cur = useProjectStore.getState().project;
-                const drift =
-                  (cur.settings?.width ?? 0) !== dim.width ||
-                  (cur.settings?.height ?? 0) !== dim.height;
-                if (drift) {
-                  useProjectStore.setState({
-                    project: {
-                      ...cur,
-                      settings: {
-                        ...cur.settings,
-                        width: dim.width,
-                        height: dim.height,
-                      },
-                    },
-                  });
-                  console.log(
-                    `[Voidspace] Aspect override from URL: ${urlAspect} → ${dim.width}x${dim.height} (was ${cur.settings?.width}x${cur.settings?.height})`,
-                  );
-                }
-              }
-            } catch (aspectErr) {
-              console.warn("[Voidspace] Aspect override failed:", aspectErr);
             }
 
             navigate("editor");

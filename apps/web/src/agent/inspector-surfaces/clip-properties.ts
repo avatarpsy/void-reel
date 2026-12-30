@@ -12,7 +12,9 @@
  * file in this directory exporting `surface = ...`.
  */
 
-import type { ClipKind } from "./types";
+import { titleEngine, type TextClip } from "@openreel/core";
+import type { ClipKind, InspectorSurfaceClip } from "./types";
+import { POSITION_WORDS, positionProblem } from "./position";
 import {
   type ClipPropertyDescriptor,
   makeClipPropertySurface,
@@ -32,6 +34,25 @@ const XY = () => ({
   properties: { x: { type: "number" }, y: { type: "number" } },
   additionalProperties: false,
 });
+
+/**
+ * A title hangs from its position by the side it is aligned to, so left aligning
+ * a centred one threw it half its width to the right and off the frame. Move the
+ * position to that side, so the block stays where it was.
+ */
+function alignInPlace(align: string | undefined, clip: InspectorSurfaceClip, store: any): void {
+  const was = clip.raw as unknown as TextClip;
+  if (!align || align === was.style.textAlign || was.keyframes?.some((k) => k.property.startsWith("position"))) return;
+  const title = titleEngine.getTextClip(clip.id);
+  if (!title) return;
+  const { position, scale } = title.transform;
+  const frame = store.project.settings.width;
+  const wide = titleEngine.measureText(title.text, title.style, (frame * 0.9) / scale.x).width * scale.x;
+  const side = (a: string) => (a === "left" ? 0 : a === "right" ? 1 : 0.5);
+  store.updateClipTransform(clip.id, {
+    position: { x: position.x + ((side(align) - side(was.style.textAlign)) * wide) / frame, y: position.y },
+  });
+}
 
 const ENTRIES: ClipPropertyDescriptor[] = [
   // ── Blending ──
@@ -72,13 +93,13 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   {
     name: "transform",
     description:
-      "Position (pixels from centre), scale, rotation (degrees, 2D), opacity (0..1), anchor, crop and how the picture fits the frame. This is the surface the EXPORT honours, so it is the right one for reframing a shot or fading a clip. Pass only the fields to change.",
+      "Position, scale, rotation (degrees, 2D), opacity (0..1), anchor, crop and how the picture fits the frame. This is the surface the EXPORT honours, so it is the right one for reframing a shot or fading a clip. Pass only the fields to change.",
     appliesTo: VISUAL_KINDS,
     storeMethod: "updateClipTransform",
     schema: {
       type: "object",
       properties: {
-        position: { ...XY(), description: "Output pixels from the centre: x right, y down." },
+        position: { ...XY(), description: POSITION_WORDS },
         scale: { ...XY(), description: "1 = normal size." },
         rotation: { type: "number", description: "Degrees, clockwise." },
         opacity: { type: "number", minimum: 0, maximum: 1 },
@@ -102,7 +123,8 @@ const ENTRIES: ClipPropertyDescriptor[] = [
       examples: [{ scale: { x: 1.2, y: 1.2 }, position: { x: 0, y: -40 } }],
     },
     refuse: (cfg, clip) => cfg.fitMode && clip.kind !== "video" && clip.kind !== "image"
-      ? `fitMode works on footage and stills, and this clip is ${clip.kind}. Change its scale instead.` : null,
+      ? `fitMode works on footage and stills, and this clip is ${clip.kind}. Change its scale instead.`
+      : positionProblem(clip.kind, cfg.position ? [cfg.position] : []),
     toStoreArgs: (cfg) => [cfg.crop === null ? { ...cfg, crop: undefined } : cfg],
     // The whole Transform as stored, which is exactly the shape `apply`
     // takes — so a read can be edited and handed straight back.
@@ -160,7 +182,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   {
     name: "text-style",
     description:
-      "Text style fields (font family, size, weight, color, stroke, shadow, alignment).",
+      "Text style fields (font family, size, weight, color, stroke, shadow, alignment). A new textAlign keeps the block where it is.",
     appliesTo: ["text"],
     storeMethod: "updateTextStyle",
     schema: {
@@ -187,6 +209,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
       examples: [{ fontSize: 96, color: "#ffffff" }],
     },
     toStoreArgs: (cfg) => [cfg],
+    then: (cfg, clip, store) => alignInPlace(cfg.textAlign, clip, store),
     fromClip: (clip) => (clip.raw as any).style ?? null,
   },
 ];

@@ -106,22 +106,35 @@ export function hslToEdit(saved: HSLValues | undefined): HSLValues {
   return saved && [saved.hue, saved.saturation, saved.luminance].some((l) => l.some(Boolean)) ? saved : structuredClone(DEFAULT_HSL);
 }
 
-/** Where each named colour sits on the wheel, in degrees: reds, oranges, yellows, greens, cyans, blues, purples, magentas. Oranges sit where skin does, so reds can change without it. */
+/** Where each named colour sits on the wheel, in degrees: reds, oranges, yellows, greens, cyans, blues, purples, magentas. Oranges sit where skin does. */
 const HUES = [0, 22, 60, 120, 180, 240, 275, 315];
 
-/** The change for each whole degree of hue. A named colour gives way to the next smoothly. */
-function blendHues(values: number[]): Float32Array {
-  const out = new Float32Array(360);
+const ease = (from: number, to: number, x: number): number => {
+  const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * The change for each whole degree of hue, every named colour giving way to the
+ * next along the whole way between them. `pale` is for colours that are not
+ * strong: a cheek wanders in and out of red, so a pale red counts as skin and
+ * goes with the oranges. Taking the red out of a dress must not blotch a face.
+ */
+function blendHues(values: number[]): { strong: Float32Array; pale: Float32Array } {
+  const strong = new Float32Array(360), pale = new Float32Array(360);
   for (let degree = 0; degree < 360; degree++) {
     let i = HUES.length - 1;
     while (HUES[i] > degree) i--;
     const next = (i + 1) % HUES.length;
     const across = (degree - HUES[i]) / ((next ? HUES[next] : 360) - HUES[i]);
-    const t = Math.min(1, Math.max(0, (across - 0.2) / 0.6));
-    const w = t * t * (3 - 2 * t);
-    out[degree] = values[i] * (1 - w) + values[next] * w;
+    // Crimson is a red too, so reds start well before pure red.
+    const w = next ? ease(0, 1, across) : ease(0, 0.55, across);
+    strong[degree] = values[i] * (1 - w) + values[next] * w;
+    const red = next ? (i ? 0 : 1 - w) : w;
+    const skin = next ? red : ease(0.55, 1, across);
+    pale[degree] = strong[degree] - values[0] * red + values[1] * skin;
   }
-  return out;
+  return { strong, pale };
 }
 
 // WebGL2 shaders for color grading
@@ -704,19 +717,7 @@ export class ColorGradingEngine {
     };
   }
 
-  async applyHSL(
-    image: ImageBitmap,
-    hsl: HSLValues,
-  ): Promise<ColorGradingResult> {
-    const startTime = performance.now();
-
-    const canvas = new OffscreenCanvas(image.width, image.height);
-    const ctx = canvas.getContext("2d")!;
-    ctx.drawImage(image, 0, 0);
-
-    const imageData = ctx.getImageData(0, 0, image.width, image.height);
-    const data = imageData.data;
-
+  private hslPixels(data: Uint8ClampedArray, hsl: HSLValues): void {
     const turn = blendHues(hsl.hue), strength = blendHues(hsl.saturation), light = blendHues(hsl.luminance);
 
     for (let i = 0; i < data.length; i += 4) {
@@ -726,13 +727,19 @@ export class ColorGradingEngine {
       if (hsl.smooth) {
         // Greys have no colour to pick, and near-greys only a noisy one.
         const most = Math.max(r, g, b);
-        const c = Math.min(1, Math.max(0, (most - Math.min(r, g, b) - 0.02) / 0.1));
+        const spread = most - Math.min(r, g, b);
+        const c = ease(0.02, 0.15, spread);
         if (c === 0) continue;
         const now = this.rgbToHsl(r, g, b);
         const degree = Math.floor(now.h * 360) % 360;
-        const l = light[degree] * c, s = strength[degree] * c;
+        // Skin is a pale or a dark warm red, and lips a pale crimson. Stronger reds are cloth or paint.
+        const warm = degree < 180 ? 1 : ease(342, 356, degree);
+        const cool = ease(0.4, 0.6, spread / most);
+        const bold = cool + (ease(0.45, 0.85, spread / most) * ease(0.25, 0.55, spread) - cool) * warm;
+        const change = (by: ReturnType<typeof blendHues>) => c * (by.pale[degree] + (by.strong[degree] - by.pale[degree]) * bold);
+        const l = change(light), s = change(strength);
         const out = this.hslToRgb(
-          (now.h + (turn[degree] * c) / 360 + 1) % 1,
+          (now.h + change(turn) / 360 + 1) % 1,
           Math.min(1, now.s * (1 + s)),
           // Half way to white or black at the ends, so the shape stays visible.
           now.l + l * 0.5 * (l > 0 ? 1 - now.l : now.l),
@@ -761,6 +768,22 @@ export class ColorGradingEngine {
       data[i + 1] = Math.round(rgb.g * 255);
       data[i + 2] = Math.round(rgb.b * 255);
     }
+  }
+
+  async applyHSL(
+    image: ImageBitmap,
+    hsl: HSLValues,
+  ): Promise<ColorGradingResult> {
+    const startTime = performance.now();
+
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(image, 0, 0);
+
+    const imageData = ctx.getImageData(0, 0, image.width, image.height);
+    const data = imageData.data;
+
+    this.hslPixels(data, hsl);
 
     ctx.putImageData(imageData, 0, 0);
 

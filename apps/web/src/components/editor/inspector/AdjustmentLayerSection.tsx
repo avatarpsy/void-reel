@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useState } from "react";
 import {
   Layers,
   Plus,
@@ -20,7 +20,7 @@ import {
 import type { BlendMode } from "@openreel/core";
 import type { VideoEffectType } from "../../../bridges/effects-bridge";
 import { useProjectStore } from "../../../stores/project-store";
-import { asUndoStep, startUndoStep } from "../../../services/clip-engine-state";
+import { asUndoStep } from "../../../services/clip-engine-state";
 import { addAdjustmentLayer, adjustmentLayers, removeAdjustmentLayer, setAdjustmentLayer, type AdjustmentLayer } from "../../../services/adjustment-layers";
 import { EffectItem } from "./VideoEffectsSection";
 
@@ -81,21 +81,6 @@ export const AdjustmentLayerSection: React.FC<AdjustmentLayerSectionProps> = ({
     if (copy) setExpandedLayer(copy.clip.id);
   };
 
-  /** One drag of a slider is one undo step. */
-  const drag = useRef<(() => void) | null>(null);
-  const slide = (layerId: string, edit: () => void) => {
-    if (!drag.current) {
-      drag.current = startUndoStep(layerId, "Adjustment layer");
-      const end = () => setTimeout(() => {
-        drag.current?.();
-        drag.current = null;
-      });
-      window.addEventListener("pointerup", end, { once: true });
-      window.addEventListener("keyup", end, { once: true });
-    }
-    edit();
-  };
-
   const renderLayerItem = ({ clip: layer, name, hidden }: AdjustmentLayer) => {
     const effects = store.getVideoEffects(layer.id);
     const opacity = layer.transform.opacity ?? 1;
@@ -151,7 +136,7 @@ export const AdjustmentLayerSection: React.FC<AdjustmentLayerSectionProps> = ({
                 step={1}
                 value={[opacity * 100]}
                 onValueChange={(value) =>
-                  slide(layer.id, () => store.updateClipTransform(layer.id, { opacity: value[0] / 100 }))
+                  store.updateClipTransform(layer.id, { opacity: value[0] / 100 })
                 }
               />
             </div>
@@ -211,7 +196,7 @@ export const AdjustmentLayerSection: React.FC<AdjustmentLayerSectionProps> = ({
                     <EffectItem
                       key={effect.id}
                       effect={effect}
-                      onUpdate={(id, params) => slide(layer.id, () => store.updateVideoEffect(layer.id, id, params))}
+                      onUpdate={(id, params) => store.updateVideoEffect(layer.id, id, params)}
                       onToggle={(id, enabled) => asUndoStep(layer.id, "Toggle effect", () => store.toggleVideoEffect(layer.id, id, enabled))}
                       onRemove={(id) => asUndoStep(layer.id, "Remove effect", () => store.removeVideoEffect(layer.id, id))}
                     />

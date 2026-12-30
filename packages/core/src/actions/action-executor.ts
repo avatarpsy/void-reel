@@ -36,6 +36,7 @@ import type {
 import type { TextClip } from "../text/types";
 import type { UpdateTextClipOptions } from "../text/title-engine";
 import { getSpeedEngine } from "../video/speed-engine";
+import { withVolume } from "../audio/clip-levels";
 import { exactTiming, installExactTiming, isCut } from "./exact-timing";
 import type { ExactTiming } from "./exact-timing";
 import { ActionValidator } from "./action-validator";
@@ -43,6 +44,7 @@ import { ActionHistory } from "./action-history";
 import { InverseActionGenerator } from "./inverse-action-generator";
 import { createIdGenerator, type IdGenerator } from "./id-generator";
 import { createSerialQueue, type EnqueueFn } from "../utils/serial-queue";
+import { TRANSITION_VERSION } from "../video/transition-looks";
 
 /**
  * A DELETED CLIP IS AN ABSENCE — AND AN ADDITIVE MERGE CANNOT SEE ABSENCES.
@@ -469,10 +471,11 @@ export class ActionExecutor {
     const meta = action.params.timeline;
     if (meta) {
       const timeline = project.timeline as MutableTimeline;
-      const names = new Map(meta.trackNames.map((n) => [n.trackId, n]));
+      const names = new Map((meta.trackNames ?? []).map((n) => [n.trackId, n]));
       (project as { timeline: unknown }).timeline = {
         ...timeline,
-        markers: structuredClone(meta.markers),
+        ...(meta.markers ? { markers: structuredClone(meta.markers) } : {}),
+        ...(meta.beats ? { beatMarkers: meta.beats.beatMarkers, beatAnalysis: meta.beats.beatAnalysis } : {}),
         tracks: timeline.tracks.map((t: MutableTrack) => {
           const n = names.get(t.id);
           return n && (n.name !== t.name || n.role !== t.role) ? { ...t, name: n.name, role: n.role } : t;
@@ -486,6 +489,21 @@ export class ActionExecutor {
     if (textStates.length > 0) {
       const engine = this.getTitleEngine();
       for (const { clipId, state } of textStates) {
+        if (state === null) {
+          // The title did not exist on this side of the edit.
+          engine?.deleteTextClip(clipId);
+          tombstoneClip(project, clipId);
+          const p = project as unknown as { textClips?: Array<{ id?: string }> };
+          if (p.textClips) p.textClips = p.textClips.filter((t) => t?.id !== clipId);
+          continue;
+        }
+        if (engine && !engine.getAllTextClips().some((c) => c.id === clipId)) {
+          engine.loadTextClips([...engine.getAllTextClips(), state as unknown as TextClip]);
+          untombstoneClip(project, clipId);
+          const p = project as unknown as { textClips?: unknown[] };
+          p.textClips = [...(p.textClips ?? []), state];
+          continue;
+        }
         if (engine) {
           // Install the state whole. updateTextClip merges, so a field the
           // edit ADDED (word timing, an animation) would survive its undo.
@@ -1547,6 +1565,7 @@ export class ActionExecutor {
           clipBId: string;
           transitionType: TransitionType;
           duration: number;
+          params?: Record<string, unknown>;
         };
         const clipA = this.findClip(timeline, params.clipAId);
         if (clipA) {
@@ -1566,7 +1585,7 @@ export class ActionExecutor {
               clipBId: params.clipBId,
               type: params.transitionType,
               duration: params.duration,
-              params: {},
+              params: { ...params.params, v: TRANSITION_VERSION },
             };
             track.transitions = [...(track.transitions || []), newTransition];
           }
@@ -1644,7 +1663,7 @@ export class ActionExecutor {
           ...track,
           clips: track.clips.map((clip: MutableClip) =>
             clip.id === params.clipId
-              ? { ...clip, volume: params.volume }
+              ? withVolume(clip, params.volume)
               : clip,
           ),
         }));

@@ -1,8 +1,5 @@
-import React, { useEffect, useState, useMemo } from "react";
-import {
-  getBeatSyncBridge,
-  type BeatSyncState,
-} from "../../../bridges/beat-sync-bridge";
+import React, { useMemo } from "react";
+import { useProjectStore } from "../../../stores/project-store";
 
 interface BeatMarkerOverlayProps {
   pixelsPerSecond: number;
@@ -17,28 +14,20 @@ export const BeatMarkerOverlay: React.FC<BeatMarkerOverlayProps> = ({
   viewportWidth,
   totalHeight,
 }) => {
-  const [beatState, setBeatState] = useState<BeatSyncState>(() =>
-    getBeatSyncBridge().getState(),
-  );
-
-  useEffect(() => {
-    const bridge = getBeatSyncBridge();
-    const unsubscribe = bridge.subscribe(setBeatState);
-    return unsubscribe;
-  }, []);
+  const beatMarkers = useProjectStore((s) => s.project.timeline.beatMarkers);
 
   const visibleMarkers = useMemo(() => {
-    if (beatState.beatMarkers.length === 0) return [];
+    if (!beatMarkers?.length) return [];
 
     const startTime = scrollX / pixelsPerSecond;
     const endTime = (scrollX + viewportWidth) / pixelsPerSecond;
     const buffer = 1;
 
-    return beatState.beatMarkers.filter(
+    return beatMarkers.filter(
       (marker) =>
         marker.time >= startTime - buffer && marker.time <= endTime + buffer,
     );
-  }, [beatState.beatMarkers, scrollX, viewportWidth, pixelsPerSecond]);
+  }, [beatMarkers, scrollX, viewportWidth, pixelsPerSecond]);
 
   if (visibleMarkers.length === 0) return null;
 

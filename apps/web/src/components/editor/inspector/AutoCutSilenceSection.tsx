@@ -63,7 +63,7 @@ export const AutoCutSilenceSection: React.FC<AutoCutSilenceSectionProps> = ({
       if (result.silentRegions.length === 0) {
         toast.info(
           "No Silence Detected",
-          "No silent sections found with current settings. Try lowering the threshold.",
+          "No silent sections found with current settings. Try a higher threshold or a shorter minimum.",
         );
       }
     } catch (error) {
@@ -103,7 +103,7 @@ export const AutoCutSilenceSection: React.FC<AutoCutSilenceSectionProps> = ({
           "Silence Removed",
           `Removed ${result.cut} silent section${result.cut === 1 ? "" : "s"}` +
             (pieces > 1 ? ` across ${pieces} clips of this take` : "") +
-            (left > 0 ? `. ${left} sped-up or reversed clip${left === 1 ? " was" : "s were"} left alone` : ""),
+            (left > 0 ? `. ${left} reversed or ramped clip${left === 1 ? " was" : "s were"} left alone` : ""),
         );
         setAnalysisResult(null);
       } else {
@@ -134,14 +134,14 @@ export const AutoCutSilenceSection: React.FC<AutoCutSilenceSectionProps> = ({
               Silence Threshold
             </label>
             <span className="text-[10px] text-text-muted font-mono">
-              {settings.threshold} dB
+              {settings.threshold === null ? "Auto" : `${settings.threshold} dB`}
             </span>
           </div>
           <Slider
             min={-80}
             max={-20}
             step={1}
-            value={[settings.threshold]}
+            value={[settings.threshold ?? -40]}
             onValueChange={(value) => updateSettings({ threshold: value[0] })}
           />
           <p className="text-[8px] text-text-muted mt-1">

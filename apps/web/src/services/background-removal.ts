@@ -130,7 +130,7 @@ const putOn = (clipId: string, matteId: string, look: CutoutLook) =>
     const effect = effectOf(clipId);
     if (effect) setBackgroundRemoval(clipId, { ...look, enabled: true, matteId } as CutoutLook);
     else store().addVideoEffect(clipId, "cutout", { ...CUTOUT_DEFAULTS, ...look, matteId });
-  });
+  }, true);
 
 export interface RunOptions {
   /** Asked with the seconds it will take on this computer. Left out: the job asks through `useCutoutJobs`. */
@@ -242,7 +242,7 @@ export async function putInFront(clipId: string, trackId: string, options: RunOp
     putOn(copy, matteId, { mode: "transparent", inFront: true });
     asUndoStep(clipId, "Masks to the copy", () => {
       for (const e of store().getVideoEffects(clipId)) if (e.type === "mask") store().removeVideoEffect(clipId, e.id);
-    });
+    }, true);
     await store().muteTrack(track.id, true);
     await store().reorderTrack(track.id, tracks().findIndex((t) => t.id === trackId));
     return copy;

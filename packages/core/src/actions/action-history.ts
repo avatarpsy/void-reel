@@ -96,6 +96,9 @@ export class ActionHistory {
   private listeners: Set<() => void> = new Set();
   private lastActionTime: number = 0;
   private autoGroupWindow: number = 100;
+  private groupCount = 0;
+  /** When the pointer went down, while it is still down. */
+  private heldSince: number | null = null;
   /** Names the open sequence for each new entry; set by the editor's store. */
   private contextProvider: (() => string | undefined) | null = null;
 
@@ -105,6 +108,11 @@ export class ActionHistory {
 
   constructor(maxHistorySize: number = 1000) {
     this.maxHistorySize = maxHistorySize;
+  }
+
+  /** A drag is one step however long it takes: say when the pointer is held. */
+  setPointerHeld(held: boolean): void {
+    this.heldSince = held ? Date.now() : null;
   }
 
   subscribe(listener: () => void): () => void {
@@ -119,17 +127,18 @@ export class ActionHistory {
   push(action: Action, inverseAction: Action | null = null): void {
     const now = Date.now();
     const timeSinceLastAction = now - this.lastActionTime;
+    const sameDrag = this.heldSince !== null && this.lastActionTime >= this.heldSince;
     this.lastActionTime = now;
 
     const shouldAutoGroup =
-      timeSinceLastAction < this.autoGroupWindow &&
+      (sameDrag || timeSinceLastAction < this.autoGroupWindow) &&
       this.undoStack.length > 0 &&
       this.undoStack[this.undoStack.length - 1].action.type === action.type;
 
     let groupId = this.currentGroupId;
     if (shouldAutoGroup && !groupId) {
-      groupId = `auto-${now}`;
       const lastEntry = this.undoStack[this.undoStack.length - 1];
+      groupId = sameDrag && lastEntry.groupId?.startsWith("auto-") ? lastEntry.groupId : `auto-${now}`;
       if (!lastEntry.groupId) {
         this.undoStack[this.undoStack.length - 1] = { ...lastEntry, groupId };
       }
@@ -164,7 +173,7 @@ export class ActionHistory {
   }
 
   beginGroup(_description?: string): string {
-    this.currentGroupId = `group-${Date.now()}`;
+    this.currentGroupId = `group-${Date.now()}-${++this.groupCount}`;
     return this.currentGroupId;
   }
 
