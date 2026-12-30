@@ -803,6 +803,8 @@ export class ActionExecutor {
           transform?: Partial<Clip["transform"]>;
           keyframes?: Clip["keyframes"];
           blendMode?: Clip["blendMode"];
+          /** A copy of another clip: its trim, speed, look and sound. */
+          state?: Partial<Clip>;
         };
         const track = timeline.tracks.find(
           (t: MutableTrack) => t.id === params.trackId,
@@ -890,6 +892,7 @@ export class ActionExecutor {
             ...(params.audioTrackIndex !== undefined
               ? { audioTrackIndex: params.audioTrackIndex }
               : {}),
+            ...(params.state ? JSON.parse(JSON.stringify(params.state)) : {}),
           };
           track.clips = [...track.clips, newClip];
         }

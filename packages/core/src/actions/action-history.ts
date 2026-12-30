@@ -168,6 +168,10 @@ export class ActionHistory {
     return this.currentGroupId;
   }
 
+  hasOpenGroup(): boolean {
+    return this.currentGroupId !== null;
+  }
+
   endGroup(): void {
     this.currentGroupId = null;
     this.notify();

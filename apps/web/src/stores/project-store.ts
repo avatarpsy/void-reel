@@ -560,9 +560,41 @@ export interface ProjectState {
   getExportProject: () => Project;
 }
 
-/**
- * Create the project store
- */
+/** One undo step, unless the caller already opened one. */
+async function asOneStep<T>(history: ActionHistory, label: string, run: () => Promise<T>): Promise<T> {
+  if (history.hasOpenGroup()) return run();
+  history.beginGroup(label);
+  try { return await run(); } finally { history.endGroup(); }
+}
+
+const pickFields = <K extends keyof Clip>(clip: Clip, keys: readonly K[]) =>
+  Object.fromEntries(keys.filter((k) => clip[k] !== undefined).map((k) => [k, structuredClone(clip[k])])) as Partial<Clip>;
+
+const SOUND = ["duration", "inPoint", "outPoint", "speed", "reversed", "volume", "fade", "automation", "audioEffects"] as const;
+const soundOf = (clip: Clip) => pickFields(clip, SOUND);
+
+/** What a copy of a clip carries. Not its links to a board shot: only one clip is that shot. */
+const copyableClipState = (clip: Clip) => pickFields(clip, [
+  ...SOUND, "muted", "effects", "transform", "keyframes", "blendMode", "blendOpacity", "emphasisAnimation", "audioTrackIndex",
+]);
+
+const addedIdOf = (action: Action) => (action.params as { __addedId?: string }).__addedId ?? "";
+
+/** Effects, wheels, curves, HSL and LUT are kept per clip id, so a new clip
+ *  made from another has to be given them. */
+function copyClipLook(fromId: string, action: Action): void {
+  const look = getEffectsBridge();
+  const to = addedIdOf(action);
+  if (to && look.isInitialized() && look.hasStoredState(fromId)) {
+    look.restoreAllEffects({ [to]: structuredClone(look.serializeEffects(fromId)) });
+  }
+}
+
+function copyClipEngines(fromId: string, action: Action): void {
+  copyClipLook(fromId, action);
+  getSpeedEngine().copyClip(fromId, addedIdOf(action));
+}
+
 /**
  * MIRROR THE EFFECT CHAIN ONTO THE CLIP, WHICH IS WHERE THE RENDERER LOOKS.
  *
@@ -2073,7 +2105,7 @@ export const useProjectStore = create<ProjectState>()(
         return result;
       },
 
-      separateAudio: async (clipId: string) => {
+      separateAudio: (clipId: string) => asOneStep(get().actionHistory, "Separate audio", async () => {
         const { project, actionExecutor } = get();
 
         const videoClip = project.timeline.tracks
@@ -2173,6 +2205,7 @@ export const useProjectStore = create<ProjectState>()(
               mediaId: videoClip.mediaId,
               startTime: videoClip.startTime,
               audioTrackIndex: trackIdx,
+              state: soundOf(videoClip),
             },
           };
 
@@ -2181,6 +2214,16 @@ export const useProjectStore = create<ProjectState>()(
           if (!lastResult.success) {
             break;
           }
+          getSpeedEngine().copyClip(clipId, addedIdOf(action));
+        }
+
+        // The sound is on its own track now. Left on the picture too, the film
+        // played it twice.
+        if (lastResult.success && !videoClip.muted) {
+          lastResult = await actionExecutor.execute(
+            { type: "audio/setMuted", id: uuidv4(), timestamp: Date.now(), params: { clipId, muted: true } } as unknown as Action,
+            projectCopy,
+          );
         }
 
         if (lastResult.success) {
@@ -2192,7 +2235,7 @@ export const useProjectStore = create<ProjectState>()(
         }
 
         return lastResult;
-      },
+      }),
 
       removeClip: async (clipId: string) => {
         const { project, actionExecutor } = get();
@@ -2249,13 +2292,7 @@ export const useProjectStore = create<ProjectState>()(
         };
         const result = await actionExecutor.execute(action, project);
         if (result.success) {
-          // Wheels, curves, HSL and LUT are kept per clip id, so the new half
-          // has to be given them.
-          const look = getEffectsBridge();
-          const half = (action.params as { __addedId?: string }).__addedId;
-          if (half && look.isInitialized() && look.hasStoredState(clipId)) {
-            look.restoreAllEffects({ [half]: structuredClone(look.serializeEffects(clipId)) });
-          }
+          copyClipLook(clipId, action);
           set({ project: { ...project, modifiedAt: Date.now() } });
         }
         return result;
@@ -2536,14 +2573,11 @@ export const useProjectStore = create<ProjectState>()(
               trackId,
               mediaId: clip.mediaId,
               startTime: newStartTime,
-              duration: clip.duration,
-              inPoint: clip.inPoint,
-              outPoint: clip.outPoint,
-              volume: clip.volume,
-              effects: clip.effects,
+              state: copyableClipState(clip),
             },
           };
           const result = await actionExecutor.execute(action, project);
+          if (result.success) copyClipEngines(clip.id, action);
           results.push(result);
         }
 
@@ -2551,7 +2585,7 @@ export const useProjectStore = create<ProjectState>()(
         return results;
       },
 
-      duplicateClip: async (clipId: string) => {
+      duplicateClip: (clipId: string) => asOneStep(get().actionHistory, "Duplicate clip", async () => {
         const { getClip, project, addTrack } = get();
         const clip = getClip(clipId);
         if (!clip) {
@@ -2606,18 +2640,13 @@ export const useProjectStore = create<ProjectState>()(
             trackId: newTrack.id,
             mediaId: clip.mediaId,
             startTime: clip.startTime,
-            duration: clip.duration,
-            inPoint: clip.inPoint,
-            outPoint: clip.outPoint,
-            volume: clip.volume,
-            effects: structuredClone(clip.effects),
-            keyframes: clip.keyframes ? structuredClone(clip.keyframes) : undefined,
-            transform: clip.transform ? structuredClone(clip.transform) : undefined,
+            state: copyableClipState(clip),
           },
         };
 
         const result = await actionExecutor.execute(action, projectCopy);
         if (result.success) {
+          copyClipEngines(clip.id, action);
           const finalProject: Project = {
             ...projectCopy,
             modifiedAt: Date.now(),
@@ -2625,7 +2654,7 @@ export const useProjectStore = create<ProjectState>()(
           set({ project: finalProject });
         }
         return result;
-      },
+      }),
 
       copyEffects: (clipId: string) => {
         const { getClip } = get();
