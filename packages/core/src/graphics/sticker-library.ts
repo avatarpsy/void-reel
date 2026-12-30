@@ -307,7 +307,11 @@ export class StickerLibrary {
     startTime: number,
     duration: number,
   ): StickerClip {
-    const imageUrl = this.emojiToDataUrl(emoji.emoji);
+    // Still 128 across, with four times the detail so a big one stays sharp.
+    const drawn = this.emojiToDataUrl(emoji.emoji, 512);
+    const imageUrl = !drawn.startsWith("data:image/") ? drawn : `data:image/svg+xml;base64,${btoa(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><image width="128" height="128" href="${drawn}"/></svg>`,
+    )}`;
 
     return {
       id: `emoji_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`,
