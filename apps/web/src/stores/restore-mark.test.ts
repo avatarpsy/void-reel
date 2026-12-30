@@ -71,11 +71,12 @@ describe("restore to a mark", () => {
   });
 
   it("does so when all of it happened in one millisecond", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
     await caption("old", 0);
     const old = engine().getAllTextClips()[0].id;
     const before = film();
     const mark = st().createSnapshot("request");
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5);
+    await st().addTrack("audio");
     await caption("new", 2);
     await st().updateTextClip(old, { startTime: 4 });
     await trim();
