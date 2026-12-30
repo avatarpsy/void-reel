@@ -42,7 +42,7 @@ export const surface: InspectorSurface<TrackConfig> = {
       },
       time: { type: "number", minimum: 0, description: "Seconds from the start of the CLIP where the box is right. It is followed from there both ways. Default 0. Choose a moment where the thing is sharp and whole." },
       maskId: { type: "string", description: "The mask of this clip that goes with it. From a read of `mask`. A path it had is replaced." },
-      pinClipId: { type: "string", description: "The title, graphic or clip that goes with it. Its position path is replaced." },
+      pinClipId: { type: "string", description: "The title, graphic or clip that goes with it. Its position path is replaced. It stays on the thing when this clip is trimmed, moved, split or sped up later." },
       followSize: { type: "boolean", description: "It grows and shrinks with the thing. Default true." },
       smoothing: n(0, 1, "Evens out the way. 0 is exact, the default. 0.3 for a shaky thing."),
       strictness: n(0.3, 0.95, "How sure it has to be. Default 0.7. Lower goes on longer and may wander off."),
