@@ -4,6 +4,7 @@ import type { Clip } from "@openreel/core";
 import { getSpeedEngine } from "@openreel/core";
 import { useProjectStore } from "../../../stores/project-store";
 import { retimeClip } from "../../../services/retime";
+import { captureClipEngineState } from "../../../services/clip-engine-state";
 import { Input, Switch, Label } from "@openreel/ui";
 
 interface SpeedSectionProps {
@@ -80,7 +81,7 @@ export const SpeedSection: React.FC<SpeedSectionProps> = ({ clip }) => {
    * ONE UNDO STEP PER RETIME. retimeClip writes the project directly (the
    * agent records its own history), so the inspector records before → after
    * of every clip it touched as one clip/applyState entry. Ctrl+Z on a speed
-   * change used to do nothing. services/speed-sync puts the engine back.
+   * change used to do nothing. The engine's half goes with it: a ramp lives only there.
    */
   const retimeUndoable = (req: Parameters<typeof retimeClip>[0], label: string) => {
     const snap = (ids?: string[]) =>
@@ -88,14 +89,17 @@ export const SpeedSection: React.FC<SpeedSectionProps> = ({ clip }) => {
         t.clips.filter((c) => !ids || ids.includes(c.id)).map((c) => ({ clipId: c.id, state: JSON.parse(JSON.stringify(c)) })),
       );
     const before = snap();
+    const enginesBefore = before.map((b) => ({ clipId: b.clipId, state: captureClipEngineState(b.clipId) }));
     const res = retimeClip(req);
     if (!res.ok || !res.clipIds?.length) return res;
     const after = snap(res.clipIds);
-    const inv = before.filter((b) => res.clipIds!.includes(b.clipId));
+    const touched = (x: { clipId: string }) => res.clipIds!.includes(x.clipId);
+    const inv = before.filter(touched);
+    const engines = res.clipIds.map((clipId) => ({ clipId, state: captureClipEngineState(clipId) }));
     const now = Date.now();
     (useProjectStore.getState() as any).actionHistory?.push(
-      { id: `retime-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: after, textClips: [] } },
-      { id: `retime-inv-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: inv, textClips: [] } },
+      { id: `retime-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: after, textClips: [], engines } },
+      { id: `retime-inv-${now.toString(36)}`, type: "clip/applyState", timestamp: now, params: { label, clips: inv, textClips: [], engines: enginesBefore.filter(touched) } },
     );
     useProjectStore.setState((s) => ({ project: { ...s.project, modifiedAt: Date.now() } }));
     return res;

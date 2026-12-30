@@ -85,6 +85,40 @@ export class SpeedEngine {
     return table;
   }
 
+  /** Seconds of source played by `time`, whichever way round; straight on beyond both ends of the clip. */
+  private playedBy(data: ClipSpeedData, time: number): number {
+    if (!data.keyframes.length) return time * data.baseSpeed;
+    const { cum } = this.speedTable(data), last = cum.length - 1;
+    if (time <= 0) return time * this.getSpeedAtSourceTime(data, 0);
+    if (time >= cum[last]) return data.originalDuration + (time - cum[last]) * this.getSpeedAtSourceTime(data, data.originalDuration);
+    let low = 0, high = last;
+    while (high - low > 1) {
+      const mid = (low + high) >> 1;
+      if (cum[mid] <= time) low = mid;
+      else high = mid;
+    }
+    return ((low + (time - cum[low]) / (cum[high] - cum[low])) / last) * data.originalDuration;
+  }
+
+  /** When that much source has played. */
+  private timePlayed(data: ClipSpeedData, played: number): number {
+    if (!data.keyframes.length) return played / data.baseSpeed;
+    const { cum } = this.speedTable(data), last = cum.length - 1;
+    if (played <= 0) return played / this.getSpeedAtSourceTime(data, 0);
+    const past = played - data.originalDuration;
+    if (past >= 0) return cum[last] + past / this.getSpeedAtSourceTime(data, data.originalDuration);
+    const step = (played / data.originalDuration) * last, low = Math.floor(step);
+    return cum[low] + (cum[low + 1] - cum[low]) * (step - low);
+  }
+
+  /** Where a moment of the clip is now that its speed is no longer `before`: on the same picture. */
+  retimed(clipId: string, before: ClipSpeedData, time: number): number {
+    const now = this.clipSpeedData.get(clipId);
+    if (!now) return time;
+    const moved = this.timePlayed(now, this.playedBy(before, time));
+    return Math.abs(moved - time) < 1e-6 ? time : moved;
+  }
+
   private clampSpeed(speed: number): number {
     return Math.max(SPEED_MIN, Math.min(SPEED_MAX, speed));
   }
@@ -320,22 +354,7 @@ export class SpeedEngine {
     data: ClipSpeedData,
     playbackTime: number,
   ): number {
-    const { cum } = this.speedTable(data);
-    const last = cum.length - 1;
-    let sourceTime: number;
-    if (playbackTime <= 0) sourceTime = 0;
-    else if (playbackTime >= cum[last]) sourceTime = data.originalDuration;
-    else {
-      let low = 0;
-      let high = last;
-      while (high - low > 1) {
-        const mid = (low + high) >> 1;
-        if (cum[mid] <= playbackTime) low = mid;
-        else high = mid;
-      }
-      const within = (playbackTime - cum[low]) / (cum[high] - cum[low]);
-      sourceTime = ((low + within) / last) * data.originalDuration;
-    }
+    const sourceTime = Math.max(0, Math.min(data.originalDuration, this.playedBy(data, playbackTime)));
     return data.reverse ? data.originalDuration - sourceTime : sourceTime;
   }
   // Pitch Correction

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { getSpeedEngine, TitleEngine, type Clip, type Project } from "@openreel/core";
+import { clipSourceTime, getSpeedEngine, TitleEngine, type Clip, type Project } from "@openreel/core";
 import { useProjectStore } from "../../stores/project-store";
 import { useEngineStore } from "../../stores/engine-store";
 import { getSurface, resolveTargetClips, SURFACES } from "./index";
@@ -100,6 +100,60 @@ describe("speed ramp", () => {
   });
   it("speed and ramp together is refused", async () => {
     expect((await run("speed", { speed: 2, ramp })).ok).toBe(false);
+  });
+});
+
+describe("what moves during a clip when its speed changes", () => {
+  const points = [{ id: "kf-entry-opacity-0", time: 0.5, property: "opacity", value: 1 }, { id: "k", time: 2, property: "position.x", value: 5, curve: { x: 1, y: 2 } }, { id: "l", time: 6, property: "position.x", value: 9 }, { id: "kf-exit-opacity-0", time: 7.5, property: "opacity", value: 1 }];
+  const times = (id = "a") => clip(id).keyframes.map((k) => Math.round(k.time * 1000) / 1000);
+  /** The source picture each middle point sits on. */
+  const pictures = () => clip().keyframes.slice(1, 3).map((k) => clipSourceTime(clip(), k.time));
+  beforeEach(() => {
+    const p = st().project;
+    const [track] = p.timeline.tracks;
+    const sound = { ...base("s"), trackId: "s", automation: { volume: [{ time: 0, value: 1 }, { time: 4, value: 0.2 }] } };
+    useProjectStore.setState({ project: { ...p, timeline: { ...p.timeline, tracks: [
+      { ...track, clips: [{ ...base("a"), keyframes: points } as Clip] }, { ...track, id: "s", type: "audio", clips: [sound] },
+    ] } } });
+  });
+
+  it("stays on its picture, and an entrance and exit keep their length", async () => {
+    await run("speed", { speed: 2 });
+    expect(times()).toEqual([0.5, 1, 3, 3.5]);
+    expect(clip().keyframes[1]).toMatchObject({ curve: { x: 1, y: 2 }, value: 5 });
+    await run("speed", { speed: 0.5 });
+    expect(times()).toEqual([0.5, 4, 12, 15.5]);
+    await run("speed", { speed: 1 });
+    expect(times()).toEqual([0.5, 2, 6, 7.5]);
+  });
+  it("takes linked sound along, or leaves it alone", async () => {
+    await run("speed", { speed: 2 });
+    expect(clip("s").automation!.volume!.map((v) => v.time)).toEqual([0, 2]);
+    await run("speed", { speed: 1, affectLinkedAudio: false });
+    expect(clip("s").automation!.volume!.map((v) => v.time)).toEqual([0, 2]);
+  });
+  it("follows a ramp, there and back", async () => {
+    await run("speed", { ramp: [{ time: 1, speed: 0.5, easing: "ease-in-out" }, { time: 5, speed: 4 }] });
+    expect(pictures()[0]).toBeCloseTo(2, 3);
+    expect(pictures()[1]).toBeCloseTo(6, 3);
+    expect(times()[3]).toBeCloseTo(clip().duration - 0.5, 3);
+    await run("speed", { ramp: [] });
+    expect(times()).toEqual([0.5, 2, 6, 7.5]);
+  });
+  it("a move plays forwards on a reversed clip", async () => {
+    await run("speed", { reversed: true });
+    expect(times()).toEqual([0.5, 2, 6, 7.5]);
+    await run("speed", { speed: 2 });
+    expect(pictures()).toEqual([6, 2]);
+  });
+  it("both halves of a split keep theirs", async () => {
+    await run("speed", { speed: 2 });
+    await st().splitClip("a", 2);
+    const [left, right] = st().project.timeline.tracks[0].clips;
+    await run("speed", { speed: 1 }, [right.id]);
+    expect(clip(left.id).keyframes.find((k) => k.property === "position.x")!.time).toBeCloseTo(1);
+    const l = clip(right.id).keyframes.filter((k) => k.property === "position.x").at(-1)!;
+    expect(clipSourceTime(clip(right.id), l.time)).toBeCloseTo(6);
   });
 });
 

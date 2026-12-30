@@ -33,7 +33,7 @@ export interface SpeedConfig {
 export const surface: InspectorSurface<SpeedConfig> = {
   name: "speed",
   description:
-    "Retime a clip: playback speed (0.1–20, where 2 = twice as fast and 0.5 = half speed), a speed ramp that changes during the shot, and reverse. The clip's length on the timeline changes to match. Audio split onto its own track from the same media is retimed with it by default, so a talking head stays in sync.",
+    "Retime a clip: playback speed (0.1–20, where 2 = twice as fast and 0.5 = half speed), a speed ramp that changes during the shot, and reverse. The clip's length on the timeline changes to match, and its keyframes, motion path and volume points stay on the same picture. Audio split onto its own track from the same media is retimed with it by default, so a talking head stays in sync.",
   appliesTo: ["video", "audio", "image"],
   schema: {
     type: "object",

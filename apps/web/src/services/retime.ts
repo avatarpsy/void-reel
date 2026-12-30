@@ -115,6 +115,7 @@ export function retimeClip(req: RetimeRequest): RetimeResult {
     // The engine keeps the span it first saw; a clip trimmed since has another.
     const record = speedEngine.getClipSpeedData(c.id)!;
     record.originalDuration = span;
+    const before = structuredClone(record);
     // One speed for the whole clip takes the place of a ramp, and the reverse.
     if (req.ramp || typeof req.speed === "number") record.keyframes = [];
     const rate = req.ramp?.length ? 1 : speed;
@@ -122,7 +123,20 @@ export function retimeClip(req: RetimeRequest): RetimeResult {
     speedEngine.setReverse(c.id, reversed, span);
     for (const p of req.ramp ?? []) speedEngine.addSpeedKeyframe(c.id, p.time, p.speed, p.easing ?? "linear");
     touched.push(c.id);
-    return { ...c, duration: speedEngine.getEffectiveDuration(c.id), speed: rate, reversed } as Clip;
+    const duration = speedEngine.getEffectiveDuration(c.id);
+    // What moves during the clip stays on the same picture. An entrance or exit keeps its length, at its own end.
+    const moved = <P extends { time: number; id?: string }>(points: readonly P[]): P[] => points.map((p) => ({
+      ...p,
+      time: p.id?.startsWith("kf-entry-") ? p.time
+        : p.id?.startsWith("kf-exit-") ? p.time + duration - c.duration
+          : speedEngine.retimed(c.id, before, p.time),
+    }));
+    const { volume, pan } = c.automation ?? {};
+    return {
+      ...c, duration, speed: rate, reversed,
+      keyframes: moved(c.keyframes ?? []),
+      ...(c.automation ? { automation: { ...(volume ? { volume: moved(volume) } : {}), ...(pan ? { pan: moved(pan) } : {}) } } : {}),
+    } as Clip;
   };
 
   const tracks = (project.timeline?.tracks ?? []).map((track) => {
