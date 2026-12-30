@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, beforeEach, vi } from "vitest";
 import { TitleEngine, getSpeedEngine, type Clip, type Project, type Track } from "@openreel/core";
 import { useProjectStore } from "./project-store";
 import { useEngineStore } from "./engine-store";
@@ -69,6 +69,23 @@ describe("restore to a mark", () => {
     expect((await st().restoreToSnapshot(mark.id)).success).toBe(true);
     expect(film()).toBe(before);
   });
+
+  it("does so when all of it happened in one millisecond", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    await caption("old", 0);
+    const old = engine().getAllTextClips()[0].id;
+    const before = film();
+    const mark = st().createSnapshot("request");
+    await st().addTrack("audio");
+    await caption("new", 2);
+    await st().updateTextClip(old, { startTime: 4 });
+    await trim();
+    await st().removeTextClip(old);
+    expect((await st().restoreToSnapshot(mark.id)).success).toBe(true);
+    expect(film()).toBe(before);
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
 
   it("does not take back a text track made before the mark", async () => {
     await st().addTrack("text");

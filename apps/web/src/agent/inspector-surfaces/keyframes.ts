@@ -7,9 +7,9 @@
  * compiles it. The raw array stays for anything the four words do not cover.
  */
 import type { Keyframe } from "@openreel/core";
-import type { ApplyContext, InspectorSurface, InspectorSurfaceClip } from "./types";
+import type { InspectorSurface } from "./types";
 import { EASINGS } from "./easing";
-import { POSITION_WORDS, positionProblem } from "./position";
+import { liveClip, movingProblem, POSITION_WORDS, saidAxis, sharesNote, storedAxis } from "./position";
 
 interface Point { time: number; x?: number; y?: number; value?: number; easing?: Keyframe["easing"] }
 
@@ -49,12 +49,6 @@ const list = (value: Record<string, unknown>, required: string[], anyOf?: unknow
   },
 });
 
-/** Live clip, wherever its kind is kept. */
-function liveClip(clip: InspectorSurfaceClip, ctx: ApplyContext): any {
-  const s = ctx.store as any;
-  return clip.kind === "text" ? s.getTextClip?.(clip.id) ?? clip.raw : s.getClip?.(clip.id) ?? clip.raw;
-}
-
 export const surface: InspectorSurface<KeyframesConfig> = {
   name: "keyframes",
   description:
@@ -76,7 +70,7 @@ export const surface: InspectorSurface<KeyframesConfig> = {
       opacity: { ...list({ value: { type: "number", minimum: 0, maximum: 1 } }, ["value"]), description: "0 invisible, 1 solid." },
       keyframes: {
         type: "array",
-        description: "Advanced: the raw stored list. Replaces EVERY keyframe on the clip, before the fields above are applied.",
+        description: "Advanced: the raw stored list. Replaces EVERY keyframe on the clip, before the fields above are applied. position.x and position.y in the same pixels.",
         items: {
           type: "object",
           required: ["id", "time", "property", "value"],
@@ -90,13 +84,14 @@ export const surface: InspectorSurface<KeyframesConfig> = {
   },
 
   apply: (clip, config, ctx) => {
-    const off = positionProblem(clip.kind, config.position ?? []);
-    if (off) return { ok: false, error: off };
+    const frame = ctx.project.settings;
+    const stored = (property: string, value: number) =>
+      property.startsWith("position.") ? storedAxis(clip.kind, property.endsWith(".x") ? "x" : "y", value, frame) : value;
     const live = liveClip(clip, ctx);
     const duration = Number(live.duration) || 0;
     const before: Keyframe[] = live.keyframes ?? [];
     let next: Keyframe[] = config.keyframes
-      ? config.keyframes.map((k) => ({ ...k, easing: k.easing ?? "linear" }))
+      ? config.keyframes.map((k) => ({ ...k, value: typeof k.value === "number" ? stored(k.property, k.value) : k.value, easing: k.easing ?? "linear" }))
       : [...before];
     const notes: string[] = [];
 
@@ -116,8 +111,15 @@ export const surface: InspectorSurface<KeyframesConfig> = {
         const value = valueFor(group, property, p);
         if (value === undefined) continue;
         const same = before.find((k) => k.property === property && Math.abs(k.time - p.time) < 1e-4);
-        next.push({ id: same?.id ?? `kf-agent-${property}-${p.time}`, time: p.time, property, value, easing: p.easing ?? "linear" });
+        next.push({ id: same?.id ?? `kf-agent-${property}-${p.time}`, time: p.time, property, value: stored(property, value), easing: p.easing ?? "linear" });
       }
+    }
+
+    if (config.position?.length || config.keyframes?.some((k) => k.property.startsWith("position."))) {
+      const off = movingProblem(clip.kind, live, next, ctx);
+      if (off) return { ok: false, error: off };
+      const shares = config.position && sharesNote(clip.kind, { x: config.position[0].x, y: config.position[0].y });
+      if (shares) notes.push(shares);
     }
 
     const store = ctx.store as any;
@@ -139,7 +141,10 @@ export const surface: InspectorSurface<KeyframesConfig> = {
         if (k.property !== property) continue;
         const p = points.get(k.time) ?? { time: k.time };
         if (group === "rotation" || group === "opacity") p.value = Number(k.value);
-        else p[property.endsWith(".x") ? "x" : "y"] = Number(k.value);
+        else {
+          const axis = property.endsWith(".x") ? "x" : "y";
+          p[axis] = group === "position" ? saidAxis(clip.kind, axis, Number(k.value), ctx.project.settings) : Number(k.value);
+        }
         p.easing = k.easing;
         points.set(k.time, p);
       }

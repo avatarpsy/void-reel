@@ -2,9 +2,8 @@
  * Image-clip placement — "a slideshow is just image clips".
  *
  * `addSlide()` places ONE image clip on a normal image track exactly the way a
- * drag-drop would: it reuses a compatible image track that has a free slot at
- * the requested time and only creates another image track when the placement
- * would overlap existing clips. The clip is placed ATOMICALLY — media, cover
+ * drag-drop would: it reuses an image track that is free at the requested time
+ * and above any video playing then, and only creates another when there is none. The clip is placed ATOMICALLY — media, cover
  * fit, and an optional gentle Ken-Burns zoom go in as a single undoable action.
  *
  * This is deliberately NOT a separate "slideshow" feature: there are no special
@@ -16,6 +15,7 @@
  */
 import { useProjectStore } from "../stores/project-store";
 import { fetchMediaBlob } from "./voidspace-loader";
+import { coverOf, trackSeenAt, type Cover } from "./seen-track";
 import type { Keyframe, EasingType, Transform } from "@openreel/core";
 
 const KB_EASE: EasingType = "ease-in-out";
@@ -49,6 +49,9 @@ export interface AddSlideResult {
   trackId?: string;
   startTime?: number;
   duration?: number;
+  trackName?: string;
+  /** What lies over the slide while it is on. */
+  coveredBy?: Cover[];
 }
 
 /** Ken-Burns scale keyframes (clip-local seconds). Scale-only never reveals an
@@ -115,29 +118,6 @@ async function importUrl(url: string, name?: string): Promise<string | null> {
   return created.id;
 }
 
-/** A same-type image track has a free slot at [start, end)? */
-function trackIsFree(track: any, start: number, end: number): boolean {
-  return !(track.clips ?? []).some(
-    (c: any) => c.startTime < end && c.startTime + c.duration > start,
-  );
-}
-
-/** Reuse a compatible image track that is free at [start,end); else create one.
- *  Normal image tracks — no special naming. */
-async function ensureImageTrack(start: number, end: number): Promise<string | null> {
-  const store = useProjectStore.getState();
-  const tracks = store.project.timeline?.tracks ?? [];
-  const free = tracks.find((t: any) => t.type === "image" && trackIsFree(t, start, end));
-  if (free) return free.id;
-  const before = new Set(tracks.map((t: any) => t.id));
-  const res = await store.addTrack("image");
-  if (!res.success) return null;
-  const fresh = useProjectStore
-    .getState()
-    .project.timeline?.tracks?.find((t: any) => t.type === "image" && !before.has(t.id));
-  return fresh?.id ?? null;
-}
-
 /**
  * Place ONE image clip via normal image-track placement, atomically, with an
  * optional gentle Ken-Burns zoom and soft fade-in.
@@ -167,7 +147,7 @@ export async function addSlide(opts: AddSlideOptions): Promise<AddSlideResult> {
   start = Math.max(0, start);
   const end = start + duration;
 
-  const trackId = await ensureImageTrack(start, end);
+  const trackId = await trackSeenAt("image", start, end);
   if (!trackId) return { ok: false, error: "Could not create an image track." };
 
   const baseScale = zoom === "out" ? 1.18 : zoom === "in" ? 1.06 : 1;
@@ -193,5 +173,6 @@ export async function addSlide(opts: AddSlideOptions): Promise<AddSlideResult> {
   const made = (useProjectStore.getState().project.timeline?.tracks?.find((t: any) => t.id === trackId)
     ?.clips ?? []).find((c: any) => !before.has(c.id));
 
-  return { ok: true, clipId: made?.id, trackId, startTime: start, duration };
+  const trackName = useProjectStore.getState().project.timeline.tracks.find((t) => t.id === trackId)?.name;
+  return { ok: true, clipId: made?.id, trackId, trackName, startTime: start, duration, coveredBy: made ? coverOf(made.id) : [] };
 }

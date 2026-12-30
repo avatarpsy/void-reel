@@ -8,6 +8,8 @@ import type { InspectorSurface } from "./types";
 import { useProjectStore } from "../../stores/project-store";
 import { useEngineStore } from "../../stores/engine-store";
 import { allGraphicClips } from "../../services/clip-engine-state";
+import { coverOf } from "../../services/seen-track";
+import { POSITION_WORDS, restingProblem, saidPosition, sharesNote, storedPosition } from "./position";
 
 const SHAPES = ["rectangle", "circle", "ellipse", "triangle", "arrow", "line", "polygon", "star"] as const;
 const MOVES = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down", "scale", "rotate", "bounce", "pop",
@@ -67,7 +69,7 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       emoji: { type: "string", minLength: 1, description: "For add: one emoji." },
       startTime: { type: "number", minimum: 0, description: "Timeline seconds. Default 0." },
       duration: { type: "number", minimum: 0.05, description: "Seconds. Default 5." },
-      position: obj({ x: num(-1, 2), y: num(-1, 2) }, "The centre, as a fraction of the frame: 0,0 top left, 0.5,0.5 the middle, 1,1 bottom right."),
+      position: obj({ x: { type: "number" }, y: { type: "number" } }, POSITION_WORDS),
       scale: obj({ x: num(0.01, 50), y: num(0.01, 50) }, "1 = its own size."),
       rotation: num(-3600, 3600, "Degrees."),
       opacity: num(0, 1),
@@ -81,10 +83,10 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       exit: move("SVG only: how it leaves."),
     },
     additionalProperties: false,
-    examples: [{ op: "add", shape: "circle", startTime: 1, duration: 3, position: { x: 0.8, y: 0.2 }, fill: { color: "#ff3366" } }],
+    examples: [{ op: "add", shape: "circle", startTime: 1, duration: 3, position: { x: 400, y: -200 }, fill: { color: "#ff3366" } }],
   },
 
-  apply: async (_target, config) => {
+  apply: async (_target, config, ctx) => {
     const store = useProjectStore.getState();
     const fail = (error: string) => ({ ok: false, error });
     let g: Graphic | undefined;
@@ -111,20 +113,34 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       return { ok: true, note: `removed ${g!.id}` };
     }
 
+    if (kind === "svg" && config.op === "add") {
+      const doc = new DOMParser().parseFromString(config.svg!, "image/svg+xml");
+      if (doc.documentElement?.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return fail("svg: not a readable SVG");
+    }
+    const place = config.position && storedPosition("graphics", config.position, ctx);
+    if (place) {
+      const now = g?.transform ?? { position: { x: 0.5, y: 0.5 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 };
+      const off = restingProblem("graphics", g ?? (kind === "svg" ? { viewBox: engine()!.parseSVG(config.svg!).viewBox } : { shapeType: config.shape }), {
+        ...now, position: { ...now.position, ...place }, scale: { ...now.scale, ...config.scale }, rotation: config.rotation ?? now.rotation,
+      }, ctx);
+      if (off) return fail(off);
+    }
+
     if (config.op === "add") {
-      if (kind === "svg") {
-        const doc = new DOMParser().parseFromString(config.svg!, "image/svg+xml");
-        if (doc.documentElement?.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return fail("svg: not a readable SVG");
-      }
       const from = config.startTime ?? 0, length = config.duration ?? 5;
-      const taken = new Set(allGraphicClips().map((x) => find(x.id)!)
+      const taken = new Set([...allGraphicClips().map((x) => find(x.id)!), ...store.getAllTextClips()]
         .filter((x) => x.startTime < from + length && x.startTime + x.duration > from).map((x) => x.trackId));
-      const isFree = (t: { id: string; type: string; locked: boolean; hidden: boolean }) => t.type === "graphics" && !t.locked && !t.hidden && !taken.has(t.id);
-      let track = store.project.timeline.tracks.find(isFree);
+      // Above the titles and graphics that are on then.
+      const free = () => {
+        const rows = useProjectStore.getState().project.timeline.tracks;
+        const top = rows.findIndex((t) => !t.hidden && taken.has(t.id));
+        return rows.find((t, i) => t.type === "graphics" && !t.locked && !t.hidden && !taken.has(t.id) && (top < 0 || i < top));
+      };
+      let track = free();
       if (!track) {
         const r = await store.addTrack("graphics", 0);
         if (!r.success) return fail(`could not add a track: ${r.error?.message}`);
-        track = useProjectStore.getState().project.timeline.tracks.find(isFree)!;
+        track = free()!;
       }
       const s = useProjectStore.getState();
       const made = kind === "shape" ? s.createShapeClip(track.id, from, config.shape!, length)
@@ -136,7 +152,7 @@ export const surface: InspectorSurface<GraphicsConfig> = {
 
     const id = g!.id;
     const t: Partial<Transform> = JSON.parse(JSON.stringify({
-      position: config.position && { ...g!.transform.position, ...config.position },
+      position: place && { ...g!.transform.position, ...place },
       scale: config.scale && { ...g!.transform.scale, ...config.scale },
       rotation: config.rotation, opacity: config.opacity,
     }));
@@ -165,15 +181,17 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       else if (kind === "svg") engine()!.updateSVGClip(id, when);
       else engine()!.updateStickerClip(id, when);
     }
-    return { ok: true, note: `${config.op === "add" ? "added" : "changed"} ${id}` };
+    const over = coverOf(id), shares = sharesNote("graphics", config.position);
+    const track = useProjectStore.getState().project.timeline.tracks.find((x) => x.id === g!.trackId);
+    return { ok: true, note: `${config.op === "add" ? "added" : "changed"} ${id} on ${track?.name ?? g!.trackId}, ${over.length ? `under ${over.map((c) => c.clipId).join(", ")}` : "nothing over it"}${shares ? `; ${shares}` : ""}` };
   },
 
-  read: () => (allGraphicClips().map((x) => find(x.id)!) as Graphic[]).map((g) => {
+  read: (_target, ctx) => (allGraphicClips().map((x) => find(x.id)!) as Graphic[]).map((g) => {
     const { position, scale, rotation, opacity } = g.transform;
     const back = (a?: { type: string; duration: number }) => (a && a.type !== "none" ? { type: a.type, durationSec: a.duration } : undefined);
     return JSON.parse(JSON.stringify({
       clipId: g.id, kind: kindOf(g), trackId: g.trackId, startTime: g.startTime, duration: g.duration,
-      position, scale: { x: scale.x, y: scale.y }, rotation, opacity,
+      position: saidPosition("graphics", position, ctx), scale: { x: scale.x, y: scale.y }, rotation, opacity,
       ...(g.type === "shape" ? {
         shape: g.shapeType, fill: { color: g.style.fill.color, opacity: g.style.fill.opacity },
         stroke: { color: g.style.stroke.color, width: g.style.stroke.width, opacity: g.style.stroke.opacity },

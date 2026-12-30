@@ -9,6 +9,7 @@ import { WelcomeScreen } from "./components/welcome";
 import { SharePage } from "./pages/SharePage";
 import { useUIStore } from "./stores/ui-store";
 import { useTimelineStore } from "./stores/timeline-store";
+import { coverOf, rowsSeenAt } from "./services/seen-track";
 import { TITLE_COPY, useProjectStore } from "./stores/project-store";
 import { useEngineStore } from "./stores/engine-store";
 import { liveSwapAuthority, LIVE_SWAP_AUTHORITY_TTL_MS, normSwapUrl, recordLiveSwap } from "./services/live-swap-authority";
@@ -1588,12 +1589,20 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 .filter((tc: any) => Math.abs((tc.startTime ?? 0) - startTime) < 0.05 && tc.text === text.trim())
                 .pop();
               applyLink(createdClip?.id);
+              // Words under a shape are not seen: the captions row goes above it.
+              const over = new Set((createdClip ? coverOf(createdClip.id) : []).map((c) => c.trackId));
+              if (createdClip && over.size) {
+                const rows = useProjectStore.getState().project.timeline.tracks;
+                await useProjectStore.getState().reorderTrack(createdClip.trackId, rows.findIndex((t) => over.has(t.id)));
+              }
               reply({
                 type: "voidspace:text-clip-added",
                 requestId: msg.requestId,
                 ok: true,
                 clipId: createdClip?.id ?? null,
-                trackId: "track-captions",
+                trackId: createdClip?.trackId ?? "track-captions",
+                trackName: useProjectStore.getState().project.timeline.tracks.find((t) => t.id === createdClip?.trackId)?.name,
+                coveredBy: createdClip ? coverOf(createdClip.id) : [],
                 linkedClipId: linkTo || null,
               });
             } catch (err: any) {
@@ -1891,8 +1900,10 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                   })
                 : candidates[0];
               if (chosen) {
-                targetTrackId = chosen.id;
                 startTime = Math.max(0, ...(chosen.clips ?? []).map((c: any) => c.startTime + c.duration), 0);
+                const length = Number(duration) || Number(media.metadata?.duration) || 5;
+                // Unless something plays over it there: then a track above is picked below.
+                if (media.type === "audio" || rowsSeenAt(chosen.type, startTime, startTime + length).free.some((t) => t.id === chosen.id)) targetTrackId = chosen.id;
               }
               // No compatible track at all → fall through to the creation path
               // below with startTime 0, which is the correct end of an empty
@@ -1912,8 +1923,11 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 ? duration
                 : (Number(media.metadata?.duration) || Number(media.duration) || 5);
               const tracks = store.project.timeline?.tracks ?? [];
-              const vacant = (t: any) => !(t.clips ?? []).some(
-                (c: any) => c.startTime < startTime + estDur && c.startTime + c.duration > startTime);
+              // A picture goes above whatever plays then, or nobody sees it.
+              const seen = mType === "audio" ? null
+                : rowsSeenAt(mType === "image" ? "image" : "video", startTime, startTime + estDur);
+              const vacant = (t: any) => (seen ? seen.free.includes(t) : !(t.clips ?? []).some(
+                (c: any) => c.startTime < startTime + estDur && c.startTime + c.duration > startTime));
               /**
                * ── A ROLE ROUTES, IT DOES NOT ONLY LABEL ────────────────────
                *
@@ -1960,7 +1974,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                    */
                   const beforeIds = new Set(
                     (useProjectStore.getState().project.timeline?.tracks ?? []).map((t: any) => t.id));
-                  const tRes = await store.addTrack(trackType);
+                  const tRes = await store.addTrack(trackType, seen?.above);
                   if (tRes.success) {
                     const fresh = (useProjectStore.getState().project.timeline?.tracks ?? [])
                       .find((t: any) => !beforeIds.has(t.id));
@@ -1982,7 +1996,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 // first EMPTY track of a type is very often not the one we made.
                 const beforeIds2 = new Set(
                   (useProjectStore.getState().project.timeline?.tracks ?? []).map((t: any) => t.id));
-                const tRes = await store.addTrack(trackType);
+                const tRes = await store.addTrack(trackType, seen?.above);
                 if (!tRes.success) {
                   reply({ type: "voidspace:error", requestId: msg.requestId, error: "could not create a track for that media type" });
                   break;
@@ -2063,6 +2077,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               startTime: newClip?.startTime ?? startTime,
               endTime: (newClip?.startTime ?? startTime) + (newClip?.duration ?? 0),
               appended: isAppend,
+              ...(newClip && tr?.type !== "audio" ? { coveredBy: coverOf(newClip.id) } : {}),
               // Only when it applies: the picture is not the frame's shape and
               // black shows beside it. `transform` fitMode "cover" fills.
               ...(newClip && clipHasBars(newClip, useProjectStore.getState().project) ? { bars: true } : {}),

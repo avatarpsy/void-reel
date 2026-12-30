@@ -40,7 +40,7 @@ function segmentSpans(
 /** Backwards or ramped sound, and sound with effects, is made from the whole
  *  file, so such a clip is not played from streamed segments. A plain 2x is. */
 function needsWholeSound(clip: { id: string; reversed?: boolean; audioEffects?: Effect[] }): boolean {
-  return isRetimed({ clipId: clip.id, reversed: clip.reversed }) || activeAudioEffects(clip).length > 0;
+  return isRetimed({ clipId: clip.id, reversed: clip.reversed, via: (clip as HeardClip).via }) || activeAudioEffects(clip).length > 0;
 }
 
 /** Faders, pans, mutes, solos and the master, as saved in the project. */
@@ -90,6 +90,7 @@ import {
   clipAudio,
   clipAudioNow,
   heardTimeline,
+  type HeardClip,
   clipLevels,
   clipPan,
   decodeAudio,
@@ -1331,7 +1332,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             audioBuffer: retimed
               ? cachedRetimedAudio(sound!, {
                   clipId: clip.id, inPoint: clip.inPoint || 0, duration: clip.duration,
-                  speed: clip.speed, reversed: clip.reversed,
+                  speed: clip.speed, reversed: clip.reversed, via: (clip as HeardClip).via,
                 })
               : sound!,
             startTime: clip.startTime,

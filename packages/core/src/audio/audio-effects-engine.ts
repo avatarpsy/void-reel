@@ -15,6 +15,7 @@ import type { Clip, Effect } from "../types/timeline";
 import type { AudioEffectParams } from "../types/effects";
 import { gate, limit } from "./dynamics";
 import { reduceNoise } from "./noise-reduction";
+import type { HeardClip } from "./heard-timeline";
 import { isRetimed, renderRetimedAudio } from "./retimed-audio";
 
 const clamp = (v: number | undefined, fallback: number, lo: number, hi: number) =>
@@ -296,7 +297,7 @@ const rings = new WeakMap<AudioBuffer, Rings>();
 const KEEP_RINGS = 40;
 
 const ringKey = (clip: Clip) => JSON.stringify([
-  chainKey(activeAudioEffects(clip)), clip.inPoint, clip.duration, clip.speed, clip.reversed,
+  chainKey(activeAudioEffects(clip)), clip.inPoint, clip.duration, clip.speed, clip.reversed, (clip as HeardClip).via,
   isRetimed({ ...clip, clipId: clip.id }) ? clip.id : "",
 ]);
 

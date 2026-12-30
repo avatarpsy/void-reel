@@ -497,8 +497,8 @@ export interface ProjectState {
   updateClipKeyframes: (clipId: string, keyframes: Keyframe[]) => boolean;
 
   // Undo/Redo
-  /** `floor`: never undo below this main-history depth (used by restore). */
-  undo: (floor?: unknown) => Promise<ActionResult>;
+  /** Never below these depths of the main history and of the created clips (used by restore). */
+  undo: (floor?: unknown, clipFloor?: number) => Promise<ActionResult>;
   redo: () => Promise<ActionResult>;
   canUndo: () => boolean;
   canRedo: () => boolean;
@@ -3169,7 +3169,7 @@ export const useProjectStore = create<ProjectState>()(
       },
 
       // Undo/Redo
-      undo: async (floorArg?: unknown) => {
+      undo: async (floorArg?: unknown, clipFloor = 0) => {
         const floor = typeof floorArg === "number" ? floorArg : 0;
         const { project, actionExecutor, actionHistory, clipUndoStack, clipRedoStack } = get();
 
@@ -3183,12 +3183,12 @@ export const useProjectStore = create<ProjectState>()(
         const clipUndoTop = clipUndoStack[clipUndoStack.length - 1];
         const execUndoTs = actionHistory.peekUndoTimestamp();
         const takeClipUndo =
-          clipUndoStack.length > 0 &&
-          (execUndoTs == null ||
+          clipUndoStack.length > clipFloor &&
+          (execUndoTs == null || actionHistory.getUndoStackSize() <= floor ||
             clipUndoTop?.timestamp == null ||
             clipUndoTop.timestamp > execUndoTs ||
-            // Same millisecond: a clip is made after its track and before its first edit.
-            (clipUndoTop.timestamp === execUndoTs && actionHistory.peekUndo()?.action.type !== "clip/applyState"));
+            // Same millisecond: a clip is made after its track and before anything else.
+            (clipUndoTop.timestamp === execUndoTs && actionHistory.peekUndo()?.action.type === "track/add"));
         if (takeClipUndo) {
           const top = clipUndoStack[clipUndoStack.length - 1];
           // Keep the clip as it is NOW (moved, restyled, timed) for redo.
@@ -3315,7 +3315,7 @@ export const useProjectStore = create<ProjectState>()(
           // is nothing left to undo, so go on to the edit before it. Leaving
           // the entry here blocked every older creation behind it.
           set({ clipUndoStack: clipUndoStack.slice(0, -1) });
-          return get().undo(floor);
+          return get().undo(floor, clipFloor);
         }
 
         // Fall back to action executor for timeline operations, track changes, media operations, etc.
@@ -3456,7 +3456,7 @@ export const useProjectStore = create<ProjectState>()(
         // back at the depth the mark recorded.
         while (main() > mainFloor || clips() > clipFloor) {
           const before = main() + clips();
-          const r = await get().undo(mainFloor);
+          const r = await get().undo(mainFloor, clipFloor);
           if (!r.success || main() + clips() >= before) { failed = r.error?.message ?? "an edit could not be undone"; break; }
           undone++;
         }

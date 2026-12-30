@@ -22,6 +22,17 @@ const DEFAULT_EMPHASIS_STATE: EmphasisState = {
 };
 
 /**
+ * A number from 0 to 1 that looks random and is the same every time for the same
+ * moment, so the screen, the file and the next export agree. It holds for a 30th
+ * of a second; the .26 keeps frames at 24, 25, 30 and 60 a second off the edge.
+ */
+const chanceAt = (time: number, salt: number): number => {
+  let n = Math.imul(Math.floor(time * 30 + 0.26) + 1, 374761393) + salt * 668265263;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+};
+
+/**
  * The emphasis move at a moment of the clip: footage, titles and graphics, on
  * screen and in the file. It was four copies, and "wave" had drifted in two.
  */
@@ -218,8 +229,8 @@ export const emphasisAt = (
     }
 
     case "vibrate": {
-      const vibrateX = (Math.random() - 0.5) * 0.02 * intensity;
-      const vibrateY = (Math.random() - 0.5) * 0.02 * intensity;
+      const vibrateX = (chanceAt(adjustedTime, 1) - 0.5) * 0.02 * intensity;
+      const vibrateY = (chanceAt(adjustedTime, 2) - 0.5) * 0.02 * intensity;
       return {
         opacity: 1,
         scale: 1,
@@ -232,7 +243,7 @@ export const emphasisAt = (
     }
 
     case "flicker": {
-      const flickerOpacity = Math.random() > 0.1 ? 1 : 0.3;
+      const flickerOpacity = chanceAt(adjustedTime, 3) > 0.1 ? 1 : 0.3;
       return {
         opacity: flickerOpacity,
         scale: 1,

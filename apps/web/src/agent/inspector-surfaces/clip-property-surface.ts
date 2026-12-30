@@ -38,11 +38,13 @@ export interface ClipPropertyDescriptor {
    * Map agent config → args for the store method (after clipId).
    * Default: pass the whole config object as one argument.
    */
-  toStoreArgs?: (config: any, clip: InspectorSurfaceClip) => unknown[];
+  toStoreArgs?: (config: any, clip: InspectorSurfaceClip, ctx: ApplyContext) => unknown[];
   /** Something else the edit has to carry with it, once it has worked. */
   then?: (config: any, clip: InspectorSurfaceClip, store: any) => void;
   /** Why this config makes no sense on this clip, in words. */
-  refuse?: (config: any, clip: InspectorSurfaceClip) => string | null | undefined;
+  refuse?: (config: any, clip: InspectorSurfaceClip, ctx: ApplyContext) => string | null | undefined;
+  /** Something to say with the success. */
+  note?: (config: any, clip: InspectorSurfaceClip) => string | undefined;
   /**
    * Read the property back off the clip, in the shape `apply` accepts.
    *
@@ -63,7 +65,7 @@ export function makeClipPropertySurface(
     appliesTo: p.appliesTo,
     schema: p.schema,
     apply: (clip, config, ctx: ApplyContext): ApplyResult => {
-      const no = p.refuse?.(config, clip);
+      const no = p.refuse?.(config, clip, ctx);
       if (no) return { ok: false, error: no };
       const store = ctx.store as Record<string, unknown>;
       const fn = store[p.storeMethod];
@@ -73,12 +75,12 @@ export function makeClipPropertySurface(
           error: `store.${p.storeMethod} not callable on this clip kind (${clip.kind})`,
         };
       }
-      const extra = p.toStoreArgs ? p.toStoreArgs(config, clip) : [config];
+      const extra = p.toStoreArgs ? p.toStoreArgs(config, clip, ctx) : [config];
       try {
         const r = (fn as Function).call(store, clip.id, ...extra);
         if (r) p.then?.(config, clip, store);
         // Most update* return boolean. truthy = ok; void = ok; false = no clip found.
-        return { ok: r !== false, note: `${p.name} ✓` };
+        return { ok: r !== false, note: [`${p.name} ✓`, p.note?.(config, clip)].filter(Boolean).join("; ") };
       } catch (e: any) {
         return { ok: false, error: e?.message ?? String(e) };
       }
