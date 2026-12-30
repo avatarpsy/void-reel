@@ -47,6 +47,9 @@ const ANIMATED: Record<string, (t: Transform, v: number) => Partial<Transform>> 
   "rotate3d.z": (t, z) => ({ rotate3d: { x: 0, y: 0, ...t.rotate3d, z } }),
 };
 
+/** Every property of a picture that a keyframe moves. */
+export const ANIMATED_PROPERTIES: readonly string[] = Object.keys(ANIMATED);
+
 /** The transform at a moment of the clip, its keyframes worked in. */
 export function animateTransform<T extends PictureTransform>(base: T, keyframes: readonly Keyframe[] | undefined, localTime: number): T {
   if (!keyframes?.length) return base;

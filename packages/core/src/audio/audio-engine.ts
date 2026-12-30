@@ -12,7 +12,7 @@ import { DEFAULT_AUDIO_CONFIG } from "./types";
 import { measureLoudnessOf } from "./loudness";
 import { isRetimed, renderRetimedAudio } from "./retimed-audio";
 import { activeAudioEffects, clipAudio } from "./audio-effects-engine";
-import { clipLevels, clipPan, scheduleGain } from "./clip-levels";
+import { clipLevels, clipPan, scheduleGain, schedulePan } from "./clip-levels";
 import { heardTimeline, type HeardClip } from "./heard-timeline";
 import { assembleAudio, decodeAudio, openAudioTrack, resampleAudio } from "./decode-audio";
 
@@ -263,7 +263,7 @@ export class AudioEngine {
      * scaling it, and scaling only one of them would make the fader stop
      * working the moment a clip had a volume curve on it.
      *
-     * Pan is summed and clamped rather than cascaded: two panners in series are
+     * Pan is summed (and stops at the ends) rather than cascaded: two panners in series are
      * not the same as one at the sum, and a single stage is what a channel strip
      * actually is.
      */
@@ -286,7 +286,8 @@ export class AudioEngine {
       // A volume line REPLACES clip.volume, so the fader goes on both.
       volume: levels.volume * trackVolume,
       automationVolume: levels.automationVolume?.map((p) => ({ time: p.time, value: p.value * trackVolume })),
-      pan: Math.max(-1, Math.min(1, clipPan(clip) + trackPan)),
+      ...clipPan(clip),
+      trackPan,
       speed: clip.speed || 1,
       reversed: clip.reversed || false,
       audioTrackIndex: clip.audioTrackIndex,
@@ -376,7 +377,7 @@ export class AudioEngine {
     const gain = context.createGain();
     scheduleGain(gain.gain, clipInfo, clipInfo.clipDuration ?? clipInfo.duration, from, from + clipInfo.duration, at);
     const panner = context.createStereoPanner();
-    panner.pan.value = clipInfo.pan;
+    schedulePan(panner.pan, clipInfo, clipInfo.trackPan, from, from + clipInfo.duration, at);
     source.connect(gain).connect(panner).connect(context.destination);
     source.start(at, offset, clipInfo.duration);
   }

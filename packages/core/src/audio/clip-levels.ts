@@ -17,15 +17,29 @@ export interface ClipLevels {
 
 type LevelledClip = Pick<Clip, "volume" | "effects" | "duration"> & Partial<Pick<Clip, "muted" | "keyframes" | "fade">>;
 
+/** One property's points on a clip, in order of time. */
+const lineOf = (keyframes: Clip["keyframes"] | undefined, property: string): { time: number; value: number }[] =>
+  (keyframes ?? [])
+    .filter((k) => k.property === property && typeof k.value === "number" && Number.isFinite(k.value))
+    .map((k) => ({ time: k.time, value: k.value as number }))
+    .sort((a, b) => a.time - b.time);
+
+/** What a line says at `t`: straight between two points, held outside them. */
+function lineAt(line: ReadonlyArray<{ time: number; value: number }>, t: number): number {
+  const after = line.findIndex((p) => p.time >= t);
+  if (after === 0) return line[0].value;
+  if (after < 0) return line[line.length - 1].value;
+  const a = line[after - 1];
+  const b = line[after];
+  return b.time > a.time ? a.value + ((b.value - a.value) * (t - a.time)) / (b.time - a.time) : b.value;
+}
+
 /** `muted` clips are silent, with no line that would bring them back. */
 export function clipLevels(clip: LevelledClip): ClipLevels {
   if (clip.muted) return { volume: 0 };
   return {
     volume: clip.volume ?? 1,
-    automationVolume: (clip.keyframes ?? [])
-      .filter((k) => k.property === "volume" && typeof k.value === "number" && Number.isFinite(k.value))
-      .map((k) => ({ time: k.time, value: k.value as number }))
-      .sort((a, b) => a.time - b.time),
+    automationVolume: lineOf(clip.keyframes, "volume"),
     fadeIn: clip.fade?.fadeIn,
     fadeOut: clip.fade?.fadeOut,
   };
@@ -71,38 +85,60 @@ export function throughGroup(clip: Clip, group: Clip, offset: number): Clip {
 }
 
 /** The clip with its whole loudness, fades included, as one volume line. */
-export function withLine(clip: Clip, stops: number[], value: (t: number) => number): Clip {
+export const withLine = (clip: Clip, stops: number[], value: (t: number) => number): Clip =>
+  ({ ...withPoints(clip, "volume", stops, value), fade: undefined });
+
+function withPoints<T extends Pick<Clip, "keyframes">>(clip: T, property: string, stops: number[], value: (t: number) => number): T {
   return {
     ...clip,
-    fade: undefined,
     keyframes: [
-      ...(clip.keyframes ?? []).filter((k) => k.property !== "volume"),
+      ...(clip.keyframes ?? []).filter((k) => k.property !== property),
       ...[...new Set(stops)].sort((a, b) => a - b).map((time) => ({
-        id: `line-${time}`, time, property: "volume", easing: "linear" as const, value: value(time),
+        id: `line-${property}-${time}`, time, property, easing: "linear" as const, value: value(time),
       })),
     ],
   };
 }
 
-/** The clip's own left/right position, -1 to 1. The track's is added to it. */
-export function clipPan(clip: Pick<Clip, "effects">): number {
+export interface ClipPan {
+  /** Left -1 to right 1. Used where there is no pan line. The track's is added. */
+  pan: number;
+  /** The pan line: seconds into the clip, left or right. Replaces `pan`. */
+  panLine?: ReadonlyArray<{ time: number; value: number }>;
+}
+
+export function clipPan(clip: Pick<Clip, "effects"> & Partial<Pick<Clip, "keyframes">>): ClipPan {
   const value = (clip.effects ?? []).find((e) => e.type === "pan")?.params.value;
-  return typeof value === "number" ? value : 0;
+  return { pan: typeof value === "number" ? value : 0, panLine: lineOf(clip.keyframes, "pan") };
+}
+
+export const panAt = ({ pan, panLine }: ClipPan, t: number): number => (panLine?.length ? lineAt(panLine, t) : pan);
+
+/** The clip placed left to right by `value`: at one place, or along a line through `stops`. */
+export function withPan<T extends Clip>(clip: T, stops: number[], value: (t: number) => number): T {
+  if (stops.length) return withPoints(clip, "pan", stops, value);
+  const pan = value(0), now = clipPan(clip);
+  if (!now.panLine?.length && now.pan === pan) return clip;
+  return {
+    ...withPoints(clip, "pan", [], value),
+    effects: [...(clip.effects ?? []).filter((e) => e.type !== "pan"), { id: "pan", type: "pan", enabled: true, params: { value: pan } }],
+  };
+}
+
+/** Put the place left to right on a panner, moved by the track's own. Times as in `scheduleGain`.
+ *  The panner itself stops at -1 and 1, so a sum past the end keeps its slope. */
+export function schedulePan(param: AudioParam, pan: ClipPan, trackPan: number, from: number, to: number, at: number): void {
+  param.cancelScheduledValues(0);
+  param.setValueAtTime(panAt(pan, from) + trackPan, at);
+  if (!pan.panLine?.length) return;
+  for (const t of [...pan.panLine.map((p) => p.time).filter((s) => s > from && s < to), to]) {
+    param.linearRampToValueAtTime(panAt(pan, t) + trackPan, at + (t - from));
+  }
 }
 
 export function gainAt(levels: ClipLevels, duration: number, t: number): number {
   const line = levels.automationVolume ?? [];
-  let g = levels.volume;
-  if (line.length > 0) {
-    const after = line.findIndex((p) => p.time >= t);
-    if (after === 0) g = line[0].value;
-    else if (after < 0) g = line[line.length - 1].value;
-    else {
-      const a = line[after - 1];
-      const b = line[after];
-      g = b.time > a.time ? a.value + ((b.value - a.value) * (t - a.time)) / (b.time - a.time) : b.value;
-    }
-  }
+  let g = line.length > 0 ? lineAt(line, t) : levels.volume;
   const { fadeIn = 0, fadeOut = 0 } = levels;
   if (fadeIn > 0 && t < fadeIn) g *= Math.max(0, t / fadeIn);
   if (fadeOut > 0 && t > duration - fadeOut) g *= Math.max(0, (duration - t) / fadeOut);

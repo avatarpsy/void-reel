@@ -1,12 +1,12 @@
 /**
- * Keyframes: move, scale, turn and fade a clip over time. The same store calls
+ * Keyframes: move, scale, turn, fade and pan a clip over time. The same store calls
  * as the Keyframes panel (`updateClipKeyframes`, `updateTextClipKeyframes`).
  *
  * The stored form splits a position into two tracks with an id on every point.
  * An agent thinks "at 0 s here, at 2 s there", so it says that and this
  * compiles it. The raw array stays for anything the four words do not cover.
  */
-import type { Keyframe } from "@openreel/core";
+import { ANIMATED_PROPERTIES, VOLUME_BEFORE_DUCK, type Keyframe } from "@openreel/core";
 import type { InspectorSurface } from "./types";
 import { EASINGS } from "./easing";
 import { liveClip, movingProblem, POSITION_WORDS, saidAxis, sharesNote, storedAxis } from "./position";
@@ -18,6 +18,7 @@ export interface KeyframesConfig {
   scale?: Point[];
   rotation?: Point[];
   opacity?: Point[];
+  pan?: Point[];
   keyframes?: Keyframe[];
 }
 
@@ -26,13 +27,17 @@ const GROUPS = {
   scale: ["scale.x", "scale.y"],
   rotation: ["rotation"],
   opacity: ["opacity"],
+  pan: ["pan"],
 } as const;
 type Group = keyof typeof GROUPS;
 const NAMES = Object.keys(GROUPS) as Group[];
 
+/** What a keyframe can move. Anything else is stored and never read. */
+const MOVES = [...ANIMATED_PROPERTIES, "effect.brightness", "effect.contrast", "effect.saturation", "effect.blur", "volume", "pan", VOLUME_BEFORE_DUCK];
+
 /** What one point says about one stored property, or undefined if nothing. */
 const valueFor = (group: Group, property: string, p: Point): number | undefined =>
-  group === "rotation" || group === "opacity"
+  group !== "position" && group !== "scale"
     ? p.value
     : (property.endsWith(".x") ? p.x : p.y) ?? (group === "scale" ? p.value : undefined);
 
@@ -52,8 +57,8 @@ const list = (value: Record<string, unknown>, required: string[], anyOf?: unknow
 export const surface: InspectorSurface<KeyframesConfig> = {
   name: "keyframes",
   description:
-    "Animate a clip over time: position, scale, rotation and opacity at chosen moments, with easing (slow push-in, slide, drift, fade). Give only what should move; each one given replaces its own earlier points, [] stops it, the rest stay.",
-  appliesTo: ["video", "image", "text"],
+    "Animate a clip over time: position, scale, rotation, opacity and the sound's place left to right (pan) at chosen moments, with easing (slow push-in, slide, drift, fade). A sound clip takes only pan; volume over time is `volume-automation`. Give only what should move; each one given replaces its own earlier points, [] stops it, the rest stay.",
+  appliesTo: ["video", "image", "text", "audio"],
   schema: {
     type: "object",
     properties: {
@@ -68,6 +73,16 @@ export const surface: InspectorSurface<KeyframesConfig> = {
       },
       rotation: { ...list({ value: { type: "number" } }, ["value"]), description: "Degrees, clockwise." },
       opacity: { ...list({ value: { type: "number", minimum: 0, maximum: 1 } }, ["value"]), description: "0 invisible, 1 solid." },
+      pan: {
+        type: "array",
+        description: "Where the sound sits: -1 left, 0 middle, 1 right. Straight from point to point. For clips with sound.",
+        items: {
+          type: "object",
+          required: ["time", "value"],
+          properties: { time, value: { type: "number", minimum: -1, maximum: 1 } },
+          additionalProperties: false,
+        },
+      },
       keyframes: {
         type: "array",
         description: "Advanced: the raw stored list. Replaces EVERY keyframe on the clip, before the fields above are applied. position.x and position.y in the same pixels.",
@@ -94,6 +109,11 @@ export const surface: InspectorSurface<KeyframesConfig> = {
       ? config.keyframes.map((k) => ({ ...k, value: typeof k.value === "number" ? stored(k.property, k.value) : k.value, easing: k.easing ?? "linear" }))
       : [...before];
     const notes: string[] = [];
+    const wrong = clip.kind === "audio" ? NAMES.find((name) => name !== "pan" && config[name]?.length)
+      : clip.kind !== "video" && config.pan?.length ? "pan" : undefined;
+    if (wrong) return { ok: false, error: `${wrong}: ${clip.kind === "audio" ? "a sound clip has no picture, it takes only pan" : "this clip has no sound"}` };
+    const idle = config.keyframes?.find((k) => !MOVES.includes(k.property) && !before.some((b) => b.property === k.property));
+    if (idle) return { ok: false, error: `keyframes: nothing moves with "${idle.property}". Allowed: ${MOVES.filter((m) => m !== VOLUME_BEFORE_DUCK).join(", ")}` };
 
     for (const group of NAMES) {
       const points = config[group];
@@ -130,7 +150,7 @@ export const surface: InspectorSurface<KeyframesConfig> = {
     return { ok: true, note: [`${next.length} keyframe(s)`, ...notes].join("; ") };
   },
 
-  /** The four in the words `apply` takes, everything else under `keyframes`. */
+  /** The five in the words `apply` takes, everything else under `keyframes`. */
   read: (clip, ctx) => {
     const all: Keyframe[] = liveClip(clip, ctx).keyframes ?? [];
     const out: Record<string, unknown> = {};
@@ -140,12 +160,12 @@ export const surface: InspectorSurface<KeyframesConfig> = {
       for (const property of GROUPS[group]) for (const k of all) {
         if (k.property !== property) continue;
         const p = points.get(k.time) ?? { time: k.time };
-        if (group === "rotation" || group === "opacity") p.value = Number(k.value);
+        if (group !== "position" && group !== "scale") p.value = Number(k.value);
         else {
           const axis = property.endsWith(".x") ? "x" : "y";
           p[axis] = group === "position" ? saidAxis(clip.kind, axis, Number(k.value), ctx.project.settings) : Number(k.value);
         }
-        p.easing = k.easing;
+        if (group !== "pan") p.easing = k.easing;
         points.set(k.time, p);
       }
       if (!points.size) continue;

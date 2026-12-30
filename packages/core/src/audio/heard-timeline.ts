@@ -9,7 +9,7 @@ import type { Clip, Project, Timeline, Track, Transition } from "../types";
 import { compoundIdOfClip } from "../types/timeline";
 import { flattenCompoundAudio } from "../timeline/flatten-compounds";
 import { activeAudioEffects, chainKey, ringOf } from "./audio-effects-engine";
-import { clipLevels, gainAt, withLine } from "./clip-levels";
+import { clipLevels, clipPan, gainAt, panAt, withLine, withPan } from "./clip-levels";
 import { hasSpeedChanges, type Via } from "./retimed-audio";
 
 /** `rings`: this is not the clip itself but what rings on after it.
@@ -68,8 +68,10 @@ function reach(clip: Clip, before: number, after: number, over: [number, number]
     stops.push(over[0] + ((over[1] - over[0]) * i) / 10 - start);
     stops.push(before + ((levels.fadeIn ?? 0) * i) / 10, before + clip.duration - ((levels.fadeOut ?? 0) * i) / 10);
   }
+  const place = clipPan(clip);
+  const placed = withPan(clip, (place.panLine ?? []).map((p) => p.time + before), (t) => panAt(place, t - before));
   return {
-    ...withLine(clip, stops.filter((t) => t >= 0 && t <= length), (t) =>
+    ...withLine(placed, stops.filter((t) => t >= 0 && t <= length), (t) =>
       gainAt(levels, clip.duration, Math.max(0, Math.min(clip.duration, t - before))) * curve(start + t)),
     startTime: start,
     duration: length,
@@ -123,8 +125,9 @@ function withRings(track: Track): Track {
     if (ring.seconds === 0 || level < 1e-4) continue;
     // The next piece of a split already has the ring in it.
     if (track.clips.some((c) => c !== clip && !c.muted && goesOn(clip, c) && chainKey(activeAudioEffects(c)) === chainKey(effects))) continue;
+    const place = clipPan(clip);
     rings.push({
-      ...clip, id: `${clip.id}|ring`, rings: clip,
+      ...(place.panLine?.length ? withPan(clip, [], () => panAt(place, clip.duration)) : clip), id: `${clip.id}|ring`, rings: clip,
       startTime: end(clip), duration: ring.seconds, inPoint: 0, outPoint: ring.seconds, speed: 1, reversed: false,
       volume: level, keyframes: [], fade: { fadeIn: 0, fadeOut: ring.fadeOut },
     });

@@ -630,9 +630,9 @@ export class PlaybackController {
           startTime: clip.startTime,
           endTime: clipEnd,
           mediaOffset: clip.inPoint,
-          pan: clipPan(clip),
           speed: clip.speed ?? 1,
           ...clipLevels(clip),
+          ...clipPan(clip),
         });
       }
     }

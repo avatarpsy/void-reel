@@ -1338,11 +1338,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             startTime: clip.startTime,
             endTime: clipEnd,
             mediaOffset: retimed ? 0 : clip.inPoint || 0,
-            pan: clipPan(clip),
             speed: retimed ? 1 : clip.speed ?? 1,
             // The export's own rules (clip-levels.ts). A muted clip is still
             // scheduled, silent, so unmuting one mid-playback brings it back.
             ...clipLevels(clip),
+            ...clipPan(clip),
           });
           if (streamed) {
             // Replace the whole-clip entry with its decoded pieces.
