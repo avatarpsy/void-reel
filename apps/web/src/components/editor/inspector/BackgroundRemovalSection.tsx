@@ -6,6 +6,7 @@ import {
   Droplets,
   Loader2,
   Info,
+  Film,
 } from "lucide-react";
 import { Slider, Switch } from "@openreel/ui";
 import { CUTOUT_DEFAULTS, type CutoutMode } from "@openreel/core";
@@ -24,6 +25,7 @@ const BACKGROUND_MODES: {
   label: string;
   icon: React.ReactNode;
 }[] = [
+  { value: "original", label: "Original", icon: <Film size={14} /> },
   { value: "blur", label: "Blur", icon: <Droplets size={14} /> },
   { value: "color", label: "Color", icon: <Palette size={14} /> },
   { value: "image", label: "Image", icon: <ImageIcon size={14} /> },
@@ -140,12 +142,12 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
             <label className="text-[10px] text-text-secondary block mb-2">
               Background Mode
             </label>
-            <div className="grid grid-cols-[repeat(4,minmax(max-content,1fr))] gap-1">
+            <div className="grid grid-cols-[repeat(5,minmax(max-content,1fr))] gap-0.5">
               {BACKGROUND_MODES.map((mode) => (
                 <button
                   key={mode.value}
                   onClick={() => updateSettings({ mode: mode.value })}
-                  className={`flex flex-col items-center gap-1 px-1 py-2 rounded transition-colors ${
+                  className={`flex flex-col items-center gap-1 px-0.5 py-2 rounded transition-colors ${
                     settings.mode === mode.value
                       ? "bg-primary/20 border border-primary"
                       : "bg-background-secondary hover:bg-background-primary border border-transparent"
@@ -158,6 +160,11 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
                 </button>
               ))}
             </div>
+            {settings.mode === "original" && !settings.inFront && (
+              <p className="mt-2 text-[9px] text-text-muted">
+                Keeps your background. Turn on In front of titles to put a title behind the person.
+              </p>
+            )}
           </div>
 
           {settings.mode === "blur" && (
