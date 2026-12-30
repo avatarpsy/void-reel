@@ -14,18 +14,36 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000;
 export const beatGrid = (): TimelineBeatMarker[] => st().project.timeline.beatMarkers ?? [];
 
 /** Listen to a clip and put its beats on the timeline. */
+/** Seconds of the song listened to on each side of a trimmed clip. */
+const AROUND_SEC = 60;
+
+/** The clip with the song around it, placed so that nothing moves in time. */
+function withSongAround(clip: Clip): Clip {
+  const speed = getSpeedEngine().getClipSpeedData(clip.id);
+  const file = st().getMediaItem(clip.mediaId)?.metadata.duration ?? 0;
+  if (speed || clip.reversed || (clip.speed ?? 1) !== 1 || file < clip.outPoint) return clip;
+  const inPoint = Math.max(0, clip.inPoint - AROUND_SEC);
+  const outPoint = Math.min(file, clip.outPoint + AROUND_SEC);
+  return { ...clip, startTime: clip.startTime - (clip.inPoint - inPoint), inPoint, outPoint, duration: outPoint - inPoint };
+}
+
 export async function analyzeBeats(clipId: string): Promise<{ bpm: number; confidence: number }> {
   const clip = st().getClip(clipId);
   if (!clip) throw new Error(`no clip "${clipId}"`);
-  const from = clip.startTime;
-  const { samples, sampleRate } = await hearClips(st().project, [clipId], from, from + clip.duration);
-  const { bpm, confidence, beats, downbeats } = detectBeats([samples], sampleRate);
+  // A few bars can be counted in two ways, a longer stretch seldom.
+  const song = withSongAround(clip);
+  const { project } = st();
+  const alone = { ...st().getTrack(clip.trackId)!, clips: [{ ...song, startTime: 0 }] };
+  const { samples, sampleRate } = await hearClips({ ...project, timeline: { ...project.timeline, tracks: [alone] } }, [clipId], 0, song.duration);
+  const { bpm, confidence, beats: all, downbeats } = detectBeats([samples], sampleRate);
+  const beats = all
+    .map((b) => ({ ...b, bar: downbeats.includes(b.time), time: song.startTime + b.time }))
+    .filter((b) => b.time >= clip.startTime && b.time < clip.startTime + clip.duration);
   if (confidence < MIN_BEAT_CONFIDENCE) {
     throw new Error(`no steady beat found (confidence ${confidence.toFixed(2)}, ${MIN_BEAT_CONFIDENCE} is needed). This sound has no clear pulse to cut to`);
   }
-  const bars = new Set(downbeats);
   st().setBeatGrid(
-    beats.map((b, index) => ({ time: r3(from + b.time), strength: b.strength, index, isDownbeat: bars.has(b.time) })),
+    beats.map((b, index) => ({ time: r3(b.time), strength: b.strength, index, isDownbeat: b.bar })),
     { bpm: Math.round(bpm * 10) / 10, confidence, sourceClipId: clipId, analyzedAt: Date.now() },
   );
   return { bpm, confidence };

@@ -4,7 +4,7 @@ import { TitleEngine, getSpeedEngine, type Clip, type Project } from "@openreel/
 
 const RATE = 24000;
 let level = 0.05;
-/** Drums at 120 BPM, first beat 0.5 s into the clip. */
+/** Drums at 120 BPM, first beat 0.5 s into the file. */
 const drums = (seconds: number) => {
   const x = new Float32Array(Math.round(seconds * RATE));
   for (let t = 0.5, n = 0; t < seconds - 0.1; t += 0.5, n++) {
@@ -55,7 +55,7 @@ describe("beat-sync", () => {
     load([clip("x", "v", 0, 4)]);
     const r = await run({ op: "analyze" });
     expect(r.error).toBeUndefined();
-    expect(r.beats!.slice(0, 3).map((t) => Math.round(t * 100) / 100)).toEqual([1.5, 2, 2.5]);
+    expect(r.beats!.slice(0, 3).map((t) => Math.round(t * 100) / 100)).toEqual([1, 1.5, 2]);
     expect(Math.round(r.downbeats![0] * 100) / 100).toBe(1.5);
     expect(st().project.timeline.beatAnalysis).toMatchObject({ bpm: 120, sourceClipId: "music" });
     await st().undo();
