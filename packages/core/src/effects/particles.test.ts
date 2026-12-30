@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createEffectFromPreset, PARTICLE_PRESETS } from "./particle-presets";
 import { drawParticles, particlesAfter, particlesAt } from "./particles";
 
@@ -35,14 +35,15 @@ it("goes on over a cut instead of starting again", () => {
 
 it("comes from where the clip stands, and paints nothing for a clip without any", () => {
   const drawn: number[] = [];
-  const ctx = new Proxy({ arc: (x: number) => drawn.push(x) }, { get: (o, k) => (o as never)[k] ?? (() => undefined), set: () => true }) as never;
+  vi.stubGlobal("OffscreenCanvas", class { getContext = () => ({ createRadialGradient: () => ({ addColorStop: () => undefined }), fillRect: () => undefined }); });
+  const ctx = new Proxy({ moveTo: (x: number) => drawn.push(x) }, { get: (o, k) => (o as never)[k] ?? (() => undefined), set: () => true }) as never;
   const clip = (x: number, particles?: unknown) => ({ id: "c", startTime: 0, duration: 3, transform: { position: { x, y: 0 }, opacity: 1 }, particles });
   const draw = (c: object) => drawParticles(ctx, [{ id: "t", clips: [c] }], [], 1, 1920, 1080);
   draw(clip(0));
   expect(drawn).toEqual([]);
-  draw(clip(0, [effect("shatter-glass")]));
+  draw(clip(0, [effect("sparkle-magic")]));
   const still = drawn.splice(0);
-  draw(clip(300, [effect("shatter-glass")]));
-  expect(still.length).toBeGreaterThan(20);
+  draw(clip(300, [effect("sparkle-magic")]));
+  expect(still.length).toBeGreaterThan(5);
   drawn.forEach((x, i) => expect(x).toBeCloseTo(still[i] + 300));
 });

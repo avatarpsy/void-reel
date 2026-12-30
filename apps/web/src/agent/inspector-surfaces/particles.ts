@@ -30,7 +30,7 @@ const say = (p: ParticleEffect) => ({
 export const surface: InspectorSurface<ParticlesConfig> = {
   name: "particles",
   description:
-    "Particles over the picture, tied to a clip: confetti-celebration (paper falling from the top), snow-fall, dust-ambient (floating motes), sparkle-magic (twinkling stars), explode-burst (one burst of fire), fire-trail (flames going up). Snow, dust and confetti fill the frame; the others come from where the clip stands and go with it, so put them on the title or graphic they belong to. They are drawn over everything. They run to the end of the clip unless duration says for how long new ones come. One effect per preset on a clip: the same preset again changes it. The other presets are loose dots and do not break the picture itself apart.",
+    "Particles over the picture, tied to a clip: confetti-celebration (paper falling from the top), snow-fall, dust-ambient (floating motes), sparkle-magic (twinkling stars), explode-burst (one burst of fire), fire-trail (flames going up). Snow, dust and confetti fill the frame; the others come from where the clip stands and go with it, so put them on the title or graphic they belong to. They are drawn over everything. They run to the end of the clip unless duration says for how long new ones come. One effect per preset on a clip: the same preset again changes it.",
   appliesTo: ["video", "image", "text", "graphics", "shape", "sticker", "svg"],
   schema: {
     type: "object",

@@ -1,14 +1,4 @@
-export type ParticleEffectType =
-  | "dissolve"
-  | "explode"
-  | "implode"
-  | "confetti"
-  | "dust"
-  | "sparkle"
-  | "disintegrate"
-  | "pixelate"
-  | "shatter"
-  | "morph";
+export type ParticleEffectType = "explode" | "confetti" | "dust" | "sparkle";
 
 /** Lengths are pixels of a frame whose short side is 1080; they grow and shrink with the project. */
 export interface ParticleConfig {
@@ -30,14 +20,14 @@ export interface ParticleConfig {
   /** All at the start instead of on and on. */
   once?: boolean;
   /** Around the clip's own place; "frame" fills the picture and "top" comes in over its upper edge. */
-  emissionShape: "point" | "line" | "circle" | "rectangle" | "frame" | "top";
+  emissionShape: "circle" | "frame" | "top";
   emissionRadius: number;
   rotationSpeed: number;
   /** Parts of a life, 0..1. */
   fadeIn: number;
   fadeOut: number;
   blendMode: "normal" | "add" | "multiply" | "screen";
-  look?: "dot" | "soft" | "glow" | "star" | "paper";
+  look: "soft" | "glow" | "star" | "paper";
 }
 
 /** Saved on its clip. */
@@ -66,10 +56,11 @@ export const DEFAULT_PARTICLE_CONFIG: ParticleConfig = {
   opacity: { start: 1, end: 0 },
   lifetime: { min: 0.5, max: 2 },
   emissionRate: 50,
-  emissionShape: "point",
+  emissionShape: "circle",
   emissionRadius: 10,
   rotationSpeed: 0,
   fadeIn: 0.1,
   fadeOut: 0.3,
   blendMode: "add",
+  look: "glow",
 };

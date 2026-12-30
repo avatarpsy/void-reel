@@ -43,15 +43,8 @@ function start(effect: ParticleEffect, frame: { width: number; height: number },
     case "frame": return { x: (a + 1) / 2 * frame.width, y: (b + 1) / 2 * frame.height, vx: side.x * speed, vy: side.y * speed };
     case "top": return { x: (a + 1) / 2 * frame.width, y: -40 * unit, vx: b * speed, vy: speed * (1 + 3 * out) };
   }
-  const off = config.emissionShape === "circle" ? { x: side.x * out * radius, y: side.y * out * radius }
-    : config.emissionShape === "rectangle" ? { x: a * radius, y: b * radius }
-      : config.emissionShape === "line" ? { x: a * radius, y: 0 } : { x: 0, y: 0 };
-  const way = type === "explode" ? { x: side.x, y: side.y }
-    : type === "implode" ? { x: -off.x / (Math.hypot(off.x, off.y) || 1), y: -off.y / (Math.hypot(off.x, off.y) || 1) }
-      : type === "confetti" ? { x: a, y: -mix(0.5, 1.5, out) }
-        : type === "disintegrate" ? { x: a * 0.5, y: -mix(0.3, 0.8, out) }
-          : type === "shatter" ? { x: side.x, y: side.y - 0.5 }
-            : type === "dust" || type === "sparkle" ? { x: side.x * 0.3, y: side.y * 0.3 - 0.2 } : { x: side.x * 0.5, y: side.y * 0.5 };
+  const off = { x: side.x * out * radius, y: side.y * out * radius };
+  const way = type === "explode" ? side : { x: side.x * 0.3, y: side.y * 0.3 - 0.2 };
   return { x: middle.x + off.x, y: middle.y + off.y, vx: way.x * speed, vy: way.y * speed };
 }
 
@@ -135,16 +128,14 @@ function drawParticle(ctx: Ctx, p: Particle, look: ParticleConfig["look"]): void
     ctx.restore();
     return;
   }
+  const r = p.size, n = r * 0.12, halo = r * 1.6;
+  ctx.drawImage(spot(p.color, true), p.x - halo / 2, p.y - halo / 2, halo, halo);
   ctx.beginPath();
-  if (look === "star") {
-    const r = p.size, n = r * 0.12, halo = r * 1.6;
-    ctx.drawImage(spot(p.color, true), p.x - halo / 2, p.y - halo / 2, halo, halo);
-    ctx.moveTo(p.x, p.y - r);
-    ctx.quadraticCurveTo(p.x + n, p.y - n, p.x + r, p.y);
-    ctx.quadraticCurveTo(p.x + n, p.y + n, p.x, p.y + r);
-    ctx.quadraticCurveTo(p.x - n, p.y + n, p.x - r, p.y);
-    ctx.quadraticCurveTo(p.x - n, p.y - n, p.x, p.y - r);
-  } else ctx.arc(p.x, p.y, p.size / 2, 0, TAU);
+  ctx.moveTo(p.x, p.y - r);
+  ctx.quadraticCurveTo(p.x + n, p.y - n, p.x + r, p.y);
+  ctx.quadraticCurveTo(p.x + n, p.y + n, p.x, p.y + r);
+  ctx.quadraticCurveTo(p.x - n, p.y + n, p.x - r, p.y);
+  ctx.quadraticCurveTo(p.x - n, p.y - n, p.x, p.y - r);
   ctx.fill();
 }
 
