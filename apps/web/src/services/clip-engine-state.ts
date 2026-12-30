@@ -7,7 +7,7 @@
  *
  * A shape, SVG or sticker is kept whole: it exists in the graphics engine only.
  */
-import { getSpeedEngine, type ClipEngineState } from "@openreel/core";
+import { getSpeedEngine, type Clip, type ClipEngineState } from "@openreel/core";
 import { getEffectsBridge } from "../bridges/effects-bridge";
 import { useEngineStore } from "../stores/engine-store";
 import { useProjectStore } from "../stores/project-store";
@@ -140,6 +140,25 @@ export function watchCreations(label: string): { join: () => void; discard: () =
 type PanelStep = { params: { label: string; clips: object[]; textClips: { made?: boolean }[]; engines: object[] } };
 let recording = false;
 let last: { clipId: string; label: string; at: number; step: PanelStep; after: string } | null = null;
+
+/** Set fields of footage, a title or a graphic alike, with no undo step. An undefined field goes. */
+export function patchAnyClip(clipId: string, patch: Partial<Pick<Clip, "keyframes" | "pin" | "particles">>): void {
+  const { getClip, project } = useProjectStore.getState(), titles = useEngineStore.getState().getTitleEngine();
+  const put = <T extends object>(clip: T): T =>
+    Object.fromEntries(Object.entries({ ...clip, ...patch }).filter(([key, value]) => value !== undefined || !(key in patch))) as T;
+  if (getClip(clipId)) {
+    const tracks = project.timeline.tracks.map((t) => (t.clips.some((c) => c.id === clipId) ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? put(c) : c)) } : t));
+    return useProjectStore.setState({ project: { ...project, timeline: { ...project.timeline, tracks }, modifiedAt: Date.now() } });
+  }
+  if (titles?.getTextClip(clipId)) {
+    titles.loadTextClips(titles.getAllTextClips().map((c) => (c.id === clipId ? put(c) : c)));
+    return useProjectStore.setState({ project: { ...project, textClips: titles.getAllTextClips(), modifiedAt: Date.now() } });
+  }
+  const engine = captureClipEngineState(clipId);
+  if (!engine.graphic) return;
+  applyClipEngineState(clipId, { ...engine, graphic: put(engine.graphic) });
+  useProjectStore.setState({ project: { ...project, modifiedAt: Date.now() } });
+}
 
 /**
  * A panel's edit of one clip as an undo step, like an agent's edit. The steps

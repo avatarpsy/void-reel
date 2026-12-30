@@ -135,6 +135,12 @@ export function retimeClip(req: RetimeRequest): RetimeResult {
     return {
       ...c, duration, speed: rate, reversed,
       keyframes: moved(c.keyframes ?? []),
+      ...(c.particles ? { particles: c.particles.map((p) => {
+        // What began before a cut stays that far on.
+        const at = (time: number) => (time <= 0 ? time : speedEngine.retimed(c.id, before, time));
+        const startTime = at(p.startTime);
+        return { ...p, startTime, ...(p.duration ? { duration: Math.max(0.1, at(p.startTime + p.duration) - startTime) } : {}) };
+      }) } : {}),
       ...(c.automation ? { automation: { ...(volume ? { volume: moved(volume) } : {}), ...(pan ? { pan: moved(pan) } : {}) } } : {}),
     } as Clip;
   };

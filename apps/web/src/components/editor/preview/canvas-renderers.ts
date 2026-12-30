@@ -8,7 +8,7 @@ import {
   titleEngine,
 } from "@openreel/core";
 import {
-  animateTransform, blendOpacityOf, drawBlended, drawGraphic, drawPicture, emphasisAt, graphicPose, hasEffectKeyframes, paintOrder, svgUrl, type Clip,
+  animateTransform, blendOpacityOf, drawBlended, drawGraphic, drawParticles, drawPicture, emphasisAt, graphicPose, hasEffectKeyframes, paintOrder, svgUrl, type Clip,
 } from "@openreel/core";
 
 type GraphicClipUnion = ShapeClip | SVGClip | StickerClip;
@@ -303,6 +303,7 @@ export const compositeTracksToCtx = (
       }
     }
   }
+  drawParticles(ctx, tracks, [...textClips, ...shapeClips], time, canvasWidth, canvasHeight);
 };
 
 export const applyEffectsToFrame = async (

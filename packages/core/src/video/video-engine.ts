@@ -51,7 +51,7 @@ import {
   getGifFrameAtTime,
   isAnimatedGif,
 } from "../media/gif-decoder";
-import { getParticleEngine } from "../effects/particle-engine";
+import { drawParticles } from "../effects/particles";
 
 const DEFAULT_CACHE_CONFIG: FrameCacheConfig = {
   maxFrames: 100,
@@ -135,8 +135,6 @@ export class VideoEngine {
   private gpuCompositor: GPUCompositor | null = null;
   private gpuRenderer: Renderer | null = null;
   private effectsEngine: VideoEffectsEngine | null = null;
-  private lastExportTime: number = -1;
-  private exportFrameRate: number = 30;
 
   /**
    * Creates a new VideoEngine instance.
@@ -243,9 +241,6 @@ export class VideoEngine {
       this.compoundEngines.delete(compoundId);
       this.compoundEngines.set(compoundId, engine);
     } else {
-      // Upstream also copies an `exportMode` flag here; this fork has no such
-      // field (it uses `resetExportState()` instead), so there is nothing to
-      // carry. Left as a note so the eventual merge does not silently drop it.
       engine = new VideoEngine(this.cacheConfig);
       await engine.initialize();
       this.compoundEngines.set(compoundId, engine);
@@ -778,7 +773,10 @@ export class VideoEngine {
       }
     }
 
-    this.renderParticlesToContext(ctx, time, width, height);
+    ctx.save();
+    ctx.scale(width / settings.width, height / settings.height);
+    drawParticles(ctx, timeline.tracks, [...activeTextClips, ...activeShapeClips, ...activeSVGClips, ...activeStickerClips], time, settings.width, settings.height);
+    ctx.restore();
 
     const imageBitmap = await createImageBitmap(canvas);
 
@@ -1006,55 +1004,6 @@ export class VideoEngine {
       draw(c, clipLocalTime, project.width, project.height);
       c.restore();
     });
-  }
-
-  private renderParticlesToContext(
-    ctx: OffscreenCanvasRenderingContext2D,
-    time: number,
-    width: number,
-    height: number,
-  ): void {
-    const particleEngine = getParticleEngine();
-    particleEngine.setCanvasSize(width, height);
-
-    const deltaTime = this.lastExportTime >= 0
-      ? Math.max(0, time - this.lastExportTime)
-      : 1 / this.exportFrameRate;
-    this.lastExportTime = time;
-
-    particleEngine.update(time, deltaTime);
-    const particles = particleEngine.getParticles();
-
-    if (particles.length === 0) return;
-
-    ctx.save();
-
-    for (const particle of particles) {
-      if (!particle.active || particle.opacity <= 0) continue;
-
-      ctx.globalAlpha = particle.opacity;
-      ctx.fillStyle = particle.color;
-
-      const screenY = height - particle.position.y;
-
-      ctx.beginPath();
-      ctx.arc(
-        particle.position.x,
-        screenY,
-        particle.size / 2,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
-    }
-
-    ctx.restore();
-  }
-
-  resetExportState(): void {
-    this.lastExportTime = -1;
-    const particleEngine = getParticleEngine();
-    particleEngine.reset();
   }
 
   private getClipsAtTime(track: Track, time: number): Clip[] {

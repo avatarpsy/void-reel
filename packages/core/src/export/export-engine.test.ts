@@ -23,7 +23,6 @@ const {
     initializeGPUCompositor: vi.fn().mockResolvedValue(undefined),
     getGPUCompositor: vi.fn().mockReturnValue(null),
     renderFrame: mockRenderFrame,
-    resetExportState: vi.fn(),
     clearVideoElementCache: vi.fn(),
     clearCache: vi.fn(),
   };

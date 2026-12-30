@@ -95,7 +95,6 @@ import {
   clipPan,
   decodeAudio,
   masterVolumeOf,
-  getParticleEngine,
   type Effect,
   type AudioClipSchedule,
   type TextClip,
@@ -139,7 +138,6 @@ import {
   CropModeView,
   MotionPathOverlay,
   TrackingBoxOverlay,
-  ParticleRenderer,
 } from "./preview/index";
 import { ProcessingOverlay } from "./ProcessingOverlay";
 import { EditMonitorOverlay } from "./EditMonitorOverlay";
@@ -618,7 +616,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
     let bridgeVersion = 0;
     try { bridgeVersion = getEffectsBridge().getStateVersion(); } catch { /* bridge unavailable */ }
     const tracksHash = timelineTracks.map(t =>
-      `${t.id}:${t.clips.map(c => `${c.id}|${c.startTime}|${c.duration}|${c.inPoint ?? ''}|${c.outPoint ?? ''}|${(c as any).blendMode ?? ''}|${(c as any).blendOpacity ?? ''}|${JSON.stringify(c.transform)}|${JSON.stringify(c.keyframes || [])}|${JSON.stringify(c.effects || [])}|${JSON.stringify((c as any).emphasisAnimation ?? null)}`).join(',')}|${JSON.stringify(t.transitions ?? [])}|${t.hidden ? 1 : 0}`
+      `${t.id}:${t.clips.map(c => `${c.id}|${c.startTime}|${c.duration}|${c.inPoint ?? ''}|${c.outPoint ?? ''}|${(c as any).blendMode ?? ''}|${(c as any).blendOpacity ?? ''}|${JSON.stringify(c.transform)}|${JSON.stringify(c.keyframes || [])}|${JSON.stringify(c.effects || [])}|${JSON.stringify((c as any).emphasisAnimation ?? null)}|${JSON.stringify(c.particles ?? null)}`).join(',')}|${JSON.stringify(t.transitions ?? [])}|${t.hidden ? 1 : 0}`
     ).join('|') + `#eb${bridgeVersion}`;
     const textHash = allTextClips.map((tc: any) =>
       `${tc.id}|${tc.text}|${tc.style?.color || ''}|${tc.style?.fontSize || ''}|${tc.style?.fontFamily || ''}|${tc.style?.fontWeight || ''}|${tc.style?.strokeColor || ''}|${tc.style?.strokeWidth ?? ''}|${tc.captionHighlight ? 1 : 0}|${tc.captionHighlightColor || ''}|${tc.captionAnimation || ''}|${tc.transform?.position?.x ?? ''}|${tc.transform?.position?.y ?? ''}`
@@ -700,22 +698,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const liveGraphicClipId = useLiveGraphicStore((s) => s.liveClipId);
   const liveGraphicClipIdRef = useRef<string | null>(null);
   liveGraphicClipIdRef.current = liveGraphicClipId;
-
-  const particleEngine = React.useMemo(() => getParticleEngine(), []);
-  const [particleUpdateTrigger, setParticleUpdateTrigger] = React.useState(
-    () => particleEngine.getChangeVersion()
-  );
-
-  React.useEffect(() => {
-    const unsubscribe = particleEngine.onEffectsChange(() => {
-      setParticleUpdateTrigger(particleEngine.getChangeVersion());
-    });
-    return unsubscribe;
-  }, [particleEngine]);
-
-  const particleEffects = React.useMemo(() => {
-    return particleEngine.getAllEffects();
-  }, [particleEngine, particleUpdateTrigger]);
 
   // Calculate the actual end time for playback (where clips actually end)
   // This needs to recalculate whenever the timeline changes
@@ -1879,6 +1861,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         const a = t.clips.find((c) => c.id === tr.clipAId);
         return !!a && a.startTime + a.duration + tr.duration > startPosition;
       }))) {
+        return { canUse: false, clips: [] };
+      }
+
+      const particles = (c: { startTime: number; duration: number; particles?: readonly unknown[] }) => !!c.particles?.length && c.startTime + c.duration > startPosition;
+      if (tracks.some((t) => t.clips.some(particles)) || [...allTextClipsRef.current, ...allShapeClipsRef.current].some(particles)) {
         return { canUse: false, clips: [] };
       }
 
@@ -4998,19 +4985,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           <div className="absolute inset-0 pointer-events-none z-30">
             <TrackingBoxOverlay currentTime={playheadPosition} />
           </div>
-
-          {/* Particle Effects Renderer */}
-          {particleEffects.length > 0 && (
-            <div className="absolute inset-0 pointer-events-none z-20">
-              <ParticleRenderer
-                effects={particleEffects}
-                width={settings.width}
-                height={settings.height}
-                currentTime={playheadPosition}
-                isPlaying={isPlaying}
-              />
-            </div>
-          )}
 
           {/* Export Overlay */}
           {exportState.isExporting && (

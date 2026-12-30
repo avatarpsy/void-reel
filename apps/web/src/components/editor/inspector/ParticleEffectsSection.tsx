@@ -2,9 +2,7 @@ import React, { useState, useCallback, useRef } from "react";
 import {
   PARTICLE_PRESETS,
   type ParticlePreset,
-  type ParticleEffect,
   type ParticleConfig,
-  createEffectFromPreset,
 } from "@openreel/core";
 import {
   Sparkles,
@@ -14,7 +12,6 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  Play,
 } from "lucide-react";
 import {
   Button,
@@ -34,32 +31,17 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@openreel/ui";
+import { useProjectStore } from "../../../stores/project-store";
+import { addParticles, changeParticles, particlesOf, removeParticles } from "../../../services/particles";
 
 interface ParticleEffectsSectionProps {
   clipId: string;
   clipDuration: number;
-  clipStartTime: number;
-  effects: ParticleEffect[];
-  onAddEffect: (effect: ParticleEffect) => void;
-  onUpdateEffect: (effectId: string, config: Partial<ParticleConfig>) => void;
-  onRemoveEffect: (effectId: string) => void;
-  onToggleEffect: (effectId: string, enabled: boolean) => void;
-  onUpdateTiming: (effectId: string, startTime: number, duration: number) => void;
-  onPreviewEffect?: (effectId: string) => void;
 }
 
-export const ParticleEffectsSection: React.FC<ParticleEffectsSectionProps> = ({
-  clipId,
-  clipDuration,
-  clipStartTime,
-  effects,
-  onAddEffect,
-  onUpdateEffect,
-  onRemoveEffect,
-  onToggleEffect,
-  onUpdateTiming,
-  onPreviewEffect,
-}) => {
+export const ParticleEffectsSection: React.FC<ParticleEffectsSectionProps> = ({ clipId, clipDuration }) => {
+  useProjectStore((s) => s.project);
+  const effects = particlesOf(clipId);
   const [expandedEffects, setExpandedEffects] = useState<Set<string>>(new Set());
   const [selectedPreset, setSelectedPreset] = useState<string>("");
 
@@ -75,39 +57,15 @@ export const ParticleEffectsSection: React.FC<ParticleEffectsSectionProps> = ({
     });
   }, []);
 
-  const handleAddEffect = useCallback(() => {
-    if (!selectedPreset) return;
+  const handleAddEffect = () => {
+    const effect = selectedPreset && addParticles(clipId, selectedPreset);
+    if (effect) setExpandedEffects((prev) => new Set(prev).add(effect.id));
+  };
 
-    const effectId = `particle-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
-    const effect = createEffectFromPreset(selectedPreset, effectId, clipId, clipStartTime, clipDuration);
-
-    if (effect) {
-      onAddEffect(effect);
-      setExpandedEffects((prev) => new Set(prev).add(effectId));
-    }
-  }, [selectedPreset, clipId, clipStartTime, clipDuration, onAddEffect]);
-
-  const handleConfigChange = useCallback(
-    (effectId: string, key: keyof ParticleConfig, value: unknown) => {
-      onUpdateEffect(effectId, { [key]: value });
-    },
-    [onUpdateEffect]
-  );
-
-  const handleStartTimeChange = useCallback(
-    (effectId: string, effect: ParticleEffect, newRelativeStartTime: number) => {
-      const absoluteStartTime = clipStartTime + newRelativeStartTime;
-      onUpdateTiming(effectId, absoluteStartTime, effect.duration);
-    },
-    [clipStartTime, onUpdateTiming]
-  );
-
-  const handleDurationChange = useCallback(
-    (effectId: string, effect: ParticleEffect, newDuration: number) => {
-      onUpdateTiming(effectId, effect.startTime, newDuration);
-    },
-    [onUpdateTiming]
-  );
+  const handleConfigChange = (effectId: string, key: keyof ParticleConfig, value: unknown) => {
+    const { config } = effects.find((e) => e.id === effectId)!;
+    changeParticles(clipId, effectId, { config: { ...config, [key]: value } });
+  };
 
   const groupedPresets = PARTICLE_PRESETS.reduce(
     (acc, preset) => {
@@ -164,7 +122,7 @@ export const ParticleEffectsSection: React.FC<ParticleEffectsSectionProps> = ({
         <ScrollArea className="max-h-[400px]">
           <div className="space-y-2 pr-2">
             {effects.map((effect) => {
-              const relativeStartTime = effect.startTime - clipStartTime;
+              const lasts = effect.duration ?? Math.max(0.1, clipDuration - effect.startTime);
               return (
                 <div
                   key={effect.id}
@@ -186,18 +144,8 @@ export const ParticleEffectsSection: React.FC<ParticleEffectsSectionProps> = ({
                       {effect.type}
                     </span>
 
-                    {onPreviewEffect && (
-                      <button
-                        onClick={() => onPreviewEffect(effect.id)}
-                        className="p-1 rounded hover:bg-background-elevated text-text-muted hover:text-primary transition-colors"
-                        title="Preview effect"
-                      >
-                        <Play size={12} />
-                      </button>
-                    )}
-
                     <button
-                      onClick={() => onToggleEffect(effect.id, !effect.enabled)}
+                      onClick={() => changeParticles(clipId, effect.id, { enabled: !effect.enabled })}
                       className={`p-1 rounded transition-colors ${
                         effect.enabled
                           ? "text-primary hover:bg-primary/20"
@@ -209,7 +157,7 @@ export const ParticleEffectsSection: React.FC<ParticleEffectsSectionProps> = ({
                     </button>
 
                     <button
-                      onClick={() => onRemoveEffect(effect.id)}
+                      onClick={() => removeParticles(clipId, effect.id)}
                       className="p-1 rounded hover:bg-red-500/20 text-text-muted hover:text-red-400 transition-colors"
                       title="Remove effect"
                     >
@@ -226,11 +174,11 @@ export const ParticleEffectsSection: React.FC<ParticleEffectsSectionProps> = ({
                           </Label>
                           <Input
                             type="number"
-                            value={relativeStartTime.toFixed(1)}
+                            value={effect.startTime.toFixed(1)}
                             onChange={(e) => {
                               const val = parseFloat(e.target.value);
                               if (!isNaN(val) && val >= 0 && val < clipDuration) {
-                                handleStartTimeChange(effect.id, effect, val);
+                                changeParticles(clipId, effect.id, { startTime: val });
                               }
                             }}
                             className="h-7 text-xs"
@@ -245,11 +193,11 @@ export const ParticleEffectsSection: React.FC<ParticleEffectsSectionProps> = ({
                           </Label>
                           <Input
                             type="number"
-                            value={effect.duration.toFixed(1)}
+                            value={lasts.toFixed(1)}
                             onChange={(e) => {
                               const val = parseFloat(e.target.value);
                               if (!isNaN(val) && val >= 0.1) {
-                                handleDurationChange(effect.id, effect, val);
+                                changeParticles(clipId, effect.id, { duration: val });
                               }
                             }}
                             className="h-7 text-xs"

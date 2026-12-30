@@ -16,6 +16,7 @@ export interface GraphicClip {
   readonly blendOpacity?: number;
   readonly emphasisAnimation?: EmphasisAnimation;
   readonly pin?: import("../types/timeline").Pin;
+  readonly particles?: readonly import("../effects/particle-types").ParticleEffect[];
 }
 
 export type GraphicType = "shape" | "svg" | "sticker" | "emoji";

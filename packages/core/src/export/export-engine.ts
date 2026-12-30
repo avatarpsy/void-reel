@@ -306,8 +306,6 @@ export class ExportEngine {
       fullSettings.height,
     );
 
-    this.videoEngine?.resetExportState();
-
     if (timelineDuration <= 0) {
       return {
         success: false,

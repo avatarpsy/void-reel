@@ -22,6 +22,7 @@
   "markers": {"required":["op"],"fields":["color","label","markerId","op","time"]},
   "mask": {"required":[],"fields":["expansion","feather","height","inverted","keep","maskId","op","opacity","path","points","rotation","shape","width","x","y"]},
   "multicam": {"required":["angles"],"fields":["angles","cuts","soundFrom","syncBySound"]},
+  "particles": {"required":[],"fields":["blend","colors","count","duration","gravity","id","maxSize","minSize","op","perSecond","preset","speed","start","sway"]},
   "sequences": {"required":["op"],"fields":["clipIds","name","op","sequenceId"]},
   "speed": {"required":[],"fields":["affectLinkedAudio","ramp","reversed","speed"]},
   "text-animation": {"required":["preset"],"fields":["inSec","outSec","preset"]},

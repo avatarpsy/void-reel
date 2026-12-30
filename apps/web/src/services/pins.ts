@@ -8,7 +8,7 @@ import { animateTransform, clipSourceTime, getSpeedEngine, withPath, type Clip, 
 import { storedPath } from "../agent/inspector-surfaces/position";
 import { useEngineStore } from "../stores/engine-store";
 import { useProjectStore } from "../stores/project-store";
-import { allGraphicClips, applyClipEngineState, captureClipEngineState } from "./clip-engine-state";
+import { allGraphicClips, patchAnyClip } from "./clip-engine-state";
 import { findClip } from "./motion-path";
 import { toFramePixels } from "./picture-tools";
 import { placeAt, thinned } from "./track-path";
@@ -90,27 +90,7 @@ export function pinOf(clipId: string): Pin | null {
   return made && sameWay(clip, found.kind, clip.keyframes, made) ? clip.pin : null;
 }
 
-/** Keyframes and pin of any kind of clip, with no undo step. */
-export function setPinned(clipId: string, keyframes: Keyframe[], pin: Pin | undefined): void {
-  const { getClip } = useProjectStore.getState(), now = project();
-  const put = <T extends object>(clip: T): T => {
-    const { pin: _, ...rest } = clip as T & { pin?: Pin };
-    return { ...rest, keyframes, ...(pin ? { pin } : {}) } as unknown as T;
-  };
-  const titles = useEngineStore.getState().getTitleEngine();
-  if (getClip(clipId)) {
-    const tracks = now.timeline.tracks.map((t) => (t.clips.some((c) => c.id === clipId) ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? put(c) : c)) } : t));
-    return useProjectStore.setState({ project: { ...now, timeline: { ...now.timeline, tracks }, modifiedAt: Date.now() } });
-  }
-  if (titles?.getTextClip(clipId)) {
-    titles.loadTextClips(titles.getAllTextClips().map((c) => (c.id === clipId ? put(c) : c)));
-    return useProjectStore.setState({ project: { ...now, textClips: titles.getAllTextClips(), modifiedAt: Date.now() } });
-  }
-  const engine = captureClipEngineState(clipId);
-  if (!engine.graphic) return;
-  applyClipEngineState(clipId, { ...engine, graphic: put(engine.graphic) });
-  useProjectStore.setState({ project: { ...now, modifiedAt: Date.now() } });
-}
+export const setPinned = (clipId: string, keyframes: Keyframe[], pin: Pin | undefined): void => patchAnyClip(clipId, { keyframes, pin });
 
 /** What was last seen of each pinned clip: how everything lay, the way made for that, and whether the clip still had it. */
 type Seen = { key: string; made: Keyframe[] | null; had: readonly Keyframe[]; live: boolean };

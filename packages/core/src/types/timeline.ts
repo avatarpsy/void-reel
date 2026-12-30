@@ -197,6 +197,7 @@ export interface Clip {
   readonly reversed?: boolean;
   readonly emphasisAnimation?: EmphasisAnimation;
   readonly pin?: Pin;
+  readonly particles?: readonly import("../effects/particle-types").ParticleEffect[];
   /** Zero-based index of the audio track within the source media file to use for this clip.
    * Undefined or 0 means the primary/first audio track. */
   readonly audioTrackIndex?: number;

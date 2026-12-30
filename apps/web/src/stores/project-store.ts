@@ -586,7 +586,7 @@ const soundOf = (clip: Clip) => pickFields(clip, SOUND);
 /** What a copy of a clip carries. Not its links to a board shot: only one clip is that shot. */
 const copyableClipState = (clip: Clip) => pickFields(clip, [
   ...(isAdjustmentClip(clip) ? ["metadata"] as const : []),
-  ...SOUND, "muted", "effects", "transform", "keyframes", "blendMode", "blendOpacity", "emphasisAnimation", "audioTrackIndex",
+  ...SOUND, "muted", "effects", "transform", "keyframes", "blendMode", "blendOpacity", "emphasisAnimation", "particles", "audioTrackIndex",
 ]);
 
 /** A copied clip. A title or a graphic is no timeline clip: it is kept whole. */

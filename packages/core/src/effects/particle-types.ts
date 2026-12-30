@@ -10,63 +10,47 @@ export type ParticleEffectType =
   | "shatter"
   | "morph";
 
-export interface Vector3 {
-  x: number;
-  y: number;
-  z: number;
-}
-
+/** Lengths are pixels of a frame whose short side is 1080; they grow and shrink with the project. */
 export interface ParticleConfig {
+  /** The most there are at one moment; with `once`, how many there are at all. */
   particleCount: number;
   speed: number;
   speedVariance: number;
   gravity: number;
-  wind: Vector3;
+  wind: { x: number; y: number };
+  /** Air: 0 is none. More makes them slow down, and fall at an even pace. */
+  drag: number;
+  /** How far they sway to the sides. */
   turbulence: number;
   colors: string[];
   size: { min: number; max: number };
   opacity: { start: number; end: number };
   lifetime: { min: number; max: number };
   emissionRate: number;
-  emissionShape: "point" | "line" | "circle" | "rectangle" | "sphere";
+  /** All at the start instead of on and on. */
+  once?: boolean;
+  /** Around the clip's own place; "frame" fills the picture and "top" comes in over its upper edge. */
+  emissionShape: "point" | "line" | "circle" | "rectangle" | "frame" | "top";
   emissionRadius: number;
   rotationSpeed: number;
+  /** Parts of a life, 0..1. */
   fadeIn: number;
   fadeOut: number;
   blendMode: "normal" | "add" | "multiply" | "screen";
+  look?: "dot" | "soft" | "glow" | "star" | "paper";
 }
 
+/** Saved on its clip. */
 export interface ParticleEffect {
   id: string;
-  clipId: string;
+  presetId: string;
   type: ParticleEffectType;
+  /** Seconds after the clip's start. Below 0: it began in the part before a cut. */
   startTime: number;
-  duration: number;
+  /** For how long new ones come; what is in the air then still falls. Left out: to the end of the clip. */
+  duration?: number;
   config: ParticleConfig;
   enabled: boolean;
-}
-
-export interface Particle {
-  id: string;
-  position: Vector3;
-  velocity: Vector3;
-  acceleration: Vector3;
-  color: string;
-  size: number;
-  opacity: number;
-  rotation: number;
-  rotationSpeed: number;
-  lifetime: number;
-  age: number;
-  active: boolean;
-}
-
-export interface EmitterState {
-  effectId: string;
-  particles: Particle[];
-  elapsedTime: number;
-  emissionAccumulator: number;
-  active: boolean;
 }
 
 export const DEFAULT_PARTICLE_CONFIG: ParticleConfig = {
@@ -74,7 +58,8 @@ export const DEFAULT_PARTICLE_CONFIG: ParticleConfig = {
   speed: 100,
   speedVariance: 50,
   gravity: 200,
-  wind: { x: 0, y: 0, z: 0 },
+  wind: { x: 0, y: 0 },
+  drag: 0,
   turbulence: 10,
   colors: ["#ffffff"],
   size: { min: 2, max: 8 },

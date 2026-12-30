@@ -1,4 +1,4 @@
 export * from "./expression-engine";
 export * from "./particle-types";
-export * from "./particle-engine";
+export * from "./particles";
 export * from "./particle-presets";

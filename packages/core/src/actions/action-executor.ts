@@ -45,6 +45,7 @@ import { InverseActionGenerator } from "./inverse-action-generator";
 import { createIdGenerator, type IdGenerator } from "./id-generator";
 import { createSerialQueue, type EnqueueFn } from "../utils/serial-queue";
 import { TRANSITION_VERSION } from "../video/transition-looks";
+import { particlesAfter } from "../effects/particles";
 
 /**
  * A DELETED CLIP IS AN ABSENCE — AND AN ADDITIVE MERGE CANNOT SEE ABSENCES.
@@ -1078,6 +1079,7 @@ export class ActionExecutor {
             // Times inside a clip count from its start, which just moved: a
             // push-in carries on over the cut instead of starting again.
             keyframes: (clip.keyframes ?? []).map((k) => ({ ...k, time: k.time - splitOffset })),
+            ...particlesAfter(clip, splitOffset),
             ...(clip.fade ? { fade: { ...clip.fade, fadeIn: 0 } } : {}),
           };
 

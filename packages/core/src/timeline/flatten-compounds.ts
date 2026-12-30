@@ -1,5 +1,6 @@
 import type { Project, Timeline, Track, Clip } from "../types";
 import { compoundIdOfClip, isAdjustmentClip } from "../types/timeline";
+import { particlesAfter } from "../effects/particles";
 import { clipLevels, clipPan, gainAt, panAt, throughGroup, withLine, withPan, withVolume } from "../audio/clip-levels";
 import type { HeardClip } from "../audio/heard-timeline";
 import { hasSpeedChanges, isRetimed, sourceMap } from "../audio/retimed-audio";
@@ -261,6 +262,7 @@ export function isPlainInstance(clip: Clip): boolean {
   return identity
     && !(clip.keyframes?.length)
     && !(clip.effects?.length)
+    && !(clip.particles?.length)
     && !((clip as { blendMode?: string }).blendMode && (clip as { blendMode?: string }).blendMode !== "normal")
     && !((clip as { emphasisAnimation?: { type?: string } }).emphasisAnimation?.type && (clip as { emphasisAnimation?: { type?: string } }).emphasisAnimation!.type !== "none");
 }
@@ -301,6 +303,8 @@ export function expandCompoundPictures(project: Project, depthLimit = 8): Track[
           duration: c.duration - head - tail,
           inPoint: (c.inPoint ?? 0) + head,
           outPoint: (c.inPoint ?? 0) + head + (c.duration - head - tail),
+          ...(head > 0 ? { keyframes: (c.keyframes ?? []).map((k) => ({ ...k, time: k.time - head })) } : {}),
+          ...particlesAfter(c, head),
         };
         if (compoundIdOfClip(c) && isPlainInstance(c)) {
           expand(placed, depth + 1, nextSeen, out, `${key}::`);
@@ -398,6 +402,7 @@ export function expandCompoundOverlays(project: Project, depthLimit = 8): Overla
       ...(head > 0 && Array.isArray(o.keyframes)
         ? { keyframes: o.keyframes.map((k: any) => ({ ...k, time: k.time - head })) }
         : {}),
+      ...particlesAfter(o, head),
     };
   };
 

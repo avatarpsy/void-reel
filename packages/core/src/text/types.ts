@@ -20,6 +20,7 @@ export interface TextClip {
   readonly blendOpacity?: number;
   readonly emphasisAnimation?: EmphasisAnimation;
   readonly pin?: import("../types/timeline").Pin;
+  readonly particles?: readonly import("../effects/particle-types").ParticleEffect[];
   /**
    * Kinetic-caption word timing (seconds, RELATIVE to this clip's start). When
    * present (and `captionHighlight !== false`) the renderer draws the phrase
