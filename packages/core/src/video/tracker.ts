@@ -112,8 +112,11 @@ export class PatchTracker {
   private missed = 0;
   private whole: Float32Array;
   private over = false;
+  private readonly extra: number;
 
-  constructor(first: GrayFrame, box: TrackBox) {
+  /** `strictness` 0-1: how sure it has to be. Higher gives up sooner, lower may wander onto something else. */
+  constructor(first: GrayFrame, box: TrackBox, strictness = 0.7) {
+    this.extra = (strictness - 0.7) * 0.8;
     this.box = box;
     this.pose = { x: box.x, y: box.y, scale: 1 };
     this.whole = wholeOf(first);
@@ -199,7 +202,9 @@ export class PatchTracker {
     const seen = Math.max(...this.known.map((l) => stillThere(l.levels[0], now.levels[0])));
     const match = Math.max(0, this.score(pyramid, this.known[0], 0, found.pose));
     // To take it up again after a gap it has to be the same thing without doubt, not something like it.
-    const ok = inFrame && found.match > 0.6 && sure > (this.missed ? 0.8 : 0.45) && seen > (this.missed ? 0.7 : 0.45) && match > 0.25;
+    const again = this.missed > 0;
+    const ok = inFrame && found.match - this.extra > 0.6 && sure - this.extra > (again ? 0.8 : 0.45)
+      && seen - this.extra > (again ? 0.7 : 0.45) && match - this.extra > 0.25;
     if (!ok) {
       this.missed++;
       return { ...this.placed(), found: false, match };

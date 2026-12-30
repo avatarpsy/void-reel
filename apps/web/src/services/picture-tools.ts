@@ -88,12 +88,17 @@ export function clipTimeOf(clip: Clip, sourceTime: number): number {
 
 const previewCanvas = () => document.querySelector<HTMLCanvasElement>("canvas[data-preview]");
 
-/** 0..1 of the clip's own picture, for a point of the preview canvas (0..1). */
-export function toClipFrame(clip: Clip, at: { x: number; y: number }, width: number, height: number): { x: number; y: number } {
-  const { position, scale, rotation, anchor, crop, fitMode } = clip.transform;
+/** How a clip's picture lies on the frame, unturned: the part of it that shows, and its size there at scale 1. */
+function layOf(clip: Clip, width: number, height: number) {
+  const { crop, fitMode } = clip.transform;
   const media = store().getMediaItem(clip.mediaId)?.metadata;
   const part = crop ?? { x: 0, y: 0, width: 1, height: 1 };
-  const box = fitPicture((media?.width || width) * part.width, (media?.height || height) * part.height, width, height, fitMode);
+  return { part, box: fitPicture((media?.width || width) * part.width, (media?.height || height) * part.height, width, height, fitMode) };
+}
+
+/** 0..1 of the clip's own picture, for a point of the preview canvas (0..1). */
+export function toClipFrame(clip: Clip, at: { x: number; y: number }, width: number, height: number): { x: number; y: number } {
+  const { position, scale, rotation, anchor } = clip.transform, { part, box } = layOf(clip, width, height);
   const dx = (at.x - 0.5) * width - position.x;
   const dy = (at.y - 0.5) * height - position.y;
   const a = (-rotation * Math.PI) / 180;
@@ -101,6 +106,15 @@ export function toClipFrame(clip: Clip, at: { x: number; y: number }, width: num
     x: part.x + part.width * ((dx * Math.cos(a) - dy * Math.sin(a)) / (scale.x * box.width) + anchor.x),
     y: part.y + part.height * ((dx * Math.sin(a) + dy * Math.cos(a)) / (scale.y * box.height) + anchor.y),
   };
+}
+
+/** The way back: a point of the clip's own picture, in pixels from the middle of the frame. */
+export function toFramePixels(clip: Clip, at: { x: number; y: number }, width: number, height: number): { x: number; y: number } {
+  const { position, scale, rotation, anchor } = clip.transform, { part, box } = layOf(clip, width, height);
+  const dx = ((at.x - part.x) / part.width - anchor.x) * scale.x * box.width;
+  const dy = ((at.y - part.y) / part.height - anchor.y) * scale.y * box.height;
+  const a = (rotation * Math.PI) / 180;
+  return { x: position.x + dx * Math.cos(a) - dy * Math.sin(a), y: position.y + dx * Math.sin(a) + dy * Math.cos(a) };
 }
 
 /**

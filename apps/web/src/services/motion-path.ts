@@ -9,7 +9,7 @@ import { useProjectStore } from "../stores/project-store";
 
 type AnyClip = Pick<Clip, "id" | "startTime" | "duration" | "transform" | "keyframes">;
 
-function find(clipId: string): { clip: AnyClip; kind: string } | null {
+export function findClip(clipId: string): { clip: AnyClip; kind: string } | null {
   const footage = useProjectStore.getState().getClip(clipId);
   if (footage) return { clip: footage, kind: "video" };
   const { getGraphicsEngine, getTitleEngine } = useEngineStore.getState();
@@ -22,7 +22,7 @@ export interface MotionPath { clip: AnyClip; rest: { x: number; y: number }; poi
 
 /** Fewer than two points is a clip that stands still. */
 export function readMotionPath(clipId: string): MotionPath | null {
-  const found = find(clipId);
+  const found = findClip(clipId);
   if (!found) return null;
   const { clip, kind } = found, frame = useProjectStore.getState().project.settings;
   const all = saidPath(kind, pathOf(clip.keyframes, clip.transform.position), frame);
@@ -32,7 +32,7 @@ export function readMotionPath(clipId: string): MotionPath | null {
 }
 
 export function writeMotionPath(clipId: string, points: readonly PathPoint[]): void {
-  const found = find(clipId);
+  const found = findClip(clipId);
   if (!found) return;
   const { project, updateClipKeyframes } = useProjectStore.getState();
   updateClipKeyframes(clipId, withPath(found.clip.keyframes, storedPath(found.kind, points, project.settings)));

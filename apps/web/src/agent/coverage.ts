@@ -53,7 +53,7 @@ export const PANELS: Record<string, string> = {
   ModelSelector: PAID,
   MotionPathSection: "surface:keyframes",
   MotionPresetsPanel: "surface:keyframes + surface:entry-exit-transitions + surface:emphasis-animation",
-  MotionTrackingSection: "none: the tracker makes positions up, it never looks at the picture",
+  MotionTrackingSection: "surface:track",
   MultiCameraPanel: "surface:multicam",
   MusicLibraryPanel: "tool:add_library_media",
   NestedSequenceSection: "surface:sequences",
