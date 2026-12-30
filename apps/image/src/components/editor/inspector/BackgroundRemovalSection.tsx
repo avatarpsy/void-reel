@@ -30,7 +30,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
   const changeArea = (keep: boolean) => {
     const area = project && areaOf(layer, project, selection, keep);
     if (area) void run(area);
-    else setError('Draw around the area with a selection tool first.');
+    else setError('Draw around the area with a selection tool, then click the picture with the arrow tool and press this again.');
   };
 
   const run = async (area?: CutoutArea) => {
@@ -160,7 +160,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
                 key={String(keep)}
                 onClick={() => changeArea(keep)}
                 disabled={isProcessing}
-                title={selection ? undefined : 'Draw around the area with a selection tool first'}
+                title={selection ? undefined : 'Draw around the area with a selection tool, then click the picture with the arrow tool'}
                 className="px-2 py-1.5 text-[10px] font-medium rounded transition-colors bg-background text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-50"
               >
                 {keep ? 'Keep selected area' : 'Remove selected area'}

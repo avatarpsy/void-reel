@@ -140,12 +140,12 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
             <label className="text-[10px] text-text-secondary block mb-2">
               Background Mode
             </label>
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-[repeat(4,minmax(max-content,1fr))] gap-1">
               {BACKGROUND_MODES.map((mode) => (
                 <button
                   key={mode.value}
                   onClick={() => updateSettings({ mode: mode.value })}
-                  className={`flex flex-col items-center gap-1 p-2 rounded transition-colors ${
+                  className={`flex flex-col items-center gap-1 px-1 py-2 rounded transition-colors ${
                     settings.mode === mode.value
                       ? "bg-primary/20 border border-primary"
                       : "bg-background-secondary hover:bg-background-primary border border-transparent"

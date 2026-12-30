@@ -88,7 +88,8 @@ export async function removeLayerBackground(
     mode: opts.mode ?? before?.mode ?? 'transparent',
     backgroundColor: opts.backgroundColor ?? before?.backgroundColor,
     blurAmount: opts.blurAmount ?? before?.blurAmount,
-    areas: [...(before?.areas ?? []), ...(opts.area ? [opts.area] : [])],
+    // The same area again takes the earlier one's place.
+    areas: [...(before?.areas ?? []).filter((a) => JSON.stringify(a.points) !== JSON.stringify(opts.area?.points)), ...(opts.area ? [opts.area] : [])],
   };
   const source = asset?.dataUrl || asset?.thumbnailUrl;
   if (!source) {
