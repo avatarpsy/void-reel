@@ -7,6 +7,7 @@
 import type { Clip } from "@openreel/core";
 import type { InspectorSurface } from "./types";
 import { useProjectStore } from "../../stores/project-store";
+import { allGraphicClips } from "../../services/clip-engine-state";
 import { surface as color } from "./color-advanced";
 import {
   areButted, canRoll, canSlip, clampRollDelta, clampSlipIn, sourceDurationOf, sourceSpan,
@@ -24,8 +25,8 @@ const r2 = (n: number) => Math.round(n * 1000) / 1000;
 export const surface: InspectorSurface<ClipEditsConfig> = {
   name: "clip-edits",
   description:
-    "Timeline edits on a clip: slip (show another part of the source, same place and length), slide (move the clip while the clips on each side give or take the time), roll (move the cut to the next clip), ripple-delete (remove and close the gap), duplicate, separate-audio, copy-effects from another clip. Move, trim, split and plain delete have their own tools.",
-  appliesTo: ["video", "audio", "image"],
+    "Timeline edits on a clip: slip (show another part of the source, same place and length), slide (move the clip while the clips on each side give or take the time), roll (move the cut to the next clip), ripple-delete (remove and close the gap), duplicate (titles and graphics too), separate-audio, copy-effects from another clip. Move, trim, split and plain delete have their own tools.",
+  appliesTo: ["video", "audio", "image", "text", "shape", "svg", "sticker"],
   schema: {
     type: "object",
     required: ["op"],
@@ -43,12 +44,22 @@ export const surface: InspectorSurface<ClipEditsConfig> = {
   apply: async (target, { op, seconds, fromClipId }, ctx) => {
     const s = state();
     const fail = (error: string) => ({ ok: false, error });
-    const clip = s.getClip(target.id);
-    if (!clip) return fail(`no clip "${target.id}"`);
-    const track = s.project.timeline.tracks.find((t) => t.clips.some((c) => c.id === clip.id))!;
+    const track = s.project.timeline.tracks.find((t) => t.id === target.trackId || t.clips.some((c) => c.id === target.id));
+    if (!track) return fail(`no clip "${target.id}"`);
     if (track.locked) return fail(`track ${track.id} is locked`);
     const done = (r: { success?: boolean; error?: { message: string } }, note: string) =>
       r?.success ? { ok: true, note } : fail(`${op}: ${r?.error?.message ?? "failed"}`);
+    if (op === "duplicate") {
+      const ids = () => [
+        ...state().project.timeline.tracks.flatMap((t) => t.clips), ...state().getAllTextClips(), ...allGraphicClips(),
+      ].map(({ id, trackId }) => ({ id, trackId }));
+      const had = new Set(ids().map((c) => c.id));
+      const r = await s.duplicateClip(target.id);
+      const copy = ids().find((c) => !had.has(c.id));
+      return done(r, `copy is ${copy?.id} on ${copy?.trackId}`);
+    }
+    const clip = s.getClip(target.id);
+    if (!clip) return fail(`op ${op} works on footage, stills and sound, and this clip is a ${target.kind}. Allowed: duplicate`);
     const need = () => fail(`seconds: required for op ${op}, and not 0`);
 
     switch (op) {
@@ -96,12 +107,6 @@ export const surface: InspectorSurface<ClipEditsConfig> = {
       }
       case "ripple-delete":
         return done(await s.rippleDeleteClip(clip.id), `removed, ${r2(clip.duration)}s closed on ${track.id}`);
-      case "duplicate": {
-        const had = new Set(s.project.timeline.tracks.flatMap((t) => t.clips.map((c) => c.id)));
-        const r = await s.duplicateClip(clip.id);
-        const copy = state().project.timeline.tracks.flatMap((t) => t.clips).find((c) => !had.has(c.id));
-        return done(r, `copy is ${copy?.id} on ${copy?.trackId}`);
-      }
       case "separate-audio":
         return done(await s.separateAudio(clip.id), "sound is on its own track, the picture clip is muted");
       case "copy-effects": {

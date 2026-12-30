@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
 import type {
+  ClipEngineState,
   Project,
   ProjectSettings,
   MediaItem,
@@ -56,7 +57,7 @@ import {
   initializeAutoSave,
   type AutoSaveMetadata,
 } from "../services/auto-save";
-import { applyClipEngineState, captureClipEngineState } from "../services/clip-engine-state";
+import { allGraphicClips, applyClipEngineState, asUndoStep, captureClipEngineState } from "../services/clip-engine-state";
 import { useEngineStore } from "./engine-store";
 import { useTimelineStore } from "./timeline-store";
 import { useUIStore } from "./ui-store";
@@ -280,13 +281,13 @@ export interface ProjectState {
   ) => boolean;
 
   // Clipboard actions
-  clipboard: Clip[];
+  clipboard: CopiedClip[];
   copyClips: (clipIds: string[]) => void;
   pasteClips: (trackId: string, startTime: number) => Promise<ActionResult[]>;
   duplicateClip: (clipId: string) => Promise<ActionResult>;
   copyEffects: (clipId: string) => void;
   pasteEffects: (clipId: string) => Promise<ActionResult>;
-  copiedEffects: Effect[];
+  copiedEffects: Pick<ClipEngineState, "effects"> | null;
 
   // Text clip actions
   createTextClip: (
@@ -563,6 +564,22 @@ export interface ProjectState {
   getExportProject: () => Project;
 }
 
+/** Markers live on the timeline itself, so their undo step carries them whole. */
+function editMarkers(get: () => ProjectState, label: string, edit: () => void): void {
+  if (get().actionHistory.hasOpenGroup()) return edit();
+  const snap = () => {
+    const { markers, tracks } = get().project.timeline;
+    return { markers: structuredClone(markers), trackNames: tracks.map((t) => ({ trackId: t.id, name: t.name, role: t.role })) };
+  };
+  const before = snap();
+  edit();
+  const after = snap();
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  const step = (id: string, timeline: typeof before) =>
+    ({ id: `${id}-${uuidv4()}`, type: "clip/applyState", timestamp: Date.now(), params: { label, timeline } }) as never;
+  get().actionHistory.push(step("marker", after), step("marker-inv", before));
+}
+
 /** One undo step, unless the caller already opened one. */
 async function asOneStep<T>(history: ActionHistory, label: string, run: () => Promise<T>): Promise<T> {
   if (history.hasOpenGroup()) return run();
@@ -581,6 +598,26 @@ const copyableClipState = (clip: Clip) => pickFields(clip, [
   ...SOUND, "muted", "effects", "transform", "keyframes", "blendMode", "blendOpacity", "emphasisAnimation", "audioTrackIndex",
 ]);
 
+/** A copied clip. A title or a graphic is no timeline clip: it is kept whole. */
+type CopiedClip = { engine: ClipEngineState } & ({ clip: Clip } | { overlay: TextClip | ShapeClip | SVGClip | StickerClip });
+
+function copyOfClip(id: string): CopiedClip | null {
+  const engine = captureClipEngineState(id);
+  const clip = useProjectStore.getState().getClip(id);
+  if (clip) return { clip: structuredClone(clip), engine };
+  const overlay = engine.graphic ?? useEngineStore.getState().getTitleEngine()?.getTextClip(id);
+  return overlay ? { overlay: structuredClone(overlay) as unknown as TextClip, engine } : null;
+}
+
+const placeOf = (c: CopiedClip) => ("clip" in c ? c.clip : c.overlay);
+
+/** Room on a track between two times. Titles and graphics are kept outside the track. */
+function trackHasRoom(track: Track, from: number, to: number): boolean {
+  const overlays = [...(useEngineStore.getState().getTitleEngine()?.getAllTextClips() ?? []), ...allGraphicClips()]
+    .filter((c) => c.trackId === track.id) as Array<{ startTime: number; duration: number }>;
+  return [...track.clips, ...overlays].every((c) => c.startTime >= to - 1e-6 || c.startTime + c.duration <= from + 1e-6);
+}
+
 const addedIdOf = (action: Action) => (action.params as { __addedId?: string }).__addedId ?? "";
 
 /** Effects, wheels, curves, HSL and LUT are kept per clip id, so a new clip
@@ -591,11 +628,6 @@ function copyClipLook(fromId: string, action: Action): void {
   if (to && look.isInitialized() && look.hasStoredState(fromId)) {
     look.restoreAllEffects({ [to]: structuredClone(look.serializeEffects(fromId)) });
   }
-}
-
-function copyClipEngines(fromId: string, action: Action): void {
-  copyClipLook(fromId, action);
-  getSpeedEngine().copyClip(fromId, addedIdOf(action));
 }
 
 /**
@@ -756,6 +788,40 @@ function reinsertCreatedClip(entry: ClipHistoryEntry, trackId: string): boolean 
   return true;
 }
 
+/** Put a copy on a track, under a new id, with everything the original had. */
+async function placeCopy(
+  set: (partial: Partial<ProjectState>) => void,
+  get: () => ProjectState,
+  copied: CopiedClip,
+  trackId: string,
+  startTime: number,
+): Promise<ActionResult> {
+  if ("overlay" in copied) {
+    const id = uuidv4();
+    const overlay = { ...structuredClone(copied.overlay), id, trackId, startTime };
+    if (!copied.engine.graphic) return get().addTextClip(overlay);
+    asUndoStep(id, "Add copy", () => {
+      applyClipEngineState(id, { ...copied.engine, graphic: overlay as never });
+      set({ project: { ...get().project, modifiedAt: Date.now() } });
+    }, true);
+    return { success: true };
+  }
+  const { clip, engine } = copied;
+  const action: Action = {
+    type: "clip/add",
+    id: uuidv4(),
+    timestamp: Date.now(),
+    params: { trackId, mediaId: clip.mediaId, startTime, state: copyableClipState(clip) },
+  };
+  const { project, actionExecutor } = get();
+  const result = await actionExecutor.execute(action, project);
+  if (result.success) {
+    applyClipEngineState(addedIdOf(action), engine);
+    set({ project: { ...project, modifiedAt: Date.now() } });
+  }
+  return result;
+}
+
 /** The project after a caption was undone (`gone`) or redone: `textClips` is
  *  what a remote tick rebuilds from, and without the tombstone the additive
  *  merge hands an undone caption straight back. */
@@ -779,6 +845,32 @@ export const captionClips = ({ project, getAllTextClips }: Pick<ProjectState, "p
   );
   return getAllTextClips().filter((c) => tracks.has(c.trackId));
 };
+
+/** Edits a panel makes straight on a clip, and the name each has in the history. */
+const PANEL_EDITS = {
+  updateClipTransform: "Transform", updateClipBlendMode: "Blend mode", updateClipBlendOpacity: "Opacity",
+  updateClipEmphasisAnimation: "Animation", updateClipPerspective: "Perspective", updateClipTransformStyle: "3D style",
+  updateClipRotate3D: "3D rotation", updateClipKeyframes: "Keyframes", updateTextClipKeyframes: "Keyframes",
+  updateTextContent: "Edit text", updateTextStyle: "Text style", updateTextAnimation: "Text animation",
+  applyTextAnimationPreset: "Text animation", updateTextTransform: "Move title", deleteTextClip: "Delete title",
+  updateShapeStyle: "Shape style", updateShapeTransform: "Move graphic", updateSVGClip: "SVG style",
+  deleteShapeClip: "Delete shape", deleteSVGClip: "Delete SVG", deleteStickerClip: "Delete sticker",
+  addVideoEffect: "Add effect", updateVideoEffect: "Change effect", removeVideoEffect: "Remove effect",
+  reorderVideoEffects: "Reorder effects", toggleVideoEffect: "Turn effect on or off",
+  updateColorGrading: "Colour", resetColorGrading: "Reset colour",
+  addAudioEffect: "Add sound effect", updateAudioEffect: "Change sound effect",
+  removeAudioEffect: "Remove sound effect", toggleAudioEffect: "Turn sound effect on or off",
+} satisfies Partial<Record<keyof ProjectState, string>>;
+
+/** Each of those is one undo step. They all take the clip's id first. */
+function withPanelUndo<S extends ProjectState>(store: S): S {
+  const out = store as unknown as Record<string, (...args: unknown[]) => unknown>;
+  for (const [name, label] of Object.entries(PANEL_EDITS)) {
+    const edit = out[name];
+    out[name] = (...args) => asUndoStep(String(args[0]), label, () => edit(...args));
+  }
+  return store;
+}
 
 export const useProjectStore = create<ProjectState>()(
   subscribeWithSelector((set, get) => {
@@ -813,7 +905,7 @@ export const useProjectStore = create<ProjectState>()(
       return !!done;
     };
 
-    return {
+    return withPanelUndo({
       // Initial state - create empty project (Requirement 1.1)
       project: createEmptyProject(),
       photoProjects: new Map(),
@@ -823,8 +915,8 @@ export const useProjectStore = create<ProjectState>()(
       clipRedoStack: [] as ClipHistoryEntry[],
       isLoading: false,
       error: null,
-      clipboard: [] as Clip[],
-      copiedEffects: [] as Effect[],
+      clipboard: [] as ProjectState["clipboard"],
+      copiedEffects: null as ProjectState["copiedEffects"],
       sequenceFrame: null,
       sequenceTabs: [] as string[],
 
@@ -955,6 +1047,8 @@ export const useProjectStore = create<ProjectState>()(
         const { project } = get();
         const clean = name.trim();
         if (!clean) return;
+        const was = project.compoundClips?.find((c) => c.id === compoundId)?.name;
+        if (was === undefined || was === clean) return;
         set({
           project: {
             ...project,
@@ -963,6 +1057,12 @@ export const useProjectStore = create<ProjectState>()(
             modifiedAt: Date.now(),
           },
         });
+        if (get().actionHistory.hasOpenGroup()) return;
+        const step = (p: Project) => ({
+          type: "sequence/state", id: uuidv4(), timestamp: Date.now(),
+          params: structuredClone({ label: "Rename sequence", tracks: p.timeline.tracks, compoundClips: p.compoundClips ?? [] }),
+        }) as unknown as Action;
+        get().actionHistory.push(step(get().project), step(project));
       },
 
       getExportProject: () => {
@@ -2570,18 +2670,12 @@ export const useProjectStore = create<ProjectState>()(
       },
 
       copyClips: (clipIds: string[]) => {
-        const { getClip } = get();
-        const clips = clipIds
-          .map(getClip)
-          .filter((c): c is Clip => c !== undefined);
-        const copiedClips = clips.map((clip) => ({
-          ...JSON.parse(JSON.stringify(clip)),
-        }));
-        set({ clipboard: copiedClips });
+        // The look and speed are kept beside the clip: after a cut the clip is gone.
+        set({ clipboard: clipIds.map(copyOfClip).filter((c) => c !== null) });
       },
 
-      pasteClips: async (trackId: string, startTime: number) => {
-        const { clipboard, project, actionExecutor } = get();
+      pasteClips: (trackId: string, startTime: number) => asOneStep(get().actionHistory, "Paste", async () => {
+        const { clipboard } = get();
         const results: ActionResult[] = [];
 
         if (clipboard.length === 0) {
@@ -2596,36 +2690,38 @@ export const useProjectStore = create<ProjectState>()(
           ];
         }
 
-        const minStartTime = Math.min(...clipboard.map((c) => c.startTime));
+        const minStartTime = Math.min(...clipboard.map((c) => placeOf(c).startTime));
 
-        for (const clip of clipboard) {
-          const offset = clip.startTime - minStartTime;
-          const newStartTime = startTime + offset;
-
-          const action: Action = {
-            type: "clip/add",
-            id: uuidv4(),
-            timestamp: Date.now(),
-            params: {
-              trackId,
-              mediaId: clip.mediaId,
-              startTime: newStartTime,
-              state: copyableClipState(clip),
-            },
-          };
-          const result = await actionExecutor.execute(action, project);
-          if (result.success) copyClipEngines(clip.id, action);
-          results.push(result);
+        for (const copied of clipboard) {
+          const clip = placeOf(copied);
+          const newStartTime = startTime + clip.startTime - minStartTime;
+          const type = "clip" in copied
+            ? get().getMediaItem(copied.clip.mediaId)?.type ?? "video"
+            : copied.engine.graphic ? "graphics" : "text";
+          const fits = (t: Track) => !t.locked && (t.type === type || (type === "image" && t.type === "video"));
+          const free = (t: Track) => trackHasRoom(t, newStartTime, newStartTime + clip.duration);
+          // The asked track, then the one it came from, then any with room.
+          const tracks = get().project.timeline.tracks.filter(fits);
+          const rank = (t: Track) => (t.id === trackId ? 0 : t.id === clip.trackId ? 1 : 2);
+          let target = [...tracks].sort((a, b) => rank(a) - rank(b)).find(free);
+          if (!target) {
+            const known = new Set(get().project.timeline.tracks.map((t) => t.id));
+            const made = await get().addTrack(type);
+            if (!made.success) {
+              results.push(made);
+              continue;
+            }
+            target = get().project.timeline.tracks.find((t) => !known.has(t.id))!;
+          }
+          results.push(await placeCopy(set, get, copied, target.id, newStartTime));
         }
-
-        set({ project: { ...project, modifiedAt: Date.now() } });
         return results;
-      },
+      }),
 
       duplicateClip: (clipId: string) => asOneStep(get().actionHistory, "Duplicate clip", async () => {
-        const { getClip, project, addTrack } = get();
-        const clip = getClip(clipId);
-        if (!clip) {
+        const { project, addTrack } = get();
+        const copied = copyOfClip(clipId);
+        if (!copied) {
           return {
             success: false,
             error: {
@@ -2635,9 +2731,8 @@ export const useProjectStore = create<ProjectState>()(
           };
         }
 
-        const track = project.timeline.tracks.find((t) =>
-          t.clips.some((c) => c.id === clipId),
-        );
+        const { trackId, startTime } = placeOf(copied);
+        const track = project.timeline.tracks.find((t) => t.id === trackId || t.clips.some((c) => c.id === clipId));
         if (!track) {
           return {
             success: false,
@@ -2648,16 +2743,12 @@ export const useProjectStore = create<ProjectState>()(
           };
         }
 
+        const known = new Set(project.timeline.tracks.map((t) => t.id));
         const trackResult = await addTrack(track.type);
         if (!trackResult.success) {
           return trackResult;
         }
-
-        const { project: updatedProject, actionExecutor } = get();
-        const newTrack = updatedProject.timeline.tracks.find(
-          (t) => t.clips.length === 0 && t.type === track.type,
-        );
-
+        const newTrack = get().project.timeline.tracks.find((t) => !known.has(t.id));
         if (!newTrack) {
           return {
             success: false,
@@ -2667,76 +2758,30 @@ export const useProjectStore = create<ProjectState>()(
             },
           };
         }
-
-        const projectCopy = structuredClone(updatedProject);
-        const action: Action = {
-          type: "clip/add",
-          id: uuidv4(),
-          timestamp: Date.now(),
-          params: {
-            trackId: newTrack.id,
-            mediaId: clip.mediaId,
-            startTime: clip.startTime,
-            state: copyableClipState(clip),
-          },
-        };
-
-        const result = await actionExecutor.execute(action, projectCopy);
-        if (result.success) {
-          copyClipEngines(clip.id, action);
-          const finalProject: Project = {
-            ...projectCopy,
-            modifiedAt: Date.now(),
-          };
-          set({ project: finalProject });
-        }
-        return result;
+        return placeCopy(set, get, copied, newTrack.id, startTime);
       }),
 
       copyEffects: (clipId: string) => {
-        const { getClip } = get();
-        const clip = getClip(clipId);
-        if (clip) {
-          const copiedEffects = JSON.parse(JSON.stringify(clip.effects));
-          set({ copiedEffects });
-        }
+        if (get().getClip(clipId)) set({ copiedEffects: { effects: captureClipEngineState(clipId).effects } });
       },
 
       pasteEffects: async (clipId: string) => {
-        const { copiedEffects, project, actionExecutor } = get();
-        if (copiedEffects.length === 0) {
+        const { copiedEffects } = get();
+        if (!copiedEffects || !get().getClip(clipId)) {
           return {
             success: false,
             error: {
               code: "INVALID_PARAMS" as const,
-              message: "No effects in clipboard",
+              message: copiedEffects ? "Clip not found" : "No effects in clipboard",
             },
           };
         }
-
-        const results: ActionResult[] = [];
-        for (const effect of copiedEffects) {
-          const action: Action = {
-            type: "effect/add",
-            id: uuidv4(),
-            timestamp: Date.now(),
-            params: {
-              clipId,
-              effectType: effect.type,
-              params: effect.params,
-            },
-          };
-          const result = await actionExecutor.execute(action, project);
-          results.push(result);
-        }
-
-        set({ project: { ...project, modifiedAt: Date.now() } });
-        return (
-          results[0] || {
-            success: false,
-            error: { code: "UNKNOWN" as const, message: "No results" },
-          }
-        );
+        // The whole look: every effect, the grade, wheels, curves, HSL and LUT.
+        asUndoStep(clipId, "Paste effects", () => {
+          applyClipEngineState(clipId, { ...captureClipEngineState(clipId), effects: copiedEffects.effects });
+          mirrorClipEffectsToProject(set, get, clipId);
+        });
+        return { success: true };
       },
 
       updateClipTransform: (
@@ -3106,7 +3151,9 @@ export const useProjectStore = create<ProjectState>()(
           clipUndoStack.length > 0 &&
           (execUndoTs == null ||
             clipUndoTop?.timestamp == null ||
-            clipUndoTop.timestamp >= execUndoTs);
+            clipUndoTop.timestamp > execUndoTs ||
+            // Same millisecond: a clip is made after its track and before its first edit.
+            (clipUndoTop.timestamp === execUndoTs && actionHistory.peekUndo()?.action.type !== "clip/applyState"));
         if (takeClipUndo) {
           const top = clipUndoStack[clipUndoStack.length - 1];
           // Keep the clip as it is NOW (moved, restyled, timed) for redo.
@@ -4083,21 +4130,23 @@ export const useProjectStore = create<ProjectState>()(
           label,
           color,
         };
-        set((state) => ({
+        editMarkers(get, "Add marker", () => set((state) => ({
           project: {
             ...state.project,
+            modifiedAt: Date.now(),
             timeline: {
               ...state.project.timeline,
               markers: [...state.project.timeline.markers, newMarker],
             },
           },
-        }));
+        })));
       },
 
       removeMarker: (markerId) => {
-        set((state) => ({
+        editMarkers(get, "Delete marker", () => set((state) => ({
           project: {
             ...state.project,
+            modifiedAt: Date.now(),
             timeline: {
               ...state.project.timeline,
               markers: state.project.timeline.markers.filter(
@@ -4105,13 +4154,14 @@ export const useProjectStore = create<ProjectState>()(
               ),
             },
           },
-        }));
+        })));
       },
 
       updateMarker: (markerId, updates) => {
-        set((state) => ({
+        editMarkers(get, "Edit marker", () => set((state) => ({
           project: {
             ...state.project,
+            modifiedAt: Date.now(),
             timeline: {
               ...state.project.timeline,
               markers: state.project.timeline.markers.map((m) =>
@@ -4119,7 +4169,7 @@ export const useProjectStore = create<ProjectState>()(
               ),
             },
           },
-        }));
+        })));
       },
 
       getMarker: (markerId) => {
@@ -4418,11 +4468,15 @@ export const useProjectStore = create<ProjectState>()(
 
         graphicsEngine.addStickerClip(clip);
 
+        const { clipUndoStack } = get();
+        get().actionHistory.dropSnapshotsAboveClipDepth(clipUndoStack.length);
         set({
           project: {
             ...project,
             modifiedAt: Date.now(),
           },
+          clipUndoStack: [...clipUndoStack, { type: "sticker", clipId: clip.id, trackId: clip.trackId, clipData: { ...clip }, timestamp: Date.now() }],
+          clipRedoStack: [],
         });
 
         return clip;
@@ -5241,9 +5295,15 @@ export const useProjectStore = create<ProjectState>()(
             return true;
           }
         }
-        return false;
+        // Titles and graphics are in the same panel.
+        if (get().getTextClip(clipId)) return !!get().updateTextClipKeyframes(clipId, keyframes);
+        const engine = captureClipEngineState(clipId);
+        if (!engine.graphic) return false;
+        applyClipEngineState(clipId, { ...engine, graphic: { ...engine.graphic, keyframes } });
+        set({ project: { ...project, modifiedAt: Date.now() } });
+        return true;
       },
-    };
+    });
   }),
 );
 

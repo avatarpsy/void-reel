@@ -9,6 +9,7 @@
 import type { Keyframe } from "@openreel/core";
 import type { ApplyContext, InspectorSurface, InspectorSurfaceClip } from "./types";
 import { EASINGS } from "./easing";
+import { POSITION_WORDS, positionProblem } from "./position";
 
 interface Point { time: number; x?: number; y?: number; value?: number; easing?: Keyframe["easing"] }
 
@@ -64,7 +65,7 @@ export const surface: InspectorSurface<KeyframesConfig> = {
     properties: {
       position: {
         ...list({ x: { type: "number" }, y: { type: "number" } }, [], [{ required: ["x"] }, { required: ["y"] }]),
-        description: "Output pixels from the centre: x right, y down. 0,0 is centred.",
+        description: POSITION_WORDS,
       },
       scale: {
         ...list({ value: { type: "number", minimum: 0 }, x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 } },
@@ -89,6 +90,8 @@ export const surface: InspectorSurface<KeyframesConfig> = {
   },
 
   apply: (clip, config, ctx) => {
+    const off = positionProblem(clip.kind, config.position ?? []);
+    if (off) return { ok: false, error: off };
     const live = liveClip(clip, ctx);
     const duration = Number(live.duration) || 0;
     const before: Keyframe[] = live.keyframes ?? [];
