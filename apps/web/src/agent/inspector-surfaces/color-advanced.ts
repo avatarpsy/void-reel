@@ -55,7 +55,7 @@ export const surface: InspectorSurface<ColorAdvancedConfig> = {
       })),
       hsl: nullable(obj(Object.fromEntries(RANGES.map((c) => [c, obj({
         hue: num(-180, 180, "degrees"), saturation: num(-1, 1), luminance: num(-1, 1),
-      })])), { description: "One colour range at a time, 0 = untouched. null takes all off." })),
+      })])), { description: "One colour range at a time, 0 = untouched. Skin, pale reds included, goes with oranges. null takes all off." })),
       lut: nullable(obj({
         cube: { type: "string", minLength: 1, description: "The text of a 3D .cube file." },
         intensity: num(0, 1, "1 = full"),
