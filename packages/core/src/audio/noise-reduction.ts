@@ -6,15 +6,18 @@
  * each point, so no step where the person marks "only noise" is needed and a
  * background that changes slowly is followed. Each frequency is then turned
  * down by how likely it is to be noise there (log-MMSE, Ephraim and Malah
- * 1985), which avoids the ringing of plain spectral subtraction.
+ * 1985), which avoids the ringing of plain spectral subtraction. Where nothing
+ * around a frequency stands out from the noise, all of it goes down alike, so
+ * the pauses keep a quiet even background instead of a warble.
  *
  * Both channels share one gain, so the stereo picture does not move. Output
  * is sample-aligned with the input.
  */
 import { FFT } from "./fft";
 
-/** Most a frequency can be turned down, dB, at reduction 1. */
-const MAX_REDUCTION_DB = 24;
+/** How far noise is turned down, dB: 12 at 0.5, 18 at 1. Deeper takes the soft
+ *  consonants of a noisy recording with it. */
+const reductionDb = (amount: number) => 18 * Math.pow(amount, 0.6);
 /** Frames averaged into one reading of the noise. */
 const BLOCK = 8;
 /** Seconds either side that count as "around here". */
@@ -24,7 +27,9 @@ const QUANTILE = 0.1;
 /** The quiet tenth of steady noise lies about 1.6x below its average; a little
  *  more leaves the pauses without a warble. */
 const QUANTILE_BIAS = 2;
-const SMOOTHING = 0.98;
+const SMOOTHING = 0.92;
+/** Frequencies on each side that are asked whether something speaks here. */
+const NEAR = 16;
 /** Below this a frame is digital silence and says nothing about the noise. */
 const EMPTY = 1e-10;
 
@@ -115,9 +120,12 @@ export async function reduceNoise(
   };
 
   // Second pass: turn every frequency down by how much of it is noise.
-  const lowest = Math.pow(10, (-MAX_REDUCTION_DB * amount) / 20);
+  const lowest = Math.pow(10, -reductionDb(amount) / 20);
   const out = channels.slice(0, 2).map(() => new Float32Array(length));
   const kept = new Float32Array(bins);
+  const over = new Float32Array(bins);
+  const sums = new Float64Array(bins + 1);
+  const level = new Float32Array(bins);
   let noise = noiseAround(0);
   let next = noise;
   let anchor = 0;
@@ -131,16 +139,24 @@ export async function reduceNoise(
     const mix = Math.min(1, (block - anchor) / step);
     analyse(f);
     for (let k = 0; k < bins; k++) {
-      const level = noise[k] + (next[k] - noise[k]) * mix;
+      level[k] = noise[k] + (next[k] - noise[k]) * mix;
+      // How far this moment stands out from the noise, over the last few frames.
+      over[k] = 0.7 * over[k] + 0.3 * (level[k] > 0 ? Math.min(8, power[k] / level[k]) : 8);
+      sums[k + 1] = sums[k] + over[k];
+    }
+    for (let k = 0; k < bins; k++) {
       let gain = 1;
-      if (level > 0) {
-        const post = Math.min(1e4, power[k] / level);
-        const prior = Math.max(0.003, SMOOTHING * (kept[k] / level) + (1 - SMOOTHING) * Math.max(0, post - 1));
+      if (level[k] > 0) {
+        const post = Math.min(1e4, power[k] / level[k]);
+        const prior = Math.max(0.003, SMOOTHING * (kept[k] / level[k]) + (1 - SMOOTHING) * Math.max(0, post - 1));
         const wiener = prior / (1 + prior);
         gain = Math.min(1, wiener * Math.exp(0.5 * expint(Math.max(1e-6, wiener * post))));
       }
       kept[k] = gain * gain * power[k];
-      gain = Math.max(lowest, gain);
+      const from = Math.max(0, k - NEAR);
+      const to = Math.min(bins, k + NEAR + 1);
+      const speaks = Math.max(0, Math.min(1, ((sums[to] - sums[from]) / (to - from) - 1.3) / 0.7));
+      gain = lowest * Math.pow(Math.max(lowest, gain) / lowest, speaks);
       re[k] *= gain; im[k] *= gain;
       if (k > 0 && k < size / 2) { re[size - k] *= gain; im[size - k] *= gain; }
     }

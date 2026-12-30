@@ -37,7 +37,7 @@ export const surface: InspectorSurface<AudioEffectsConfig> = {
           params: {
             type: "object",
             description:
-              "noiseReduction {reduction 0..1: steady hiss, hum or fan, 0.5 for most voices, 1 for a noisy room}; eq {bands:[{type: " + EQ_BAND_TYPES.join("|") + ", frequency Hz, gain -24..24 dB, q}]}; compressor {threshold dB, ratio, attack s, release s, knee dB}; gate {threshold dB, reduction dB, attack s, release s}; limiter {ceiling dB}; reverb {roomSize, damping, wetLevel, dryLevel 0..1, preDelay ms}; delay {time s, feedback 0..0.95, wetLevel 0..1}; gain {value 0..4, 1 = unchanged}.",
+              "noiseReduction {reduction 0..1: steady hiss, hum or fan. 0.5 = about 11 dB less noise, voice as it was; 1 = about 16 dB, may thin soft consonants}; eq {bands:[{type: " + EQ_BAND_TYPES.join("|") + ", frequency Hz, gain -24..24 dB, q}]}; compressor {threshold dB, ratio, attack s, release s, knee dB}; gate {threshold dB, reduction dB, attack s, release s}; limiter {ceiling dB}; reverb {roomSize, damping, wetLevel, dryLevel 0..1, preDelay ms}; delay {time s, feedback 0..0.95, wetLevel 0..1}; gain {value 0..4, 1 = unchanged}.",
           },
         },
         description: "For op=add.",
