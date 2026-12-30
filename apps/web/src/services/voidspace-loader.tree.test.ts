@@ -24,7 +24,7 @@ vi.mock("firebase/firestore", () => {
   };
 });
 
-import { loadSceneListAsProject, provideSceneTree, type ProvidedSceneTree } from "./voidspace-loader";
+import { buildSceneBoundaryTransitions, loadSceneListAsProject, provideSceneTree, type ProvidedSceneTree } from "./voidspace-loader";
 
 const CLIP1 = "https://storage.googleapis.com/test-bucket/cert-proof-clip-1.mp4";
 const CLIP2 = "https://storage.googleapis.com/test-bucket/cert-proof-clip-2.mp4";
@@ -193,5 +193,15 @@ describe("loadSceneListAsProject with a provided tree", () => {
     firestoreTouched.length = 0;
     await expect(loadSceneListAsProject("uid-1", "another-project")).rejects.toThrow();
     expect(firestoreTouched.length).toBeGreaterThan(0);
+  });
+});
+
+describe("buildSceneBoundaryTransitions", () => {
+  it("marks every new blend as drawn the current way, the default crossfade too", () => {
+    const clips = [0, 1, 2, 3].map((i) => ({ id: `c${i}`, startTime: i * 2, duration: 2 })) as any;
+    const kinds: Record<string, any> = { c2: { transitionIn: { kind: "slide-up" } }, c3: { transitionIn: { kind: "zoom" } } };
+    expect(buildSceneBoundaryTransitions(clips, (id) => kinds[id]).map((t) => [t.type, t.params])).toEqual([
+      ["crossfade", { v: 2 }], ["slide", { direction: "up", v: 2 }], ["zoom", { v: 2 }],
+    ]);
   });
 });

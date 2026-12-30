@@ -36,7 +36,7 @@ import type {
 // below; the mapping is built and tested, and gated until the editor can open
 // one.
 import { buildSequenceCompounds, reconcileFreshSequences } from "@openreel/core";
-import { sceneCaptionOwnerId } from "@openreel/core";
+import { sceneCaptionOwnerId, TRANSITION_VERSION } from "@openreel/core";
 import { workRoot } from "./work-root";
 import { canvasSizeNear, projectCanvasSize } from "./canvas-shape";
 
@@ -471,7 +471,7 @@ export function buildSceneBoundaryTransitions(
       clipBId: b.id,
       type: spec.type,
       duration: Math.max(0.1, Math.min(wanted, ceiling)),
-      params: { ...spec.params },
+      params: { ...spec.params, v: TRANSITION_VERSION },
     });
   }
   return out;
