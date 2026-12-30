@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": { "@openreel/core/*": ["../core/src/*"] }
+  },
+  "include": ["src"]
+}

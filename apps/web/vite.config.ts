@@ -25,6 +25,7 @@ export default defineConfig({
       "@ffmpeg/core",
       "@ffmpeg/core-mt",
       "@huggingface/transformers",
+      "onnxruntime-web",
     ],
   },
   build: {

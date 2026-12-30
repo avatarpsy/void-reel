@@ -592,7 +592,8 @@ export type VideoFilterType =
   | "lut"
   | "hsl"
   | "chromaKey"
-  | "mask";
+  | "mask"
+  | "cutout";
 export type AudioEffectType =
   | "gain"
   | "pan"

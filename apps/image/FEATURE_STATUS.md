@@ -76,7 +76,7 @@ This document audits which tools, panels, and export formats in the
 | Posterize | ✅ | Data model + UI; GPU render pending |
 | Threshold | ✅ | Data model + UI; GPU render pending |
 | Mask | 🔶 | Data model exists; mask painting not wired |
-| Background Removal | ✅ | Uses @imgly/background-removal locally |
+| Background Removal | ✅ | Runs on the device (`packages/cutout`, shared with the video editor) |
 | Selection Tools Panel | 🔶 | Basic rect selection; no ellipse/lasso/wand |
 | Brush Settings | 🔶 | UI wired; brush strokes not persisted to layer |
 | Eraser Settings | 🔲 | UI only |

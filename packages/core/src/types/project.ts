@@ -243,4 +243,22 @@ export interface MediaMetadata {
   readonly audioTrackCount?: number;
   /** Set when this file is a rendered HyperFrames block. See `GraphicRef`. */
   readonly graphic?: GraphicRef;
+  /** Set when this file is the matte of a background removal. */
+  readonly cutout?: CutoutRecord;
+}
+
+/** What a background removal was made of and what it found. Seconds are the source's. */
+export interface CutoutRecord {
+  /** The media item that was cut out. */
+  readonly of: string;
+  readonly from: number;
+  readonly to: number;
+  /** Share of the picture that is kept, 0..1. */
+  readonly kept: number;
+  /** Where the subject changed at once. */
+  readonly jumps: readonly number[];
+  /** Where no subject was found. */
+  readonly empty: readonly number[];
+  /** The masks that chose the subject. */
+  readonly masks: string;
 }

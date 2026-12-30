@@ -3181,7 +3181,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 .flatMap((tr) => tr.clips as unknown as Array<{ id: string }>);
               const clipsBefore = new Map(timelineClips().map((c) => [c.id, c]));
               const enginesBefore = new Map([...clipsBefore.keys(), ...allGraphicClips().map((g) => g.id)].map((id) => [id, captureClipEngineState(id)]));
-              const results: Array<{ clipId: string; ok: boolean; note?: string; error?: string }> = [];
+              const results: Array<{ clipId: string; ok: boolean; note?: string; error?: string; pending?: boolean }> = [];
               let threw: unknown = null;
               /**
                * ONE EDIT, ONE UNDO — EVEN THOUGH THE PIECES ARRIVE SEPARATELY.
@@ -3232,7 +3232,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                     store: live as unknown as Record<string, unknown>,
                   };
                   const r = await surface.apply(t, args.config, ctx);
-                  results.push({ clipId: t.id, ok: r.ok, note: r.note, error: r.error });
+                  results.push({ clipId: t.id, ok: r.ok, note: r.note, error: r.error, ...(r.pending ? { pending: true } : {}) });
                 }
                 if (results.every((r) => r.ok)) creations?.join();
                 const meta = timelineMeta();
@@ -3432,7 +3432,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
 
               const changed = editFingerprint() !== fingerprint;
               if (!changed) {
-                for (const r of results) r.note = [r.note, "nothing changed: it was already like this"].filter(Boolean).join("; ");
+                for (const r of results) if (!r.pending) r.note = [r.note, "nothing changed: it was already like this"].filter(Boolean).join("; ");
               }
 
               reply({

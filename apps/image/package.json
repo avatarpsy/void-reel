@@ -16,8 +16,9 @@
     "clean": "rm -rf dist node_modules/.vite"
   },
   "dependencies": {
-    "@imgly/background-removal": "^1.7.0",
     "@openreel/asset-browser": "workspace:*",
+    "@openreel/core": "workspace:*",
+    "@openreel/cutout": "workspace:*",
     "@openreel/image-core": "workspace:*",
     "@openreel/ui": "workspace:*",
     "@radix-ui/react-context-menu": "^2.2.16",

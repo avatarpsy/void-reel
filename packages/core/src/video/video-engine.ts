@@ -1,3 +1,4 @@
+import { paintOrder } from "./paint-order";
 import { followScreenColours } from "../media/source-colour";
 import { emphasisAt } from "../animation/emphasis";
 import type {
@@ -608,40 +609,6 @@ export class VideoEngine {
     const activeSVGClips = this.getActiveSVGClips(timeline, time, own?.svgClips);
     const activeStickerClips = this.getActiveStickerClips(timeline, time, own?.stickerClips);
 
-    // Render order is determined by descending originalIndex (so a
-    // track at array position 0 paints LAST = on top). On top of that
-    // we ALWAYS render `text` and `graphics` tracks AFTER `video` /
-    // `image` tracks regardless of their array position — text
-    // overlays (captions, titles, lower-thirds) and shape overlays
-    // belong above the video by definition. Without this rule, a
-    // captions track that landed at the tail of the array (e.g.
-    // because the chat's additive Firestore merge appended it after
-    // the existing video/audio tracks) would be drawn FIRST, putting
-    // captions BENEATH the video frame — which is exactly the
-    // "captions visible in preview but not in export" symptom we hit.
-    const trackTypeRank = (t: string) =>
-      t === "text" || t === "graphics" ? 1 : 0; // overlay layers sort AFTER pixel layers
-    const allRenderableTracks = timeline.tracks
-      .map((track, idx) => ({ track, originalIndex: idx }))
-      .filter(
-        ({ track }) =>
-          (track.type === "video" ||
-            track.type === "image" ||
-            track.type === "text" ||
-            track.type === "graphics") &&
-          !track.hidden,
-      )
-      .sort((a, b) => {
-        // Primary key: pixel tracks before overlay tracks.
-        const layerDelta = trackTypeRank(a.track.type) - trackTypeRank(b.track.type);
-        if (layerDelta !== 0) return layerDelta;
-        // Secondary key: descending originalIndex within the same
-        // layer so the existing in-layer z-order semantics are
-        // preserved (track at array position 0 still paints LAST
-        // within its layer).
-        return b.originalIndex - a.originalIndex;
-      });
-
     if (
       !this.compositeCanvas ||
       this.compositeCanvas.width !== width ||
@@ -657,7 +624,7 @@ export class VideoEngine {
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, width, height);
 
-    for (const { track } of allRenderableTracks) {
+    for (const track of paintOrder(timeline.tracks, time)) {
       if (track.type === "video" || track.type === "image") {
         /**
          * CLIP-TO-CLIP TRANSITIONS, BEFORE THE CLIPS THEMSELVES.

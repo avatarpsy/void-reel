@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useRef } from "react";
 import {
   User,
   ImageIcon,
@@ -8,23 +8,19 @@ import {
   Info,
 } from "lucide-react";
 import { Slider } from "@openreel/ui";
-import {
-  getBackgroundRemovalEngine,
-  initializeBackgroundRemovalEngine,
-  type BackgroundRemovalSettings,
-  type BackgroundMode,
-  DEFAULT_BACKGROUND_SETTINGS,
-} from "@openreel/core";
+import { CUTOUT_DEFAULTS, type CutoutMode } from "@openreel/core";
+import { CutoutCancelled } from "@openreel/cutout";
 import { toast } from "../../../stores/notification-store";
-import { useProcessingStore } from "../../../services/processing-manager";
+import { useProjectStore } from "../../../stores/project-store";
+import { backgroundRemovalOf, removeBackground, setBackgroundRemoval, useCutoutJobs, type CutoutLook } from "../../../services/background-removal";
+import { asUndoStep, startUndoStep } from "../../../services/clip-engine-state";
 
 interface BackgroundRemovalSectionProps {
   clipId: string;
-  onSettingsChange?: (settings: BackgroundRemovalSettings) => void;
 }
 
 const BACKGROUND_MODES: {
-  value: BackgroundMode;
+  value: CutoutMode;
   label: string;
   icon: React.ReactNode;
 }[] = [
@@ -45,122 +41,73 @@ const PRESET_COLORS = [
   "#ff00ff",
 ];
 
-export const BackgroundRemovalSection: React.FC<
-  BackgroundRemovalSectionProps
-> = ({ clipId, onSettingsChange }) => {
-  const [settings, setSettings] = useState<BackgroundRemovalSettings>(
-    DEFAULT_BACKGROUND_SETTINGS,
-  );
-  const [isInitializing, setIsInitializing] = useState(false);
-  const [isInitialized, setIsInitialized] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const { addTask, updateTaskProgress, completeTask, failTask } =
-    useProcessingStore();
+export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> = ({ clipId }) => {
+  useProjectStore((s) => s.project);
+  const job = useCutoutJobs((s) => s.jobs[clipId]);
+  const settings = { ...CUTOUT_DEFAULTS, enabled: false, backgroundImageId: undefined, notes: [] as string[], kept: 0, ...backgroundRemovalOf(clipId) };
+  const again = settings.notes.some((n) => /again/i.test(n));
 
-  useEffect(() => {
-    const engine = getBackgroundRemovalEngine();
-    if (engine) {
-      setSettings(engine.getSettings(clipId));
-      setIsInitialized(engine.isInitialized());
+  // A drag is one undo step.
+  const drag = useRef<(() => void) | null>(null);
+  const slideDone = () => {
+    drag.current?.();
+    drag.current = null;
+  };
+  const slide = (updates: CutoutLook) => {
+    if (!drag.current) {
+      drag.current = startUndoStep(clipId, "Background removal");
+      // A drag that ends where it began sends no commit.
+      window.addEventListener("pointerup", () => setTimeout(slideDone), { once: true });
     }
-  }, [clipId]);
+    setBackgroundRemoval(clipId, updates);
+  };
+  const updateSettings = (updates: CutoutLook) =>
+    asUndoStep(clipId, "Background removal", () => setBackgroundRemoval(clipId, updates));
 
-  const handleInitialize = useCallback(async () => {
-    setIsInitializing(true);
-    try {
-      const engine = initializeBackgroundRemovalEngine();
-      await engine.initialize();
-      setIsInitialized(true);
-    } catch (error) {
-      console.error("Failed to initialize background removal:", error);
-    } finally {
-      setIsInitializing(false);
-    }
-  }, []);
+  const run = () => {
+    removeBackground(clipId).catch((error) => {
+      if (!(error instanceof CutoutCancelled)) toast.error("Background Removal", error instanceof Error ? error.message : String(error));
+    });
+  };
 
-  const updateSettings = useCallback(
-    (updates: Partial<BackgroundRemovalSettings>) => {
-      const newSettings = { ...settings, ...updates };
-      setSettings(newSettings);
+  const handleToggleEnabled = () => {
+    if (settings.enabled) updateSettings({ enabled: false });
+    else if (backgroundRemovalOf(clipId) && !again) updateSettings({ enabled: true });
+    else run();
+  };
 
-      const engine = getBackgroundRemovalEngine();
-      if (engine) {
-        engine.setSettings(clipId, newSettings);
-      }
+  const chooseImage = () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const items = () => useProjectStore.getState().project.mediaLibrary.items;
+      const had = new Set(items().map((m) => m.id));
+      const added = await useProjectStore.getState().importMedia(file);
+      const image = items().find((m) => !had.has(m.id));
+      if (added.success && image) updateSettings({ mode: "image", backgroundImageId: image.id });
+      else toast.error("Background Removal", "The picture could not be opened.");
+    };
+    input.click();
+  };
 
-      onSettingsChange?.(newSettings);
-    },
-    [settings, clipId, onSettingsChange],
-  );
-
-  const processBackgroundRemoval = useCallback(async () => {
-    const taskId = addTask(clipId, "background-removal");
-    setIsProcessing(true);
-
-    try {
-      updateTaskProgress(taskId, 10, "Initializing AI model...");
-
-      if (!isInitialized) {
-        await handleInitialize();
-      }
-
-      updateTaskProgress(taskId, 30, "Preparing background detection...");
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      updateTaskProgress(taskId, 60, "Configuring effect pipeline...");
-      await new Promise((resolve) => setTimeout(resolve, 400));
-
-      updateTaskProgress(taskId, 90, "Finalizing setup...");
-      await new Promise((resolve) => setTimeout(resolve, 300));
-
-      updateSettings({ enabled: true });
-      completeTask(taskId);
-      toast.success(
-        "Background Removal Ready",
-        "Effect will be applied during playback",
-      );
-    } catch (error) {
-      failTask(
-        taskId,
-        error instanceof Error ? error.message : "Unknown error",
-      );
-      toast.error("Processing Failed", "Could not enable background removal");
-    } finally {
-      setIsProcessing(false);
-    }
-  }, [
-    clipId,
-    isInitialized,
-    handleInitialize,
-    updateSettings,
-    addTask,
-    updateTaskProgress,
-    completeTask,
-    failTask,
-  ]);
-
-  const handleToggleEnabled = useCallback(() => {
-    if (settings.enabled) {
-      updateSettings({ enabled: false });
-      toast.info("Background Removal Disabled");
-    } else {
-      processBackgroundRemoval();
-    }
-  }, [settings.enabled, updateSettings, processBackgroundRemoval]);
+  const small = "px-2 py-1 text-[10px] font-medium rounded transition-colors bg-background-secondary hover:bg-background-primary text-text-primary";
 
   return (
     <div className="space-y-3">
       <div className="flex justify-end">
         <button
           onClick={handleToggleEnabled}
-          disabled={isInitializing || isProcessing}
+          disabled={!!job}
           className={`px-3 py-1 text-[10px] font-medium rounded transition-colors ${
             settings.enabled
               ? "bg-primary text-white"
               : "bg-background-tertiary text-text-secondary hover:bg-background-secondary"
           }`}
         >
-          {isInitializing || isProcessing ? (
+          {job ? (
             <Loader2 size={12} className="animate-spin" />
           ) : settings.enabled ? (
             "On"
@@ -169,6 +116,23 @@ export const BackgroundRemovalSection: React.FC<
           )}
         </button>
       </div>
+
+      {job && (
+        <div className="flex items-center gap-2 p-2 bg-primary/10 rounded border border-primary/20">
+          <p className="flex-1 text-[9px] text-text-muted">
+            {job.text}
+            {job.state === "running" && job.done > 0 && ` ${Math.round(job.done * 100)}%`}
+          </p>
+          {job.state === "ask" && (
+            <button className={small} onClick={() => job.answer?.(true)}>
+              Start
+            </button>
+          )}
+          <button className={small} onClick={job.cancel}>
+            Cancel
+          </button>
+        </div>
+      )}
 
       {settings.enabled && (
         <div className="space-y-3 p-3 bg-background-tertiary rounded-lg">
@@ -211,9 +175,8 @@ export const BackgroundRemovalSection: React.FC<
                 max={50}
                 step={1}
                 value={[settings.blurAmount]}
-                onValueChange={(value) =>
-                  updateSettings({ blurAmount: value[0] })
-                }
+                onValueChange={(value) => slide({ blurAmount: value[0] })}
+                onValueCommit={slideDone}
               />
             </div>
           )}
@@ -240,9 +203,8 @@ export const BackgroundRemovalSection: React.FC<
               <input
                 type="color"
                 value={settings.backgroundColor}
-                onChange={(e) =>
-                  updateSettings({ backgroundColor: e.target.value })
-                }
+                onChange={(e) => slide({ backgroundColor: e.target.value })}
+                onBlur={slideDone}
                 className="w-full h-8 rounded cursor-pointer"
               />
             </div>
@@ -254,29 +216,13 @@ export const BackgroundRemovalSection: React.FC<
                 Background Image
               </label>
               <button
-                onClick={() => {
-                  const input = document.createElement("input");
-                  input.type = "file";
-                  input.accept = "image/*";
-                  input.onchange = async (e) => {
-                    const file = (e.target as HTMLInputElement).files?.[0];
-                    if (file) {
-                      const url = URL.createObjectURL(file);
-                      updateSettings({ backgroundImageUrl: url });
-                      const engine = getBackgroundRemovalEngine();
-                      if (engine) {
-                        await engine.setBackgroundImage(url);
-                      }
-                    }
-                  };
-                  input.click();
-                }}
+                onClick={chooseImage}
                 className="w-full py-2 bg-background-secondary hover:bg-background-primary text-text-primary rounded text-[10px] transition-colors flex items-center justify-center gap-2"
               >
                 <ImageIcon size={14} />
                 Choose Image
               </button>
-              {settings.backgroundImageUrl && (
+              {settings.backgroundImageId && (
                 <div className="mt-2 text-[9px] text-text-muted truncate">
                   Image loaded
                 </div>
@@ -298,9 +244,8 @@ export const BackgroundRemovalSection: React.FC<
               max={10}
               step={1}
               value={[settings.edgeBlur]}
-              onValueChange={(value) =>
-                updateSettings({ edgeBlur: value[0] })
-              }
+              onValueChange={(value) => slide({ edgeBlur: value[0] })}
+              onValueCommit={slideDone}
             />
           </div>
 
@@ -318,18 +263,21 @@ export const BackgroundRemovalSection: React.FC<
               max={100}
               step={1}
               value={[settings.threshold * 100]}
-              onValueChange={(value) =>
-                updateSettings({ threshold: value[0] / 100 })
-              }
+              onValueChange={(value) => slide({ threshold: value[0] / 100 })}
+              onValueCommit={slideDone}
             />
           </div>
 
           <div className="flex items-start gap-2 p-2 bg-primary/10 rounded border border-primary/20">
             <Info size={14} className="text-primary flex-shrink-0 mt-0.5" />
             <p className="text-[9px] text-text-muted">
-              Background removal is processed in real-time. For best results,
-              export your video after previewing.
+              {[`${Math.round(settings.kept * 100)}% of the picture is kept.`, ...settings.notes].join(" ")}
             </p>
+            {again && !job && (
+              <button className={small} onClick={run}>
+                Run again
+              </button>
+            )}
           </div>
         </div>
       )}

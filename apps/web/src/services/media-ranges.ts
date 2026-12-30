@@ -185,12 +185,12 @@ export async function readWholeMedia(
   opts: JobHint & { projectId?: string },
 ): Promise<Blob | null> {
   if (item.blob instanceof Blob) return item.blob;
-  const url = item.originalUrl;
-  if (!url) return null;
   const projectId = opts.projectId ?? useProjectStore.getState().project.id ?? "";
   const stored = projectId ? await loadMediaBlobForProject(projectId, item.id).catch(() => null) : null;
   let blob = stored;
   if (!blob) {
+    const url = item.originalUrl;
+    if (!url) return null;
     const size = await mediaSize(url, opts);
     if (!size) return null;
     try {

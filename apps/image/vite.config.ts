@@ -16,6 +16,8 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  worker: { format: "es" },
+  optimizeDeps: { exclude: ["onnxruntime-web"] },
   build: {
     target: "esnext",
     chunkSizeWarningLimit: 1000,

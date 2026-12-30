@@ -6,12 +6,12 @@
  * is how the button and the assistant end up producing subtly different results
  * from the same request, so it moved here and the section calls it too.
  *
- * Runs ON DEVICE (@imgly, WASM). No credits, no network, no upload — the pixels
- * never leave the browser.
+ * Runs ON DEVICE (package `cutout`, the same model as the video editor). No
+ * credits, no upload — the pixels never leave the browser.
  */
 
 import { useProjectStore } from '../stores/project-store';
-import { getBackgroundRemovalService, type BackgroundMode } from './background-removal-service';
+import { removeBackground, type BackgroundMode } from './background-removal-service';
 import type { ImageLayer } from '../types/project';
 
 export interface RemoveBackgroundOptions {
@@ -67,7 +67,7 @@ export async function removeLayerBackground(
     // The heavy part, deliberately OUTSIDE the transaction: a transaction must
     // stay synchronous to commit as one atomic step, and model inference has no
     // business inside an undo entry.
-    resultDataUrl = await getBackgroundRemovalService().removeBackground(
+    resultDataUrl = await removeBackground(
       source,
       {
         mode: opts.mode ?? 'transparent',

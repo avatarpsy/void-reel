@@ -82,3 +82,6 @@ key.properties
 id_rsa*
 id_ed25519*
 cloudflared/*.json
+
+# The background removal model (made by packages/cutout/model/convert.py), 100 MB
+apps/web/public/models/

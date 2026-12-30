@@ -47,6 +47,7 @@ export const EffectItem: React.FC<{
     tonal: "Tonal",
     chromaKey: "Chroma Key",
     mask: "Mask",
+    cutout: "Background Removal",
     shadow: "Drop Shadow",
     glow: "Glow",
     "motion-blur": "Motion Blur",

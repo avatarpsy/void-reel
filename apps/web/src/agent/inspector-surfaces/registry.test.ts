@@ -87,7 +87,6 @@ describe("inspector surface registry", () => {
     // Each of these is a panel a person can open. Run through the real preview
     // and export on 30 Dec 2026, none of them reached the file.
     "motion-tracking": "the tracker returns made-up positions; it never looks at the picture",
-    "background-removal": "preview only, and not saved",
     "motion-path": "no renderer reads it; `keyframes` position does the job",
     "blend-opacity": "the export never reads it; `transform` opacity works on pictures and titles",
     "transform-3d": "neither the paused preview nor the export draws it",

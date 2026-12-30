@@ -17,6 +17,7 @@ import {
   DEFAULT_HSL,
   setClipColorGrader,
   CHROMA_KEY_DEFAULTS,
+  CUTOUT_DEFAULTS,
   MASK_DEFAULTS,
 } from "@openreel/core";
 import type { Effect, Keyframe } from "@openreel/core";
@@ -48,6 +49,7 @@ export type VideoEffectType =
   | "tonal"
   | "chromaKey"
   | "mask"
+  | "cutout"
   | "shadow"
   | "glow"
   | "motion-blur"
@@ -551,6 +553,8 @@ export class EffectsBridge {
         return { ...CHROMA_KEY_DEFAULTS };
       case "mask":
         return { ...MASK_DEFAULTS };
+      case "cutout":
+        return { ...CUTOUT_DEFAULTS };
       case "shadow":
         return {
           offsetX: 5,

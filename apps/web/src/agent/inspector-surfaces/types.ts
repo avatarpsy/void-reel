@@ -69,6 +69,8 @@ export interface ApplyResult {
    * Optional summary the agent can echo back to the user. Keep short.
    */
   note?: string;
+  /** The work goes on after this answer; the change comes when it is done. */
+  pending?: boolean;
 }
 
 export interface InspectorSurface<TConfig = unknown> {

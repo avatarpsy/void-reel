@@ -14,6 +14,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
   const { project } = useProjectStore();
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [error, setError] = useState('');
   const [mode, setMode] = useState<BackgroundMode>('transparent');
   const [backgroundColor, setBackgroundColor] = useState(DEFAULT_OPTIONS.backgroundColor!);
   const [blurAmount, setBlurAmount] = useState(DEFAULT_OPTIONS.blurAmount!);
@@ -25,6 +26,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
 
     setIsProcessing(true);
     setProgress(0);
+    setError('');
     try {
       // Shared with the agent's img_remove_background — one implementation, so
       // the button and the assistant can never drift apart. It also registers
@@ -36,7 +38,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
         blurAmount,
         onProgress: setProgress,
       });
-      if (!r.ok) console.error('Background removal failed:', r.message);
+      if (!r.ok) setError(r.message ?? 'Background removal failed.');
     } finally {
       setIsProcessing(false);
       setProgress(0);
@@ -119,6 +121,8 @@ export function BackgroundRemovalSection({ layer }: Props) {
             </p>
           </div>
         )}
+
+        {error && <p className="text-[10px] text-destructive">{error}</p>}
 
         <button
           onClick={handleRemoveBackground}

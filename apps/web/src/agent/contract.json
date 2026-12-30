@@ -4,6 +4,7 @@
   "audio-mix": {"required":[],"fields":["muted","volume"]},
   "auto-cut-silence": {"required":[],"fields":["dryRun","minSilenceSec","padSec","thresholdDb"]},
   "auto-duck": {"required":[],"fields":["againstTrackId","analyze","attackSec","clear","duckTo","leadSec","mergeGapSec","releaseSec","silenceThresholdDb","tailSec"]},
+  "background-removal": {"required":[],"fields":["background","blur","color","edgeCut","edgeSoftness","frontOfTrackId","imageMediaId","op"]},
   "beat-sync": {"required":[],"fields":["downbeatsOnly","maxShiftSec","op","toleranceSec"]},
   "blending": {"required":["blendMode"],"fields":["blendMode"]},
   "caption-style": {"required":[],"fields":["backgroundColor","captionAnimation","captionHighlight","captionHighlightColor","captionsOnly","color","fontFamily","fontSize","fontSizePct","fontStyle","fontWeight","info","letterSpacing","lineHeight","placement","position","preset","shadowBlur","shadowColor","shadowOffsetX","shadowOffsetY","strokeColor","strokeWidth","textAlign"]},

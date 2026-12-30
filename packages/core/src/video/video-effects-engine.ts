@@ -1,6 +1,7 @@
 import { castShadow, fitPicture } from "./picture-draw";
 import { blurred, fringe, glowing, grained, isCurrentLook, motionBlurred, radialBlurred, sharpened } from "./picture-looks";
 import type { Effect } from "../types/timeline";
+import { drawCutout, type CutoutParams } from "./cutout";
 import { applyChromaKey, applyMasks, type ChromaKeyParams, type MaskParams } from "./picture-effects";
 import {
   RendererFactory,
@@ -332,6 +333,7 @@ export type FilterType =
   | "grain"
   | "chromaKey"
   | "mask"
+  | "cutout"
   | "temperature"
   | "tint"
   | "tonal";
@@ -949,17 +951,21 @@ export class VideoEffectsEngine {
     effects: Effect[],
     pixel = 1,
   ): Promise<ImageBitmap> {
-    // The green screen reads the clip's own colours, so it comes before every
-    // look. Masks come last: a blur must not eat into their edge.
-    const source = this.cutOut(image, effects.filter((e) => e.type === "chromaKey"));
-    const masks = effects.filter((e) => e.type === "mask");
+    // The green screen and the cutout read the clip's own colours, so they come
+    // before every look. Masks come last: a blur must not eat into their edge.
+    // On a cutout they choose the subject instead.
+    const keyed = this.keyOut(image, effects.filter((e) => e.type === "chromaKey"));
+    const cutout = effects.find((e) => e.type === "cutout");
+    const shapes = effects.filter((e) => e.type === "mask").map((e) => e.params as unknown as MaskParams);
+    const source = cutout ? await drawCutout(keyed, cutout.params as Partial<CutoutParams>, shapes) : keyed;
+    const masks = cutout ? [] : shapes;
 
     const cssFilters: string[] = [];
     const pixelEffects: Effect[] = [];
 
     // Categorize effects: CSS-compatible vs pixel-level
     for (const effect of effects) {
-      if (effect.type === "chromaKey" || effect.type === "mask") continue;
+      if (effect.type === "chromaKey" || effect.type === "mask" || effect.type === "cutout") continue;
       const params = effect.params as Record<string, number>;
       const spreads = isCurrentLook(params) && (effect.type === "blur" || effect.type in LIGHT);
       if (spreads) {
@@ -1011,7 +1017,7 @@ export class VideoEffectsEngine {
     }
 
     if (masks.length > 0) {
-      applyMasks(ctx, canvas.width, canvas.height, masks.map((e) => e.params as unknown as MaskParams));
+      applyMasks(ctx, canvas.width, canvas.height, masks);
     }
 
     const result = await createImageBitmap(canvas);
@@ -1020,7 +1026,7 @@ export class VideoEffectsEngine {
     return result;
   }
 
-  private cutOut(image: ImageBitmap, keys: Effect[]): ImageBitmap | OffscreenCanvas {
+  private keyOut(image: ImageBitmap, keys: Effect[]): ImageBitmap | OffscreenCanvas {
     if (keys.length === 0) return image;
     const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d", { willReadFrequently: true })!;
     ctx.drawImage(image, 0, 0);
@@ -1320,6 +1326,7 @@ export class VideoEffectsEngine {
       "grain",
       "chromaKey",
       "mask",
+      "cutout",
       "temperature",
       "tint",
       "tonal",

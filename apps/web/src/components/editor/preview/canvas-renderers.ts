@@ -4,14 +4,13 @@ import {
   type ShapeClip,
   type SVGClip,
   type StickerClip,
-  getBackgroundRemovalEngine,
   type Keyframe,
   type EmphasisAnimation,
   renderCaptionWordHighlight,
   wrapTextToWidth,
 } from "@openreel/core";
 import {
-  animateTransform, blendOpacityOf, drawBlended, drawGraphic, drawPicture, emphasisAt, graphicPose, hasEffectKeyframes, svgUrl,
+  animateTransform, blendOpacityOf, drawBlended, drawGraphic, drawPicture, emphasisAt, graphicPose, hasEffectKeyframes, paintOrder, svgUrl, type Clip,
 } from "@openreel/core";
 import * as THREE from "three";
 
@@ -493,6 +492,7 @@ export interface CompositorClip {
   emphasisAnimation?: EmphasisAnimation;
   blendMode?: string;
   blendOpacity?: number;
+  effects?: Clip["effects"];
 }
 export interface CompositorTrack {
   id: string;
@@ -517,8 +517,6 @@ export interface CompositeOpts {
   getSourceMediaTime?: (clip: CompositorClip, clipLocalTime: number) => number;
 }
 
-const overlayRank = (t: string): number => (t === "text" || t === "graphics" ? 1 : 0);
-
 export const compositeTracksToCtx = (
   ctx: CanvasRenderingContext2D,
   opts: CompositeOpts,
@@ -528,22 +526,7 @@ export const compositeTracksToCtx = (
     frameProvider, textClips, shapeClips, getSourceMediaTime,
   } = opts;
 
-  const renderable = tracks
-    .map((track, originalIndex) => ({ track, originalIndex }))
-    .filter(
-      ({ track }) =>
-        (track.type === "video" ||
-          track.type === "image" ||
-          track.type === "text" ||
-          track.type === "graphics") &&
-        !track.hidden,
-    )
-    .sort((a, b) => {
-      const d = overlayRank(a.track.type) - overlayRank(b.track.type);
-      return d !== 0 ? d : b.originalIndex - a.originalIndex;
-    });
-
-  for (const { track } of renderable) {
+  for (const track of paintOrder(tracks, time)) {
     if (track.type === "video" || track.type === "image") {
       for (const clip of track.clips) {
         if (!(time >= clip.startTime && time < clip.startTime + clip.duration)) continue;
@@ -602,24 +585,6 @@ export const applyEffectsToFrame = async (
 ): Promise<ImageBitmap> => {
   try {
     let processedFrame = frame;
-
-    const bgEngine = getBackgroundRemovalEngine();
-    if (bgEngine && bgEngine.isInitialized()) {
-      const settings = bgEngine.getSettings(clipId);
-      if (settings.enabled) {
-        try {
-          const bgResult = await bgEngine.processFrame(
-            clipId,
-            processedFrame,
-            processedFrame.width,
-            processedFrame.height,
-          );
-          if (bgResult && bgResult.width > 0 && bgResult.height > 0) {
-            processedFrame = bgResult;
-          }
-        } catch {}
-      }
-    }
 
     const effectsBridge = getEffectsBridge();
     const isInit = effectsBridge.isInitialized();

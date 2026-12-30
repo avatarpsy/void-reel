@@ -13,6 +13,7 @@
  */
 import type { Effect, Keyframe } from "../types/timeline";
 import { keyframeEngine } from "./keyframe-engine";
+import { placeCutouts } from "./cutout";
 import { placeMasks } from "./picture-effects";
 import { currentLook } from "./picture-looks";
 
@@ -28,10 +29,10 @@ export function animateEffects(
   baseEffects: Effect[],
   keyframes: Keyframe[],
   localTime: number,
-  /** The moment of the source on screen: moving masks are tied to it. */
+  /** The moment of the source on screen: moving masks and cutouts are tied to it. */
   sourceTime?: number,
 ): Effect[] {
-  if (sourceTime !== undefined) baseEffects = placeMasks(baseEffects, sourceTime);
+  if (sourceTime !== undefined) baseEffects = placeCutouts(placeMasks(baseEffects, sourceTime), clipId, sourceTime);
   if (keyframes.length === 0) {
     return baseEffects;
   }
