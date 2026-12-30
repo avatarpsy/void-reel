@@ -3,6 +3,8 @@
  * pixel, 255 = subject.
  */
 
+import type { CutoutBox, CutoutSight } from "@openreel/core/types/project";
+
 /** Longest side of the small pictures `Steady` compares. */
 export const SMALL_SIDE = 640;
 /** Frames on each side that `Steady` looks at, so it answers this many late. */
@@ -58,6 +60,44 @@ export function tidy(a: Uint8Array, w: number, h: number, chosen?: Uint8Array): 
     }
   }
   for (const p of drop) a[p] = 0;
+}
+
+/** Longest side `sight` looks at. */
+const LOOK = 256;
+
+/** The separate parts of a matte, and the closed holes of at least 4% of the subject. */
+export function sight(a: Uint8Array, w: number, h: number): Pick<CutoutSight, "parts" | "holes"> {
+  const s = Math.min(1, LOOK / Math.max(w, h));
+  const W = Math.max(1, Math.round(w * s)), H = Math.max(1, Math.round(h * s));
+  // One subject pixel fills its cell, or the thin rim of a screen would leak.
+  const solid = new Uint8Array(W * H);
+  for (let p = 0, y = 0; y < h; y++) {
+    const row = Math.min(H - 1, ((y * H) / h) | 0) * W;
+    for (let x = 0; x < w; x++, p++) if (a[p] > 127) solid[row + Math.min(W - 1, ((x * W) / w) | 0)] = 1;
+  }
+  const subject = solid.reduce((n, v) => n + v, 0);
+  const seen = new Uint8Array(W * H);
+  const parts: Array<{ size: number; box: CutoutBox }> = [], holes: typeof parts = [];
+  for (let from = 0; from < seen.length; from++) {
+    if (seen[from]) continue;
+    const kind = solid[from], stack = [from];
+    let size = 0, left = W, right = 0, top = H, bottom = 0;
+    seen[from] = 1;
+    while (stack.length) {
+      const p = stack.pop()!, x = p % W, y = (p / W) | 0;
+      size++;
+      left = Math.min(left, x); right = Math.max(right, x);
+      top = Math.min(top, y); bottom = Math.max(bottom, y);
+      for (const [ok, q] of [[x > 0, p - 1], [x < W - 1, p + 1], [y > 0, p - W], [y < H - 1, p + W]] as const) {
+        if (ok && !seen[q] && solid[q] === kind) { seen[q] = 1; stack.push(q); }
+      }
+    }
+    const found = { size, box: { x: (left + right + 1) / 2 / W, y: (top + bottom + 1) / 2 / H, width: (right - left + 1) / W, height: (bottom - top + 1) / H } };
+    if (kind) parts.push(found);
+    else if (left > 0 && top > 0 && right < W - 1 && bottom < H - 1 && size >= 0.04 * subject) holes.push(found);
+  }
+  const boxes = (list: typeof parts, least: number) => list.filter((f) => f.size >= least).sort((x, y) => y.size - x.size).map((f) => f.box);
+  return { parts: boxes(parts, Math.max(4, 0.01 * subject)), holes: boxes(holes, 0) };
 }
 
 export interface MatteFrame {

@@ -1,7 +1,8 @@
 /** How a cut out subject is painted, given its matte. Video editor and picture editor share it. */
 import { applyMasks, type MaskParams } from "./picture-effects";
 
-export type CutoutMode = "transparent" | "blur" | "color" | "image";
+/** "original": the clip keeps its own background, for a subject in front of titles. */
+export type CutoutMode = "original" | "transparent" | "blur" | "color" | "image";
 
 export interface CutoutParams {
   /** Media item with the matte. */
@@ -16,8 +17,8 @@ export interface CutoutParams {
   edgeBlur: number;
   /** 0..1. 0.5 is the edge as found, more cuts closer, less keeps more. */
   threshold: number;
-  /** The subject stands in front of the titles and graphics on tracks below it (`paintOrder`). */
-  inFront?: boolean;
+  /** The subject stands in front of the titles and graphics: all of them, or those of one track (`paintOrder`). */
+  inFront?: boolean | string;
 }
 
 export const CUTOUT_DEFAULTS = { mode: "transparent" as CutoutMode, blurAmount: 15, backgroundColor: "#00ff00", edgeBlur: 0, threshold: 0.5 };
@@ -39,6 +40,13 @@ export function paintCutout(
 
   const subject = shaded(picture, matte, edgeBlur * unit, threshold);
   if (masks.length) applyMasks(subject, width, height, masks);
+  const kept = masks.filter((m) => m.keep);
+  if (kept.length) {
+    const back = new OffscreenCanvas(width, height).getContext("2d")!;
+    back.drawImage(picture, 0, 0);
+    applyMasks(back, width, height, kept.map((m) => ({ ...m, keep: false, inverted: false })));
+    subject.drawImage(back.canvas, 0, 0);
+  }
   if (mode === "transparent") return subject.canvas;
 
   const out = new OffscreenCanvas(width, height).getContext("2d")!;

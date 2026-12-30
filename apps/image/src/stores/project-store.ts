@@ -1232,7 +1232,8 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         if (!before) { get().addAsset(newAsset); return; } // no prior pixels → plain add
         const cmd = new UpdateAssetCommand(
           assetId,
-          JSON.stringify(newAsset),
+          // Painted by hand: repainting the cutout from its source would lose that.
+          JSON.stringify({ ...newAsset, cutout: undefined }),
           JSON.stringify(before),
           description ?? 'Edit pixels',
         );

@@ -6,6 +6,7 @@ import { validateSurfaceConfig } from "../agent/inspector-surfaces/validate-conf
 import { useEngineStore } from "../stores/engine-store";
 import { projectSnapshotForSave, useProjectStore } from "../stores/project-store";
 import { asUndoStep } from "./clip-engine-state";
+import { backgroundRemovalOf, setBackgroundRemoval } from "./background-removal";
 import { greenScreenOf, masksOf, setGreenScreen, toClipFrame, updateMask } from "./picture-tools";
 
 const st = () => useProjectStore.getState();
@@ -124,5 +125,49 @@ describe("pointing at the picture", () => {
     // 607.5 px wide in the middle of 1920: its left edge is at 656.25.
     expect(at(656.25 / 1920, 0).x).toBeCloseTo(0);
     expect(at(656.25 / 1920, 0).y).toBeCloseTo(0);
+  });
+});
+
+describe("background removal", () => {
+  const box = (x: number, y: number) => ({ x, y, width: 0.2, height: 0.3 });
+
+  it("says what is kept and where a hole is, until an area kept by hand covers it", async () => {
+    const cutout = { of: "m", from: 2, to: 6, kept: 0.3, jumps: [], empty: [], masks: "[]", seen: [
+      { time: 1, parts: [box(0.1, 0.1)], holes: [] },
+      { time: 2, parts: [box(0.3, 0.5), box(0.7, 0.5)], holes: [box(0.3, 0.5)] },
+      { time: 3, parts: [box(0.3, 0.5), box(0.7, 0.5)], holes: [box(0.3, 0.5)] },
+      { time: 4, parts: [box(0.3, 0.5)], holes: [] },
+    ] };
+    useProjectStore.setState((s) => ({ project: { ...s.project, mediaLibrary: { items: [...s.project.mediaLibrary.items, { id: "matte", name: "c", type: "video", metadata: { cutout } } as never] } } }));
+    st().addVideoEffect("a", "cutout", { matteId: "matte" });
+
+    const found = backgroundRemovalOf("a")!;
+    expect(found.parts).toMatch(/^at 0\.0 s 2 separate parts at x 0\.30, .*; at 2\.0 s one part/);
+    expect(found.notes).toEqual([expect.stringMatching(/closed hole .* x 0\.30, y 0\.50, .* Seen at 0\.0 s, 1\.0 s/)]);
+
+    expect((await mask({ keep: true, inverted: true, width: 0.3 })).error).toMatch(/^keep: not together/);
+    expect((await mask({ keep: true, x: 0.3, width: 0.3, height: 0.4 })).ok).toBe(true);
+    // Neither the hole nor "run it again": the matte does not depend on this mask.
+    expect(backgroundRemovalOf("a")!.notes).toEqual([]);
+    expect((await mask({ op: "update", inverted: true })).ok).toBe(true);
+    expect(masksOf("a")[0]).toMatchObject({ inverted: true, keep: false });
+    expect(backgroundRemovalOf("a")!.notes.join()).toMatch(/masks changed/);
+  });
+
+  it("puts the subject in front of titles in one undo step, and reads it back", async () => {
+    const cutout = { of: "m", from: 2, to: 6, kept: 0.3, jumps: [], empty: [], masks: "[]" };
+    useProjectStore.setState((s) => ({ project: { ...s.project, mediaLibrary: { items: [...s.project.mediaLibrary.items, { id: "matte", name: "c", type: "video", metadata: { cutout } } as never] } } }));
+    const s = getSurface("background-removal")!;
+    const target = resolveTargetClips(st().project, s, { clipIds: ["a"] })[0], ctx = { project: st().project, store: st() as never };
+    // The matte is there already, so nothing has to run.
+    expect((await s.apply(target, { inFront: true }, ctx)).ok).toBe(true);
+    expect(s.read!(target, ctx)).toMatchObject({ on: true, inFront: true, background: "original" });
+    await s.apply(target, { background: "blur" }, ctx);
+    await new Promise((r) => setTimeout(r, 600));
+    asUndoStep("a", "Background removal", () => setBackgroundRemoval("a", { inFront: false }));
+    expect(s.read!(target, ctx)).toMatchObject({ inFront: false, background: "blur" });
+    await st().undo();
+    expect(s.read!(target, ctx)).toMatchObject({ inFront: true, background: "blur" });
+    expect((await s.apply(target, { frontOfTrackId: "nope" }, ctx)).error).toMatch(/^frontOfTrackId: no text or graphics track "nope"/);
   });
 });

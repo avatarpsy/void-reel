@@ -64,13 +64,21 @@ registerImageRpc('voidspace:img-remove-background', async (msg: any) => {
     );
   }
 
+  // An area brought back (a dark screen the cutout lost) or taken away, 0-1 of the picture.
+  const { area } = msg ?? {};
+  const box = area && !area.points ? [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([i, j]) => ({ x: area.x + (i * area.width) / 2, y: area.y + (j * area.height) / 2 })) : area?.points;
+  if (area && (typeof area.keep !== 'boolean' || box.length < 3 || box.some((p: any) => !Number.isFinite(p.x) || !Number.isFinite(p.y)))) {
+    return fail('bad_area', 'area: give {keep: true or false, points: [{x, y}, ...] at least 3} or {keep, x, y, width, height}, all 0-1 of the picture, x and y the centre.');
+  }
+
   const r = await removeLayerBackground(layerId, {
+    area: area && { keep: area.keep, points: box, feather: Number(area.feather) || 0 },
     mode: msg?.mode,
     backgroundColor: msg?.backgroundColor,
     blurAmount: msg?.blurAmount,
   });
   if (!r.ok) return fail(r.reason ?? 'failed', r.message ?? 'Background removal failed.');
-  return { ok: true, layerId: r.layerId, assetId: r.assetId };
+  return { ok: true, layerId: r.layerId, assetId: r.assetId, message: `${r.found} Look at the picture before you go on: is this the subject, whole, and nothing else?` };
 });
 
 // ── Image adjustments / effects (local, free, undoable) ─────────────────────

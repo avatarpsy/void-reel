@@ -4,7 +4,8 @@
  * memory back; cancelling ends it at once.
  */
 import type { MaskParams } from "@openreel/core/video/picture-effects";
-import { MODEL } from "./model";
+import type { CutoutBox, CutoutSight } from "@openreel/core/types/project";
+import { MODEL, modelHere } from "./model";
 
 export { MODEL } from "./model";
 
@@ -22,6 +23,8 @@ export interface Cutout {
   jumps: number[];
   /** Source seconds of the frames where no subject was found. */
   empty: number[];
+  /** What is kept, once a second. */
+  seen: CutoutSight[];
 }
 
 export type CutoutRequest =
@@ -76,6 +79,20 @@ function run(request: CutoutRequest, { onProgress, confirm, signal }: CutoutOpti
 }
 
 const modelUrl = (base: string) => `${base}models/${MODEL.file}`;
+
+/** Whether this device has the model already; the first use downloads `MODEL.firstUse`. */
+export const cutoutIsHere = (base: string) => modelHere(modelUrl(base));
+
+const at = (b: CutoutBox) => `x ${b.x.toFixed(2)}, y ${b.y.toFixed(2)}, width ${b.width.toFixed(2)}, height ${b.height.toFixed(2)}`;
+
+/** The parts that are kept, by place, so a frame can be checked against it. */
+export function partsInWords({ parts }: Pick<CutoutSight, "parts">): string {
+  if (!parts.length) return "nothing";
+  return `${parts.length === 1 ? "one part" : `${parts.length} separate parts`} at ${parts.slice(0, 4).map(at).join(" and at ")}`;
+}
+
+export const holeInWords = (hole: CutoutBox) =>
+  `There is a closed hole in the subject at ${at(hole)}. A gap you can see through is right; a dark screen or panel is not: bring that area back with keep.`;
 
 export function cutOutVideo(base: string, video: Blob, from: number, to: number, options: CutoutOptions = {}): Promise<Cutout> {
   return run({ kind: "video", model: modelUrl(base), video, from, to, masks: options.masks ?? [] }, options, []);

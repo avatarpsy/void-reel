@@ -354,6 +354,25 @@ export interface Artboard {
   notes?: string;
 }
 
+/** An area of a picture chosen by hand, 0..1 of its width and height. */
+export interface CutoutArea {
+  /** true brings the area back, false takes it away. */
+  keep: boolean;
+  points: Array<{ x: number; y: number }>;
+  /** Width of the soft edge, 0..1 of the picture's shorter side. */
+  feather: number;
+}
+
+/** How a picture lost its background, so an area can be changed afterwards. */
+export interface AssetCutout {
+  /** The asset with the whole picture. */
+  of: string;
+  mode: 'transparent' | 'color' | 'blur';
+  backgroundColor?: string;
+  blurAmount?: number;
+  areas: CutoutArea[];
+}
+
 export interface MediaAsset {
   id: string;
   name: string;
@@ -365,6 +384,7 @@ export interface MediaAsset {
   thumbnailUrl: string;
   dataUrl?: string;
   blobUrl?: string;
+  cutout?: AssetCutout;
 }
 
 /**

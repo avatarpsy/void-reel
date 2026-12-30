@@ -1,4 +1,4 @@
-import { paintOrder } from "./paint-order";
+import { paintOrder, paintsTwice } from "./paint-order";
 import { followScreenColours } from "../media/source-colour";
 import { emphasisAt } from "../animation/emphasis";
 import type {
@@ -624,7 +624,8 @@ export class VideoEngine {
     ctx.fillStyle = "#000000";
     ctx.fillRect(0, 0, width, height);
 
-    for (const track of paintOrder(timeline.tracks, time)) {
+    const blended = new Set<string>();
+    for (const { track, subject } of paintOrder(timeline.tracks, time)) {
       if (track.type === "video" || track.type === "image") {
         /**
          * CLIP-TO-CLIP TRANSITIONS, BEFORE THE CLIPS THEMSELVES.
@@ -636,13 +637,14 @@ export class VideoEngine {
          * on failure it returns an empty set, so the two clips fall through and
          * play as a hard cut rather than leaving a hole.
          */
-        const transitioned = await this.renderActiveTransition(
+        if (!subject) for (const id of await this.renderActiveTransition(
           track, time, project, width, height, ctx,
-        );
+        )) blended.add(id);
         const clips = this.getClipsAtTime(track, time);
         for (const clip of clips) {
-          if (transitioned.has(clip.id)) continue;
+          if (blended.has(clip.id) || (subject && !paintsTwice(clip))) continue;
           const clipInfo = this.createClipRenderInfo(clip, time);
+          if (subject) clipInfo.effects = clipInfo.effects.map((e) => (e.type === "cutout" ? { ...e, params: { ...e.params, subject } } : e));
 
           /**
            * ── WHERE THE PICTURE COMES FROM: A FILE, OR A SEQUENCE ───────────

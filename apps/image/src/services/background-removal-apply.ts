@@ -12,12 +12,15 @@
 
 import { useProjectStore } from '../stores/project-store';
 import { removeBackground, type BackgroundMode } from './background-removal-service';
-import type { ImageLayer } from '../types/project';
+import type { CutoutArea, ImageLayer, Project } from '../types/project';
+import type { Selection } from '../types/selection';
 
 export interface RemoveBackgroundOptions {
   mode?: BackgroundMode;
   backgroundColor?: string;
   blurAmount?: number;
+  /** One more area to bring back or take away. The earlier ones stay. */
+  area?: CutoutArea;
   onProgress?: (pct: number) => void;
 }
 
@@ -27,6 +30,24 @@ export interface RemoveBackgroundResult {
   message?: string;
   layerId?: string;
   assetId?: string;
+  /** What was kept, and what to look at. */
+  found?: string;
+}
+
+/** A selection as an area of the layer's own picture, or null when it has none or is inverted. */
+export function areaOf(layer: ImageLayer, project: Project, selection: Selection | null, keep: boolean): CutoutArea | null {
+  const asset = project.assets[layer.sourceId];
+  if (!asset || !selection || selection.inverted || selection.path.length < 3) return null;
+  const { x, y, width, height, rotation, scaleX, scaleY } = layer.transform;
+  const crop = layer.cropRect ?? { x: 0, y: 0, width: asset.width, height: asset.height };
+  const turn = (-rotation * Math.PI) / 180;
+  const points = selection.path.map((p) => {
+    const dx = p.x - (x + width / 2), dy = p.y - (y + height / 2);
+    const u = (dx * Math.cos(turn) - dy * Math.sin(turn)) / (width * scaleX * (layer.flipHorizontal ? -1 : 1)) + 0.5;
+    const v = (dx * Math.sin(turn) + dy * Math.cos(turn)) / (height * scaleY * (layer.flipVertical ? -1 : 1)) + 0.5;
+    return { x: (crop.x + u * crop.width) / asset.width, y: (crop.y + v * crop.height) / asset.height };
+  });
+  return { keep, points, feather: selection.feather / Math.min(width, height) };
 }
 
 /**
@@ -34,7 +55,8 @@ export interface RemoveBackgroundResult {
  *
  * The new pixels land as a NEW asset and the layer is repointed at it, so the
  * original bytes survive in the project and undo is a plain layer patch rather
- * than an attempt to reverse a destructive pixel edit.
+ * than an attempt to reverse a destructive pixel edit. A second run on the same
+ * layer starts from those original bytes again.
  *
  * Registration + repoint happen in ONE transaction: undo must not leave the
  * cut-out asset orphaned in the Assets panel.
@@ -56,26 +78,29 @@ export async function removeLayerBackground(
     };
   }
 
-  const asset = project.assets[layer.sourceId];
+  const shown = project.assets[layer.sourceId];
+  const before = shown?.cutout && project.assets[shown.cutout.of]?.dataUrl ? shown.cutout : undefined;
+  if (opts.area && !before) {
+    return { ok: false, reason: 'no_cutout', message: 'Remove the background first, then choose an area to keep or remove.' };
+  }
+  const asset = before ? project.assets[before.of] : shown;
+  const look = {
+    mode: opts.mode ?? before?.mode ?? 'transparent',
+    backgroundColor: opts.backgroundColor ?? before?.backgroundColor,
+    blurAmount: opts.blurAmount ?? before?.blurAmount,
+    areas: [...(before?.areas ?? []), ...(opts.area ? [opts.area] : [])],
+  };
   const source = asset?.dataUrl || asset?.thumbnailUrl;
   if (!source) {
     return { ok: false, reason: 'no_pixels', message: 'That layer has no image data to process.' };
   }
 
-  let resultDataUrl: string;
+  let resultDataUrl: string, found: string;
   try {
     // The heavy part, deliberately OUTSIDE the transaction: a transaction must
     // stay synchronous to commit as one atomic step, and model inference has no
     // business inside an undo entry.
-    resultDataUrl = await removeBackground(
-      source,
-      {
-        mode: opts.mode ?? 'transparent',
-        backgroundColor: opts.backgroundColor,
-        blurAmount: opts.blurAmount,
-      },
-      opts.onProgress,
-    );
+    ({ png: resultDataUrl, found } = await removeBackground(source, look, opts.onProgress));
   } catch (e: any) {
     return {
       ok: false,
@@ -96,9 +121,10 @@ export async function removeLayerBackground(
       height: asset.height,
       thumbnailUrl: resultDataUrl,
       dataUrl: resultDataUrl,
+      cutout: { of: asset.id, ...look },
     });
     useProjectStore.getState().updateLayer<ImageLayer>(layerId, { sourceId: newAssetId });
   });
 
-  return { ok: true, layerId, assetId: newAssetId };
+  return { ok: true, layerId, assetId: newAssetId, found };
 }

@@ -9,6 +9,7 @@ import {
   EyeOff,
   ChevronDown,
   ChevronRight,
+  Check,
   Copy,
   RefreshCw,
   type LucideIcon,
@@ -121,7 +122,7 @@ const MaskItem: React.FC<{
         <button
           onClick={(e) => {
             e.stopPropagation();
-            onChange({ inverted: !mask.inverted });
+            onChange({ inverted: !mask.inverted, ...(mask.keep ? { keep: false } : {}) });
           }}
           className={`p-1 rounded transition-colors ${
             mask.inverted
@@ -185,7 +186,7 @@ const MaskItem: React.FC<{
 
           <div className="flex items-center gap-2 pt-2 border-t border-border">
             <button
-              onClick={() => onChange({ inverted: !mask.inverted })}
+              onClick={() => onChange({ inverted: !mask.inverted, ...(mask.keep ? { keep: false } : {}) })}
               className={`flex-1 flex items-center justify-center gap-1 py-1.5 text-[9px] rounded transition-colors ${
                 mask.inverted
                   ? "bg-amber-500/20 text-amber-400"
@@ -194,6 +195,19 @@ const MaskItem: React.FC<{
             >
               {mask.inverted ? <EyeOff size={10} /> : <Eye size={10} />}
               {mask.inverted ? "Inverted" : "Invert"}
+            </button>
+            <button
+              onClick={() => onChange({ keep: !mask.keep, inverted: false })}
+              aria-pressed={!!mask.keep}
+              title="Never hide this area: brings it back where background removal or an inverted mask took it"
+              className={`flex-1 flex items-center justify-center gap-1 py-1.5 text-[9px] rounded transition-colors ${
+                mask.keep
+                  ? "bg-primary/20 text-primary"
+                  : "bg-background-secondary text-text-secondary hover:text-text-primary"
+              }`}
+            >
+              <Check size={10} />
+              Keep area
             </button>
             <span className="text-[8px] text-text-muted">
               {mask.motion?.length

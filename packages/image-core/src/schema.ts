@@ -453,6 +453,13 @@ const MediaAssetSchema = z.object({
   thumbnailUrl: z.string(),
   dataUrl: z.string().optional(),
   blobUrl: z.string().optional(),
+  cutout: z.object({
+    of: z.string(),
+    mode: z.enum(['transparent', 'color', 'blur']),
+    backgroundColor: z.string().optional(),
+    blurAmount: z.number().optional(),
+    areas: z.array(z.object({ keep: z.boolean(), points: z.array(z.object({ x: z.number(), y: z.number() })), feather: z.number() })),
+  }).optional(),
 });
 
 const ExportArtboardFilterSchema = z.object({

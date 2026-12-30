@@ -1,5 +1,6 @@
 import type { TransitionType } from "./effects";
 import type { EmphasisAnimation } from "../graphics/types";
+import { paintsTwice } from "../video/paint-order";
 
 export interface Timeline {
   readonly tracks: Track[];
@@ -145,9 +146,9 @@ export function compoundIdOfClip(
 export const ADJUSTMENT_MEDIA_ID = "adjustment";
 export const isAdjustmentClip = (clip: { mediaId?: string }): boolean => clip.mediaId === ADJUSTMENT_MEDIA_ID;
 
-/** Its picture is made from the project, not from a file, so only the full renderer can draw it. */
-export const needsFullRender = (clip: Parameters<typeof compoundIdOfClip>[0]): boolean =>
-  isAdjustmentClip(clip) || !!compoundIdOfClip(clip);
+/** Its picture is made from the project or painted twice, so only the full renderer can draw it. */
+export const needsFullRender = (clip: Parameters<typeof compoundIdOfClip>[0] & Partial<Pick<Clip, "effects">>): boolean =>
+  isAdjustmentClip(clip) || !!compoundIdOfClip(clip) || paintsTwice(clip);
 
 export interface Clip {
   readonly id: string;

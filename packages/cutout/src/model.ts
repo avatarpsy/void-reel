@@ -7,24 +7,41 @@ export const MODEL = {
   file: "cutout-b3a6ae17.onnx",
   bytes: 99_527_062,
   sha256: "b3a6ae17745eb55be17686f8b4d37499188abc299fe4cba94d61eabea4de1753",
+  /** What a device downloads the first time: this file and the runtime. */
+  firstUse: "about 125 MB",
   /** The picture goes in at this size, whatever its shape. */
   side: 1024,
 };
 
 const SHELF = "cutout-model";
+/** Null where the browser keeps nothing for the page, as in a private window. */
+const openShelf = async (): Promise<Cache | null> => {
+  try {
+    return await caches.open(SHELF);
+  } catch {
+    return null;
+  }
+};
+
+/** Whether the first download is behind this device. */
+export const modelHere = async (url: string): Promise<boolean> =>
+  !!(await (await openShelf())?.match(url));
+
+const broken = () => new Error("The background removal model could not be downloaded. Check the connection and try again.");
 
 export async function loadModel(url: string, onProgress: (done: number) => void): Promise<ArrayBuffer> {
-  const shelf = await caches.open(SHELF).catch(() => null);
+  const shelf = await openShelf();
   const kept = await shelf?.match(url);
   if (kept) return kept.arrayBuffer();
 
-  const response = await fetch(url).catch(() => null);
-  if (!response?.ok || !response.body) throw new Error("The background removal model could not be downloaded. Check the connection and try again.");
+  // Past the browser's own cache: the shelf keeps it, and a bad copy must not come back on the next try.
+  const response = await fetch(url, { cache: "no-store" }).catch(() => null);
+  if (!response?.ok || !response.body) throw broken();
   const bytes = new Uint8Array(MODEL.bytes);
   let at = 0;
   const reader = response.body.getReader();
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await reader.read().catch(() => { throw broken(); });
     if (done) break;
     if (at + value.length > bytes.length) { at = Infinity; break; }
     bytes.set(value, at);

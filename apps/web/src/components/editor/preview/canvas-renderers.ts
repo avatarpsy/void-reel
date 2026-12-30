@@ -392,7 +392,7 @@ export const compositeTracksToCtx = (
     frameProvider, textClips, shapeClips, getSourceMediaTime,
   } = opts;
 
-  for (const track of paintOrder(tracks, time)) {
+  for (const { track } of paintOrder(tracks, time)) {
     if (track.type === "video" || track.type === "image") {
       for (const clip of track.clips) {
         if (!(time >= clip.startTime && time < clip.startTime + clip.duration)) continue;

@@ -8,8 +8,10 @@ it('saves current and hidden artwork without carrying discarded render assets or
     hidden: { type: 'image', sourceId: 'reference', visible: false },
     text: { type: 'text', content: 'Editable headline' },
   }, assets: { current: { dataUrl: 'pixels' }, reference: { dataUrl: 'reference pixels' }, discarded: { dataUrl: 'old large render' } } } as unknown as Project;
+  project.assets.current!.cutout = { of: 'whole', mode: 'transparent', areas: [] };
+  project.assets.whole = { dataUrl: 'before the cutout' } as never;
   const saved = compactProjectDocument(project);
-  expect(Object.keys(saved.assets)).toEqual(['current', 'reference']);
+  expect(Object.keys(saved.assets)).toEqual(['current', 'reference', 'whole']);
   expect(saved.layers).toBe(project.layers);
-  expect(Object.keys(project.assets)).toEqual(['current', 'reference', 'discarded']);
+  expect(Object.keys(project.assets)).toEqual(['current', 'reference', 'discarded', 'whole']);
 });

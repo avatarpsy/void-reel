@@ -249,6 +249,23 @@ export interface MediaMetadata {
   readonly cutout?: CutoutRecord;
 }
 
+/** A part of the picture, 0..1, `x` and `y` its centre: what a mask takes. */
+export interface CutoutBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** What a cutout keeps at one moment of the source. */
+export interface CutoutSight {
+  readonly time: number;
+  /** Its separate parts, largest first. */
+  readonly parts: readonly CutoutBox[];
+  /** Large closed holes in them: see-through gaps, or a mistake such as a dark screen. */
+  readonly holes: readonly CutoutBox[];
+}
+
 /** What a background removal was made of and what it found. Seconds are the source's. */
 export interface CutoutRecord {
   /** The media item that was cut out. */
@@ -261,6 +278,8 @@ export interface CutoutRecord {
   readonly jumps: readonly number[];
   /** Where no subject was found. */
   readonly empty: readonly number[];
+  /** What is kept, once a second. Older cutouts have none. */
+  readonly seen?: readonly CutoutSight[];
   /** The masks that chose the subject. */
   readonly masks: string;
 }

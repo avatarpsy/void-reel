@@ -16,6 +16,8 @@ export * from "./cutout-paint";
 export interface CutoutMoment {
   clipId?: string;
   sourceTime?: number;
+  /** This is the second painting of the clip (`paintsTwice`). */
+  subject?: boolean;
 }
 
 type MediaSource = (mediaId: string) => { item: MediaItem; bytes: () => Promise<Blob | null> } | null;
@@ -89,8 +91,10 @@ export async function drawCutout(
   params: Partial<CutoutParams> & CutoutMoment,
   masks: MaskParams[],
 ): Promise<ImageBitmap | OffscreenCanvas> {
+  if (params.mode === "original" && !params.subject) return picture;
   const matte = await matteAt(params);
-  if (!matte) return picture;
+  if (!matte) return params.subject ? new OffscreenCanvas(picture.width, picture.height) : picture;
+  if (params.subject) return paintCutout(picture, matte, { ...params, mode: "transparent" }, masks);
   const behind = params.mode === "image" && params.backgroundImageId ? await pictureOf(params.backgroundImageId) : null;
   return paintCutout(picture, matte, params, masks, behind);
 }

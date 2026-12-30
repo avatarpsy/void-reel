@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Wand2, Loader2 } from 'lucide-react';
 import { Slider } from '@openreel/ui';
 import { useProjectStore } from '../../../stores/project-store';
-import type { ImageLayer } from '../../../types/project';
-import { BackgroundMode, DEFAULT_OPTIONS } from '../../../services/background-removal-service';
-import { removeLayerBackground } from '../../../services/background-removal-apply';
+import type { CutoutArea, ImageLayer } from '../../../types/project';
+import { useSelectionStore } from '../../../stores/selection-store';
+import { BackgroundMode, DEFAULT_OPTIONS, firstUse } from '../../../services/background-removal-service';
+import { areaOf, removeLayerBackground } from '../../../services/background-removal-apply';
 
 interface Props {
   layer: ImageLayer;
@@ -15,13 +16,24 @@ export function BackgroundRemovalSection({ layer }: Props) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState('');
+  const [found, setFound] = useState({ assetId: '', text: '' });
+  const [first, setFirst] = useState('');
+  const selection = useSelectionStore((s) => s.active);
   const [mode, setMode] = useState<BackgroundMode>('transparent');
   const [backgroundColor, setBackgroundColor] = useState(DEFAULT_OPTIONS.backgroundColor!);
   const [blurAmount, setBlurAmount] = useState(DEFAULT_OPTIONS.blurAmount!);
 
   const asset = project?.assets[layer.sourceId];
 
-  const handleRemoveBackground = async () => {
+  useEffect(() => { void firstUse().then(setFirst); }, [isProcessing]);
+
+  const changeArea = (keep: boolean) => {
+    const area = project && areaOf(layer, project, selection, keep);
+    if (area) void run(area);
+    else setError('Draw around the area with a selection tool first.');
+  };
+
+  const run = async (area?: CutoutArea) => {
     if (!asset?.dataUrl && !asset?.thumbnailUrl) return;
 
     setIsProcessing(true);
@@ -33,12 +45,11 @@ export function BackgroundRemovalSection({ layer }: Props) {
       // the new asset and repoints the layer in ONE undoable step, which this
       // inline version did not.
       const r = await removeLayerBackground(layer.id, {
-        mode,
-        backgroundColor,
-        blurAmount,
+        ...(area ? { area } : { mode, backgroundColor, blurAmount }),
         onProgress: setProgress,
       });
       if (!r.ok) setError(r.message ?? 'Background removal failed.');
+      else setFound({ assetId: r.assetId!, text: r.found! });
     } finally {
       setIsProcessing(false);
       setProgress(0);
@@ -125,7 +136,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
         {error && <p className="text-[10px] text-destructive">{error}</p>}
 
         <button
-          onClick={handleRemoveBackground}
+          onClick={() => void run()}
           disabled={isProcessing}
           className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
@@ -142,8 +153,26 @@ export function BackgroundRemovalSection({ layer }: Props) {
           )}
         </button>
 
+        {asset?.cutout && (
+          <div className="grid grid-cols-2 gap-1">
+            {[true, false].map((keep) => (
+              <button
+                key={String(keep)}
+                onClick={() => changeArea(keep)}
+                disabled={isProcessing}
+                title={selection ? undefined : 'Draw around the area with a selection tool first'}
+                className="px-2 py-1.5 text-[10px] font-medium rounded transition-colors bg-background text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-50"
+              >
+                {keep ? 'Keep selected area' : 'Remove selected area'}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {found.assetId === layer.sourceId && <p className="text-[9px] text-muted-foreground">{found.text}</p>}
+
         <p className="text-[9px] text-muted-foreground text-center">
-          AI-powered background removal for any image
+          {first || 'AI-powered background removal for any image'}
         </p>
       </div>
     </div>

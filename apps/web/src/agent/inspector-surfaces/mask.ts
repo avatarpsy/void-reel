@@ -35,7 +35,7 @@ const say = (clip: Clip, { id, motion, points, drawn: _, ...m }: ClipMask) => ({
 export const surface: InspectorSurface<MaskConfig> = {
   name: "mask",
   description:
-    "Show only part of a clip, or hide part of it: rectangle, ellipse or polygon with a soft edge, still or moving along a path. Several masks on a clip add up; inverted ones cut away. What is hidden shows the track below.",
+    "Show only part of a clip, or hide part of it: rectangle, ellipse or polygon with a soft edge, still or moving along a path. Several masks on a clip add up; inverted ones cut away; one with keep true brings its area back when `background-removal` or an inverted mask took it, such as a dark screen. What is hidden shows the track below.",
   appliesTo: ["video", "image"],
   schema: {
     type: "object",
@@ -51,6 +51,7 @@ export const surface: InspectorSurface<MaskConfig> = {
       feather: n(0, 1, "Width of the soft edge, 1 = the picture's shorter side. 0.05 is soft."),
       expansion: n(-1, 1, "Grows (+) or shrinks (-) the shape, same measure as feather."),
       inverted: { type: "boolean", description: "true hides the shape and keeps the rest." },
+      keep: { type: "boolean", description: "true: this area is never hidden. Not together with inverted. With no background removal or other mask on the clip it changes nothing." },
       opacity: n(0, 1, "1 = full effect."),
       path: {
         type: "array", description: "Moves the mask: where it is at each moment. What a point leaves out stays as it was. [] stops it. It stays on the same picture when the clip is trimmed, split or sped up.",
@@ -76,6 +77,12 @@ export const surface: InspectorSurface<MaskConfig> = {
     const late = path?.find((p) => p.time > clip.duration + 0.05);
     if (late) return fail(`path: time ${late.time} is past the end of the clip (${clip.duration.toFixed(2)}s long). Times count from the start of the clip.`);
     if (given.shape === "polygon" && !points && !mask?.points) return fail("points: required for shape polygon, at least 3 corners like {x:0.2,y:0.3}");
+
+    if (given.keep && given.inverted) return fail("keep: not together with inverted true. keep brings the area back, inverted takes it away");
+    // Each of the two switches the other one off.
+    if (op === "add" && !given.keep) delete given.keep;
+    if (given.keep) given.inverted = false;
+    else if (given.inverted && mask?.keep) given.keep = false;
 
     const next: Partial<MaskParams> = { ...given, ...(points ? polygonMask(points) : {}) };
     if (path) {

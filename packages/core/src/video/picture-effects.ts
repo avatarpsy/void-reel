@@ -253,6 +253,8 @@ export interface MaskParams extends MaskPlace {
   expansion: number;
   /** Hides the shape instead of keeping it. */
   inverted: boolean;
+  /** Never lets the shape go: it comes back where background removal or an inverted mask took it. */
+  keep?: boolean;
   opacity: number;
   /** The mask's path, `t` in source seconds, earliest first. */
   motion?: Array<MaskPlace & { t: number }>;
@@ -299,6 +301,7 @@ export function placeMasks(effects: Effect[], sourceTime: number): Effect[] {
 /**
  * Keeps what the masks of a clip show. Masks add up; an inverted one takes its
  * shape away from the others, or from the whole picture when it is alone.
+ * One that keeps its shape has the last word.
  */
 export function applyMasks(
   ctx: OffscreenCanvasRenderingContext2D,
@@ -307,10 +310,12 @@ export function applyMasks(
   masks: MaskParams[],
 ): void {
   const matte = new OffscreenCanvas(width, height).getContext("2d")!;
-  const shown = masks.filter((m) => !m.inverted);
+  const kept = masks.filter((m) => m.keep);
+  const away = masks.filter((m) => m.inverted && !m.keep);
+  const shown = masks.filter((m) => !m.inverted && !m.keep);
   if (shown.length === 0) matte.fillRect(0, 0, width, height);
-  for (const mask of [...shown, ...masks.filter((m) => m.inverted)]) {
-    matte.globalCompositeOperation = mask.inverted ? "destination-out" : "source-over";
+  for (const mask of [...shown, ...away, ...kept]) {
+    matte.globalCompositeOperation = away.includes(mask) ? "destination-out" : "source-over";
     drawMask(matte, mask, width, height);
   }
   ctx.save();

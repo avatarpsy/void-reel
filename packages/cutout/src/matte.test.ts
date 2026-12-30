@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Steady, jumpBetween, tidy, type MatteFrame } from "./matte";
+import { Steady, jumpBetween, sight, tidy, type MatteFrame } from "./matte";
 
 const W = 40, H = 60;
 const block = (...boxes: Array<[number, number, number, number, number?]>) => {
@@ -52,4 +52,18 @@ it("jumpBetween tells another subject from one that moves", () => {
   expect(jumpBetween(f(a), f(b), W, H, steady.sw, steady.sh)).toBeGreaterThan(0.9);
   expect(jumpBetween(f(a), f(b, picture(steady, 3)), W, H, steady.sw, steady.sh)).toBeLessThan(0.5);
   expect(jumpBetween(f(a), f(a), W, H, steady.sw, steady.sh)).toBe(0);
+});
+
+describe("sight", () => {
+  it("names two people apart and a dark screen by its place, not a small gap", () => {
+    const a = block([2, 10, 16, 58], [22, 10, 38, 58], [25, 15, 35, 45, 0], [6, 20, 8, 22, 0]);
+    const { parts, holes } = sight(a, W, H);
+    expect(parts).toHaveLength(2);
+    expect(holes).toHaveLength(1);
+    expect(holes[0].x).toBeCloseTo(0.75, 1);
+    expect(holes[0].height).toBeCloseTo(0.5, 1);
+  });
+  it("takes a gap that is open at the edge of the picture for background", () => {
+    expect(sight(block([0, 0, W, H], [10, 30, 30, H, 0]), W, H).holes).toEqual([]);
+  });
 });

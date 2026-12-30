@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   User,
   ImageIcon,
@@ -7,12 +7,12 @@ import {
   Loader2,
   Info,
 } from "lucide-react";
-import { Slider } from "@openreel/ui";
+import { Slider, Switch } from "@openreel/ui";
 import { CUTOUT_DEFAULTS, type CutoutMode } from "@openreel/core";
 import { CutoutCancelled } from "@openreel/cutout";
 import { toast } from "../../../stores/notification-store";
 import { useProjectStore } from "../../../stores/project-store";
-import { backgroundRemovalOf, removeBackground, setBackgroundRemoval, useCutoutJobs, type CutoutLook } from "../../../services/background-removal";
+import { backgroundRemovalOf, firstUse, removeBackground, setBackgroundRemoval, useCutoutJobs, type CutoutLook } from "../../../services/background-removal";
 import { asUndoStep } from "../../../services/clip-engine-state";
 
 interface BackgroundRemovalSectionProps {
@@ -44,7 +44,9 @@ const PRESET_COLORS = [
 export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> = ({ clipId }) => {
   useProjectStore((s) => s.project);
   const job = useCutoutJobs((s) => s.jobs[clipId]);
-  const settings = { ...CUTOUT_DEFAULTS, enabled: false, backgroundImageId: undefined, notes: [] as string[], kept: 0, ...backgroundRemovalOf(clipId) };
+  const settings = { ...CUTOUT_DEFAULTS, enabled: false, backgroundImageId: undefined, inFront: false as boolean | string, notes: [] as string[], kept: 0, parts: "", ...backgroundRemovalOf(clipId) };
+  const [first, setFirst] = useState("");
+  useEffect(() => { void firstUse().then(setFirst); }, [job]);
   const again = settings.notes.some((n) => /again/i.test(n));
 
   const updateSettings = (updates: CutoutLook) =>
@@ -103,6 +105,8 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
         </button>
       </div>
 
+      {first && !job && !settings.enabled && <p className="text-[9px] text-text-muted">{first}</p>}
+
       {job && (
         <div className="flex items-center gap-2 p-2 bg-primary/10 rounded border border-primary/20">
           <p className="flex-1 text-[9px] text-text-muted">
@@ -119,6 +123,16 @@ export const BackgroundRemovalSection: React.FC<BackgroundRemovalSectionProps> =
           </button>
         </div>
       )}
+
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] text-text-secondary">In front of titles</span>
+        <Switch
+          aria-label="In front of titles"
+          checked={settings.enabled && !!settings.inFront}
+          disabled={!settings.enabled}
+          onCheckedChange={(inFront) => updateSettings({ inFront })}
+        />
+      </div>
 
       {settings.enabled && (
         <div className="space-y-3 p-3 bg-background-tertiary rounded-lg">

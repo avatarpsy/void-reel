@@ -3,7 +3,8 @@ import * as ort from "onnxruntime-web/webgpu";
 import { ALL_FORMATS, BlobSource, BufferTarget, CanvasSink, CanvasSource, Input, Mp4OutputFormat, Output, WebMOutputFormat, getFirstEncodableVideoCodec } from "mediabunny";
 import { applyMasks, maskAt, type MaskParams } from "@openreel/core/video/picture-effects";
 import { MODEL, loadModel } from "./model";
-import { Steady, jumpBetween, tidy, type MatteFrame } from "./matte";
+import { Steady, jumpBetween, sight, tidy, type MatteFrame } from "./matte";
+import type { CutoutSight } from "@openreel/core/types/project";
 import type { CutoutAnswer, CutoutRequest } from "./index";
 
 /** Room around the chosen part, so the model sees what it is cut from. */
@@ -111,10 +112,11 @@ async function cutPicture(request: CutoutRequest & { kind: "picture" }): Promise
   for (let p = 0; p < alpha.length; p++) {
     image.data[p * 4] = image.data[p * 4 + 1] = image.data[p * 4 + 2] = alpha[p];
     image.data[p * 4 + 3] = 255;
-    if (alpha[p] > 127 && (!part.chosen || part.chosen[p] > 127)) kept++;
+    if (part.chosen && part.chosen[p] < 128) alpha[p] = 0;
+    else if (alpha[p] > 127) kept++;
   }
   g.putImageData(image, 0, 0);
-  say({ type: "done", matte: await g.canvas.convertToBlob({ type: "image/png" }), from: 0, to: 0, kept: kept / alpha.length, jumps: [], empty: [] });
+  say({ type: "done", matte: await g.canvas.convertToBlob({ type: "image/png" }), from: 0, to: 0, kept: kept / alpha.length, jumps: [], empty: [], seen: [{ time: 0, ...sight(alpha, w, h) }] });
 }
 
 async function cutVideo(request: CutoutRequest & { kind: "video" }, goAhead: Promise<void>): Promise<void> {
@@ -138,7 +140,7 @@ async function cutVideo(request: CutoutRequest & { kind: "video" }, goAhead: Pro
 
   const image = new ImageData(w, h);
   const chosenAt = new Map<number, Uint8Array>();
-  const empty: number[] = [], jumps: number[] = [];
+  const empty: number[] = [], jumps: number[] = [], seen: CutoutSight[] = [];
   let start: number | null = null, before: MatteFrame | null = null, kept = 0, frames = 0, end = from;
   const finish = async (frame: MatteFrame, duration: number) => {
     const chosen = chosenAt.get(frame.time);
@@ -157,6 +159,7 @@ async function cutVideo(request: CutoutRequest & { kind: "video" }, goAhead: Pro
     frames++;
     end = frame.time + duration;
     if (solid < frame.alpha.length * 0.001) empty.push(frame.time);
+    else if (!seen.length || frame.time >= seen[seen.length - 1].time + 1) seen.push({ time: frame.time, ...sight(frame.alpha, w, h) });
     const jump = before ? jumpBetween(before, frame, w, h, steady.sw, steady.sh) : 0;
     if (jump > JUMP) {
       jumps.push(frame.time);
@@ -195,7 +198,7 @@ async function cutVideo(request: CutoutRequest & { kind: "video" }, goAhead: Pro
   if (!frames) throw new Error("There is no picture in this part of the video.");
   await output.finalize();
   if (empty.length === frames) throw new Error(masks.length ? "No subject was found inside the mask." : "No subject was found in the picture. Put a mask around what to keep, then run it again.");
-  say({ type: "done", matte: new Blob([target.buffer!], { type: codec === "avc" ? "video/mp4" : "video/webm" }), from: start!, to: end, kept: kept / frames, jumps, empty });
+  say({ type: "done", matte: new Blob([target.buffer!], { type: codec === "avc" ? "video/mp4" : "video/webm" }), from: start!, to: end, kept: kept / frames, jumps, empty, seen });
 }
 
 let start: () => void;

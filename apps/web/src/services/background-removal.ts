@@ -5,9 +5,9 @@
  * project, so save, reload, export, split, trim, speed and copies all use it.
  */
 import { create } from "zustand";
-import { CUTOUT_DEFAULTS, MASK_DEFAULTS, coversMoment, isAdjustmentClip, setCutoutMedia, type Clip, type CutoutParams, type CutoutRecord, type MaskParams, type MediaItem } from "@openreel/core";
-import { CutoutCancelled, cutOutPicture, cutOutVideo, type Cutout } from "@openreel/cutout";
-import { asOneStep, useProjectStore } from "../stores/project-store";
+import { CUTOUT_DEFAULTS, MASK_DEFAULTS, coversMoment, isAdjustmentClip, maskAt, setCutoutMedia, type Clip, type CutoutParams, type CutoutRecord, type MaskParams, type MediaItem } from "@openreel/core";
+import { CutoutCancelled, MODEL, cutOutPicture, cutOutVideo, cutoutIsHere, holeInWords, partsInWords, type Cutout } from "@openreel/cutout";
+import { useProjectStore } from "../stores/project-store";
 import { asUndoStep } from "./clip-engine-state";
 import { fetchMediaBytes } from "./media-fetch-scheduler";
 import { materializeProjectMedia } from "./materialize-media";
@@ -25,15 +25,19 @@ const effectOf = (clipId: string) => store().getVideoEffects(clipId).find((e) =>
 const masksOf = (clipId: string): MaskParams[] =>
   store().getVideoEffects(clipId).filter((e) => e.type === "mask" && e.enabled !== false).map((e) => ({ ...MASK_DEFAULTS, ...(e.params as Partial<MaskParams>) }));
 
-/** What decides the matte about a clip's masks: where they are, not how soft. */
+/** The masks that choose the subject. One that only brings an area back needs no new matte. */
+const choosing = (clipId: string) => masksOf(clipId).filter((m) => !m.keep);
+/** What decides the matte about them: where they are, not how soft. */
 const maskKey = (clipId: string) =>
-  JSON.stringify(masksOf(clipId).map(({ shape, x, y, width, height, rotation, points, expansion, inverted, motion }) => [shape, x, y, width, height, rotation, points, expansion, inverted, motion]));
+  JSON.stringify(choosing(clipId).map(({ shape, x, y, width, height, rotation, points, expansion, inverted, motion }) => [shape, x, y, width, height, rotation, points, expansion, inverted, motion]));
 
 export type BackgroundRemoval = CutoutParams & {
   enabled: boolean;
   /** Clip seconds. */
   notes: string[];
   kept: number;
+  /** The kept parts by place and clip second, a line for each time their number changes. */
+  parts: string;
 };
 
 const seconds = (times: readonly number[]) => {
@@ -63,16 +67,31 @@ export function backgroundRemovalOf(clipId: string): BackgroundRemoval | null {
   const item = media(params.matteId);
   const record = item?.metadata.cutout;
   const notes: string[] = [];
+  let parts = "";
   if (!record) notes.push("The saved cutout is missing on this device, so the background shows. Run it again.");
   else {
     const shown = (times: readonly number[]) => times.map((t) => onClip(clip, t)).filter((t): t is number => t !== null);
     const jumps = shown(record.jumps), empty = shown(record.empty);
     if (jumps.length) notes.push(`A part of the subject comes or goes at once at ${seconds(jumps)}. Look at these moments; a mask around the subject usually helps.`);
     if (empty.length) notes.push(`No subject was found at ${seconds(empty)}. The clip is empty there.`);
+    const sights = (record.seen ?? []).flatMap((s) => {
+      const time = item!.type === "image" ? 0 : onClip(clip, s.time);
+      return time === null ? [] : [{ ...s, at: time }];
+    }).sort((a, b) => a.at - b.at);
+    parts = sights.filter((s, i) => !i || s.parts.length !== sights[i - 1].parts.length).slice(0, 4).map((s) => `at ${s.at.toFixed(1)} s ${partsInWords(s)}`).join("; ");
+    const back = masksOf(clipId).filter((m) => m.keep);
+    const open = sights.map((s) => ({
+      at: s.at,
+      hole: s.holes.find((h) => !back.some((m) => {
+        const k = maskAt(m, s.time);
+        return Math.abs(h.x - k.x) < k.width / 2 && Math.abs(h.y - k.y) < k.height / 2;
+      })),
+    })).filter((s) => s.hole);
+    if (open.length) notes.push(`${holeInWords(open[0].hole!)} Seen at ${seconds(open.map((s) => s.at))}.`);
     if (item!.type === "video" && !(coversMoment(record, clip.inPoint) && coversMoment(record, clip.outPoint))) notes.push("The clip now shows footage that was not cut out yet. Its background shows there until you run it again.");
     if (record.masks !== maskKey(clipId)) notes.push("The masks changed after the cutout was made. Run it again so it follows them.");
   }
-  return { ...params, enabled: effect.enabled !== false, notes, kept: record?.kept ?? 0 };
+  return { ...params, enabled: effect.enabled !== false, notes, kept: record?.kept ?? 0, parts };
 }
 
 export type CutoutLook = Partial<Omit<CutoutParams, "matteId">> & { enabled?: boolean };
@@ -110,7 +129,11 @@ const setJob = (clipId: string, patch: Partial<CutoutJob> | null) =>
 
 export const inWords = (s: number) => (s < 90 ? `about ${Math.max(5, Math.round(s / 5) * 5)} seconds` : `about ${Math.round(s / 60)} minutes`);
 
-const STEPS = { download: "Getting the model (once, 100 MB)", prepare: "Starting the model", cut: "Cutting out the subject" } as const;
+const STEPS = { download: `Getting the model (${MODEL.firstUse}, once per device)`, prepare: "Starting the model", cut: "Cutting out the subject" } as const;
+
+/** What the first run costs this device, or nothing once it has the model. */
+export const firstUse = async (): Promise<string> =>
+  (await cutoutIsHere(import.meta.env.BASE_URL)) ? "" : `The first use downloads ${MODEL.firstUse}, once per device.`;
 
 /** Why this clip cannot have its background removed, or null. */
 function refusal(clip: Clip | undefined, item: MediaItem | undefined): string | null {
@@ -159,7 +182,7 @@ async function cut(clipId: string, { confirm }: RunOptions): Promise<string> {
   const item = media(clip?.mediaId);
   const no = refusal(clip, item);
   if (no) throw new Error(no);
-  const masks = masksOf(clipId), key = maskKey(clipId);
+  const masks = choosing(clipId), key = maskKey(clipId);
   const ready = madeBefore(clip!, key);
   if (ready) return ready.id;
 
@@ -205,8 +228,8 @@ async function keep(of: MediaItem, { matte, ...found }: Cutout, masks: string): 
   const added = await store().importMedia(new File([matte], `Cutout of ${of.name.replace(/\.[^.]+$/, "")}.${ext}`, { type: matte.type }));
   const item = store().project.mediaLibrary.items.find((m) => !had.has(m.id));
   if (!added.success || !item) throw new Error("The cutout was made but could not be saved in the project.");
-  const { from, to, kept, jumps, empty } = found;
-  const cutout: CutoutRecord = { of: of.id, from, to, kept, jumps, empty, masks };
+  const { from, to, kept, jumps, empty, seen } = found;
+  const cutout: CutoutRecord = { of: of.id, from, to, kept, jumps, empty, seen, masks };
   useProjectStore.setState((s) => ({
     project: {
       ...s.project,
@@ -217,34 +240,4 @@ async function keep(of: MediaItem, { matte, ...found }: Cutout, masks: string): 
   // Footage that opens on the person's other devices needs its cutout there too.
   if (of.originalUrl) void materializeProjectMedia(item.id).catch((error) => console.warn("[cutout] kept on this device only:", error));
   return item.id;
-}
-
-/**
- * Puts the subject of a clip in front of a track above it: a cut out, silent
- * copy of the clip goes directly over that track, so what is on the track
- * passes behind the person. Masks that choose the subject go to the copy, or
- * they would cut the clip underneath as well.
- */
-export async function putInFront(clipId: string, trackId: string, options: RunOptions = {}): Promise<string> {
-  const tracks = () => store().project.timeline.tracks;
-  const own = tracks().findIndex((t) => t.clips.some((c) => c.id === clipId));
-  const over = tracks().findIndex((t) => t.id === trackId);
-  if (over < 0) throw new Error(`There is no track "${trackId}".`);
-  const overlay = ["text", "graphics"].includes(tracks()[over].type);
-  if (over >= own && !overlay) throw new Error("That track is not above the clip, so the clip already covers it.");
-  const matteId = await matteFor(clipId, options);
-  return asOneStep(store().actionHistory, "Subject in front", async () => {
-    const had = new Set(tracks().flatMap((t) => t.clips.map((c) => c.id)));
-    const copied = await store().duplicateClip(clipId);
-    const track = tracks().find((t) => t.clips.some((c) => !had.has(c.id)));
-    if (!copied.success || !track) throw new Error("The clip could not be copied.");
-    const copy = track.clips.find((c) => !had.has(c.id))!.id;
-    putOn(copy, matteId, { mode: "transparent", inFront: true });
-    asUndoStep(clipId, "Masks to the copy", () => {
-      for (const e of store().getVideoEffects(clipId)) if (e.type === "mask") store().removeVideoEffect(clipId, e.id);
-    }, true);
-    await store().muteTrack(track.id, true);
-    await store().reorderTrack(track.id, tracks().findIndex((t) => t.id === trackId));
-    return copy;
-  });
 }
