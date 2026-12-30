@@ -188,6 +188,7 @@ export type TransitionAction =
         clipBId: string;
         transitionType: TransitionType;
         duration: number;
+        params?: Record<string, unknown>;
       };
     }
   | { type: "transition/remove"; params: { transitionId: string } }

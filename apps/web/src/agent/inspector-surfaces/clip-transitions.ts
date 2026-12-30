@@ -30,8 +30,8 @@
  */
 
 import type { InspectorSurface, InspectorSurfaceClip, ApplyContext } from "./types";
-import { TRANSITION_TYPES } from "@openreel/core";
-import type { Clip, Track, Transition } from "@openreel/core";
+import { TRANSITION_TYPES, transitionSettings } from "@openreel/core";
+import type { Clip, Track, Transition, TransitionType } from "@openreel/core";
 
 export interface ClipTransitionConfig {
   type?: string;
@@ -83,6 +83,35 @@ export function maxTransitionDuration(a: Clip, b: Clip): number {
   return Math.max(0.1, Math.min(a.duration, b.duration) / 2);
 }
 
+/** "wipe {direction: left, softness: 0}": what each kind takes, and what it does unset. */
+const SETTINGS = TRANSITION_TYPES.filter((type) => Object.keys(transitionSettings(type)).length > 0)
+  .map((type) => `${type} ${JSON.stringify(transitionSettings(type)).replace(/"/g, "")}`)
+  .join("; ");
+
+/** What is wrong with these settings, or null. */
+function badSetting(type: TransitionType, params: Record<string, unknown>): string | null {
+  const known = transitionSettings(type);
+  for (const [name, value] of Object.entries(params)) {
+    if (name === "curve") {
+      const curves = ["linear", "ease", "ease-in", "ease-out", "ease-in-out"];
+      if (!curves.includes(value as string)) return `params.curve must be one of ${curves.join(", ")}`;
+      continue;
+    }
+    if (!(name in known)) return `params.${name} is not a setting of ${type}. It takes: ${[...Object.keys(known), "curve"].join(", ")}`;
+    if (typeof value !== typeof known[name]) return `params.${name} must be a ${typeof known[name]}, like ${JSON.stringify(known[name])}`;
+    const choices = CHOICES[name]?.(type);
+    if (choices && !choices.includes(value as string)) return `params.${name} must be one of ${choices.join(", ")}`;
+  }
+  return null;
+}
+const SIDES = ["left", "right", "up", "down"];
+const CHOICES: Record<string, (type: TransitionType) => string[]> = {
+  direction: (type) =>
+    type === "blinds" ? ["vertical", "horizontal"] : type === "pageTurn" ? ["left", "right"] : type === "wipe" ? [...SIDES, "diagonal"] : SIDES,
+  axis: () => ["horizontal", "vertical"],
+  orientation: () => ["horizontal", "vertical"],
+};
+
 export const surface: InspectorSurface<ClipTransitionConfig> = {
   name: "clip-transitions",
   description:
@@ -103,7 +132,7 @@ export const surface: InspectorSurface<ClipTransitionConfig> = {
         enum: ["end", "start"],
         description: "\"end\" (default) = between this clip and the NEXT one. \"start\" = between the PREVIOUS clip and this one.",
       },
-      params: { type: "object", additionalProperties: true, description: "Type-specific options, e.g. { direction: \"left\" } for wipe/slide/push/whipPan." },
+      params: { type: "object", additionalProperties: true, description: `Settings of one kind, all optional. ${SETTINGS}` },
       remove: { type: "boolean", description: "Remove the transition at this edge instead of adding one. Scene boundaries between NEW SHOTS carry a short crossfade by default — the person asked for blends, not abrupt cuts. Remove one ONLY when the person asked for a hard cut in their own words; \"hard cut\" in a coordinator's delegated brief is shorthand for \"new shot\" and does not count (Grok test #8, 29 Sep, lost its blend that way)." },
     },
     additionalProperties: false,
@@ -192,6 +221,9 @@ export const surface: InspectorSurface<ClipTransitionConfig> = {
       return { ok: false, error: `unknown transition type "${type}" — see the schema enum` };
     }
 
+    const wrong = config.params && badSetting(type as TransitionType, config.params);
+    if (wrong) return { ok: false, error: wrong };
+
     const ceiling = maxTransitionDuration(pair.a, pair.b);
     const wanted = typeof config.durationSec === "number" ? config.durationSec : DEFAULT_DURATION;
     const duration = Math.max(0.1, Math.min(wanted, ceiling));
@@ -241,6 +273,7 @@ export const surface: InspectorSurface<ClipTransitionConfig> = {
       id: t.id,
       type: t.type,
       duration: t.duration,
+      params: Object.fromEntries(Object.entries(t.params ?? {}).filter(([name]) => name !== "v")),
       // Which edge of THIS clip it sits on, which is how the agent addressed it.
       at: t.clipAId === clip.id ? "end" : "start",
       otherClipId: t.clipAId === clip.id ? t.clipBId : t.clipAId,

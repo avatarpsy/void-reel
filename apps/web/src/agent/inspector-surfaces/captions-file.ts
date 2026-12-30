@@ -5,19 +5,14 @@
  */
 import { exportSRT, parseSRT } from "@openreel/core";
 import type { InspectorSurface } from "./types";
-import { useProjectStore } from "../../stores/project-store";
+import { captionClips, useProjectStore } from "../../stores/project-store";
 
 export interface CaptionsFileConfig {
   srt: string;
   replace?: boolean;
 }
 
-const captions = () => {
-  const { project, getAllTextClips } = useProjectStore.getState();
-  const tracks = new Set(project.timeline.tracks
-    .filter((t) => t.type === "text" && (t.id === "track-captions" || t.name === "Captions")).map((t) => t.id));
-  return getAllTextClips().filter((c) => tracks.has(c.trackId));
-};
+const captions = () => captionClips(useProjectStore.getState());
 
 export const surface: InspectorSurface<CaptionsFileConfig> = {
   name: "captions-file",

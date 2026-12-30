@@ -1,3 +1,4 @@
+import { followScreenColours } from "./source-colour";
 import { decodeSize } from "../video/picture-draw";
 import type {
   MediaTrackInfo,
@@ -264,6 +265,7 @@ export class ExportFrameDecoder {
       return false;
     }
 
+    await followScreenColours(videoTrack);
     const sinkOptions: Record<string, unknown> = { poolSize: 4 };
     if (this.frame) {
       Object.assign(sinkOptions, decodeSize(videoTrack.displayWidth, videoTrack.displayHeight, this.frame), { fit: "fill" });

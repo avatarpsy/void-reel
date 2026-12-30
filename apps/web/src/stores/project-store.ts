@@ -29,7 +29,10 @@ import type {
 import {
   ActionExecutor,
   ActionHistory,
+  SUBTITLE_STYLE_PRESETS,
+  exportSRT,
   getSpeedEngine,
+  parseSRT,
   textAnimationEngine,
   openSequenceView,
   foldSequenceView,
@@ -767,6 +770,16 @@ function withCaptionHistory(project: Project, clipId: string, gone: boolean): Pr
   };
 }
 
+/** The captions on the timeline, whichever way they got there. */
+export const captionClips = ({ project, getAllTextClips }: Pick<ProjectState, "project" | "getAllTextClips">): TextClip[] => {
+  const tracks = new Set(
+    project.timeline.tracks
+      .filter((t) => t.type === "text" && (t.id === "track-captions" || t.name === "Captions"))
+      .map((t) => t.id),
+  );
+  return getAllTextClips().filter((c) => tracks.has(c.trackId));
+};
+
 export const useProjectStore = create<ProjectState>()(
   subscribeWithSelector((set, get) => {
     const actionHistory = withSequenceContext(new ActionHistory());
@@ -775,6 +788,30 @@ export const useProjectStore = create<ProjectState>()(
     // and enter ActionHistory — without this, caption mutations were
     // bypassing undo entirely (executor would silent-no-op text/*).
     const actionExecutor = new ActionExecutor(actionHistory, EXECUTOR_OPTIONS);
+
+    /** Footage, title, shape, SVG or sticker: whichever has this id. */
+    const setClipLook = (
+      clipId: string,
+      patch: Pick<Clip, "blendMode" | "blendOpacity" | "emphasisAnimation">,
+    ): boolean => {
+      const { project } = get();
+      const has = (t: Track) => t.clips.some((c) => c.id === clipId);
+      if (project.timeline.tracks.some(has)) {
+        const tracks = project.timeline.tracks.map((t) =>
+          has(t) ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)) } : t);
+        set({ project: { ...project, timeline: { ...project.timeline, tracks }, modifiedAt: Date.now() } });
+        return true;
+      }
+      const titles = useEngineStore.getState().getTitleEngine();
+      const graphics = useEngineStore.getState().getGraphicsEngine();
+      const done =
+        (titles?.getTextClip(clipId) && titles.updateTextClip(clipId, patch)) ||
+        (graphics?.getShapeClip(clipId) && graphics.updateShapeClip(clipId, patch)) ||
+        (graphics?.getSVGClip(clipId) && graphics.updateSVGClip(clipId, patch)) ||
+        (graphics?.getStickerClip(clipId) && graphics.updateStickerClip(clipId, patch));
+      if (done) set({ project: { ...project, modifiedAt: Date.now() } });
+      return !!done;
+    };
 
     return {
       // Initial state - create empty project (Requirement 1.1)
@@ -2830,190 +2867,17 @@ export const useProjectStore = create<ProjectState>()(
         return false;
       },
 
-      updateClipBlendMode: (clipId: string, blendMode) => {
-        const { project } = get();
-
-        // Try regular timeline clips first
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = { ...clip, blendMode };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        // Try text clips
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, { blendMode });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        // Try graphics clips
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, { blendMode });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, { blendMode });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
-      },
+      updateClipBlendMode: (clipId: string, blendMode) => setClipLook(clipId, { blendMode }),
 
       updateClipBlendOpacity: (clipId: string, opacity: number) => {
-        const { project } = get();
-
         if (opacity < 0 || opacity > 100) {
           console.error("Blend opacity must be between 0 and 100");
           return false;
         }
-
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = { ...clip, blendOpacity: opacity };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, { blendOpacity: opacity });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, { blendOpacity: opacity });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, { blendOpacity: opacity });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
+        return setClipLook(clipId, { blendOpacity: opacity });
       },
 
-      updateClipEmphasisAnimation: (clipId: string, emphasisAnimation) => {
-        const { project } = get();
-
-        let found = false;
-        const newTracks = project.timeline.tracks.map((track) => {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex === -1) return track;
-
-          found = true;
-          const clip = track.clips[clipIndex];
-          const newClips = [...track.clips];
-          newClips[clipIndex] = { ...clip, emphasisAnimation };
-
-          return { ...track, clips: newClips };
-        });
-
-        if (found) {
-          set({
-            project: {
-              ...project,
-              timeline: { ...project.timeline, tracks: newTracks },
-              modifiedAt: Date.now(),
-            },
-          });
-          return true;
-        }
-
-        const titleEngine = useEngineStore.getState().getTitleEngine();
-        if (titleEngine) {
-          const textClip = titleEngine.getTextClip(clipId);
-          if (textClip) {
-            titleEngine.updateTextClip(clipId, { emphasisAnimation });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        const graphicsEngine = useEngineStore.getState().getGraphicsEngine();
-        if (graphicsEngine) {
-          const shapeClip = graphicsEngine.getShapeClip(clipId);
-          if (shapeClip) {
-            graphicsEngine.updateShapeClip(clipId, { emphasisAnimation });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const svgClip = graphicsEngine.getSVGClip(clipId);
-          if (svgClip) {
-            graphicsEngine.updateSVGClip(clipId, { emphasisAnimation });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-
-          const stickerClip = graphicsEngine.getStickerClip(clipId);
-          if (stickerClip) {
-            graphicsEngine.updateStickerClip(clipId, { emphasisAnimation });
-            set({ project: { ...project, modifiedAt: Date.now() } });
-            return true;
-          }
-        }
-
-        return false;
-      },
+      updateClipEmphasisAnimation: (clipId: string, emphasisAnimation) => setClipLook(clipId, { emphasisAnimation }),
 
       updateClipRotate3D: (
         clipId: string,
@@ -4140,65 +4004,44 @@ export const useProjectStore = create<ProjectState>()(
       },
 
       importSRT: async (srtContent: string) => {
-        const subtitleEngine = await useEngineStore
-          .getState()
-          .getSubtitleEngine();
-
-        const { project } = get();
-        const { timeline, result } = subtitleEngine.importSRT(
-          project.timeline,
-          srtContent,
-        );
-
-        if (result.success) {
-          set({
-            project: {
-              ...project,
-              timeline,
-              modifiedAt: Date.now(),
-            },
-          });
-          return { success: true, errors: [] };
-        } else {
-          const errorMessages = result.errors.map(
-            (err: { line: number; message: string }) =>
-              `Line ${err.line}: ${err.message}`,
-          );
-          return { success: false, errors: errorMessages };
-        }
+        const parsed = parseSRT(srtContent);
+        for (const subtitle of parsed.subtitles) await get().addSubtitle(subtitle);
+        return {
+          success: parsed.success,
+          errors: parsed.errors.map((e) => `Line ${e.line}: ${e.message}`),
+        };
       },
 
-      exportSRT: async () => {
-        const subtitleEngine = await useEngineStore
-          .getState()
-          .getSubtitleEngine();
-        const { project } = get();
-        return subtitleEngine.exportSRT(project.timeline);
-      },
+      exportSRT: async () =>
+        exportSRT(
+          captionClips(get()).map((c) => ({
+            id: c.id,
+            text: c.text,
+            startTime: c.startTime,
+            endTime: c.startTime + c.duration,
+          })),
+        ),
 
       applySubtitleStylePreset: async (presetName: string) => {
-        const subtitleEngine = await useEngineStore
-          .getState()
-          .getSubtitleEngine();
-
-        const { project } = get();
-        const result = subtitleEngine.applyStylePreset(
-          project.timeline,
-          presetName,
-        );
-
-        if ("error" in result) {
-          console.error(result.error);
-          return false;
+        const look = SUBTITLE_STYLE_PRESETS[presetName];
+        if (!look) return false;
+        const { height } = get().project.settings;
+        const y = { top: 0.12, center: 0.5, bottom: 0.85 }[look.position];
+        for (const clip of captionClips(get())) {
+          await get().updateTextClip(clip.id, {
+            style: {
+              ...clip.style,
+              fontFamily: look.fontFamily,
+              // The looks are drawn for a 480 line picture.
+              fontSize: Math.round(Math.min(look.fontSize / 480, 0.09) * height),
+              color: look.color,
+              backgroundColor: look.backgroundColor,
+              strokeWidth: 0,
+            },
+            transform: { ...clip.transform, position: { x: 0.5, y } },
+            ...(look.highlightColor && { captionHighlightColor: look.highlightColor }),
+          });
         }
-
-        set({
-          project: {
-            ...project,
-            timeline: result.timeline,
-            modifiedAt: Date.now(),
-          },
-        });
         return true;
       },
 

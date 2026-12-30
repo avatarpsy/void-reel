@@ -11,6 +11,8 @@ import {
   type VectorscopeData,
   type HistogramData,
   DEFAULT_COLOR_WHEELS,
+  currentLook,
+  carryShadow,
   DEFAULT_CURVES,
   DEFAULT_HSL,
   setClipColorGrader,
@@ -241,7 +243,7 @@ export class EffectsBridge {
       id: uuidv4(),
       type: effectType,
       enabled: true,
-      params: { ...this.getDefaultParams(effectType), ...params },
+      params: { ...this.getDefaultParams(effectType), ...params, ...currentLook(effectType) },
       order: effects.length,
     };
 
@@ -318,7 +320,7 @@ export class EffectsBridge {
       return { success: false, error: "Effect not found" };
     }
 
-    effect.params = { ...effect.params, ...params };
+    effect.params = { ...effect.params, ...params, ...currentLook(effect.type) };
 
     // Trigger re-render for real-time updates
     this.notifyEffectsChanged(clipId);
@@ -445,7 +447,7 @@ export class EffectsBridge {
       return { success: false, error: "Effect not found" };
     }
 
-    effect.params = this.getDefaultParams(effect.type);
+    effect.params = { ...this.getDefaultParams(effect.type), ...currentLook(effect.type) };
     return { success: true, effectId };
   }
 
@@ -766,6 +768,7 @@ export class EffectsBridge {
       totalTime += result.processingTime;
     }
 
+    if (currentImage !== image) carryShadow(image, currentImage);
     return { image: currentImage, processingTime: totalTime };
   }
 

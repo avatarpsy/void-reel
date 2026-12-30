@@ -10,7 +10,8 @@ import { useEngineStore } from "../../stores/engine-store";
 import { allGraphicClips } from "../../services/clip-engine-state";
 
 const SHAPES = ["rectangle", "circle", "ellipse", "triangle", "arrow", "line", "polygon", "star"] as const;
-const MOVES = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down", "scale", "rotate", "bounce", "pop"] as const;
+const MOVES = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down", "scale", "rotate", "bounce", "pop",
+  "draw", "wipe-left", "wipe-right", "wipe-up", "wipe-down", "reveal-center", "reveal-edges", "elastic", "flip-horizontal", "flip-vertical"] as const;
 type Move = { type: (typeof MOVES)[number]; durationSec?: number };
 
 export interface GraphicsConfig {
@@ -71,9 +72,9 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       rotation: num(-3600, 3600, "Degrees."),
       opacity: num(0, 1),
       fill: obj({ color, opacity: num(0, 1) }, "Shapes only."),
-      stroke: obj({ color, width: num(0, 200, "output pixels"), opacity: num(0, 1) }, "Shapes only."),
+      stroke: obj({ color, width: num(0, 200, "Pixels in a 1080 frame. 0 = no outline."), opacity: num(0, 1) }, "Shapes only."),
       cornerRadius: num(0, 500, "Rectangles only, pixels."),
-      points: { type: "integer", minimum: 3, maximum: 50, description: "Stars only." },
+      points: { type: "integer", minimum: 3, maximum: 50, description: "Star points or polygon sides." },
       innerRadius: num(0.05, 1, "Stars only. Inner over outer."),
       tint: { ...obj({ color, opacity: num(0, 1) }, "SVG only: one colour over the drawing. null takes it off."), type: ["object", "null"] },
       entry: move("SVG only: how it comes in."),

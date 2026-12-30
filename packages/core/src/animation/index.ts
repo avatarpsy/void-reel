@@ -1,3 +1,5 @@
+export { emphasisAt, type EmphasisState } from "./emphasis";
+
 export {
   EASING_FUNCTIONS,
   cubicBezier,
