@@ -65,7 +65,7 @@ export async function removeBackground(
   const png = await canvas.convertToBlob({ type: 'image/png' });
   onProgress?.(100);
   const [sight] = cut.seen;
-  const hole = sight.holes.find((h) => !areas.some((a) => a.keep && within(h, a.points)));
+  const hole = sight.holes.find((h) => !areas.some((a) => within(h, a.points)));
   const found = [`Kept: ${Math.round(cut.kept * 100)}% of the picture, ${partsInWords(sight)}.`, ...(areas.length ? [`Areas changed by hand after that: ${areas.length}.`] : []), ...(hole ? [holeInWords(hole)] : [])].join(' ');
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

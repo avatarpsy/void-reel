@@ -76,6 +76,8 @@ interface LayerStyle {
 interface ProjectState {
   project: Project | null;
   selectedLayerIds: string[];
+  /** The picture that was selected when a selection was drawn over it. */
+  drawnOver: string | null;
   selectedArtboardId: string | null;
   copiedLayers: Layer[];
   copiedStyle: LayerStyle | null;
@@ -140,6 +142,8 @@ interface ProjectActions {
   selectLayers: (layerIds: string[]) => void;
   deselectLayer: (layerId: string) => void;
   deselectAllLayers: () => void;
+  /** Drawing a selection lets go of the layer; its panel can still name the one it was drawn over. */
+  deselectToDraw: () => void;
   selectAllLayers: () => void;
 
   moveLayerUp: (layerId: string) => void;
@@ -270,6 +274,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
     immer((set, get) => ({
       project: null,
       selectedLayerIds: [],
+      drawnOver: null,
       selectedArtboardId: null,
       copiedLayers: [],
       copiedStyle: null,
@@ -930,7 +935,12 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         });
       },
 
-      deselectAllLayers: () => set({ selectedLayerIds: [] }),
+      deselectAllLayers: () => set({ selectedLayerIds: [], drawnOver: null }),
+
+      deselectToDraw: () => set(({ selectedLayerIds: ids, drawnOver }) => ({
+        selectedLayerIds: [],
+        drawnOver: ids.length === 0 ? drawnOver : ids.length === 1 ? ids[0] : null,
+      })),
 
       selectAllLayers: () => {
         const { project, selectedArtboardId } = get();
@@ -1268,6 +1278,12 @@ useProjectStore.subscribe(
     projectRev += 1;
   },
 );
+
+useProjectStore.subscribe(({ drawnOver, selectedLayerIds, selectedArtboardId, project }, before) => {
+  if (drawnOver && (selectedLayerIds.length || selectedArtboardId !== before.selectedArtboardId || !project?.layers[drawnOver])) {
+    useProjectStore.setState({ drawnOver: null });
+  }
+});
 
 /** Cache derived pixels without creating a user edit or an undo step. An edit
  * made while rendering wins; its older pixels must never replace the new source. */

@@ -497,6 +497,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
     selectLayer,
     selectLayers,
     deselectAllLayers,
+    deselectToDraw,
     addPathLayer,
     addTextLayer,
     addShapeLayer,
@@ -1551,7 +1552,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       }
 
       if (activeTool === 'marquee-rect' || activeTool === 'marquee-ellipse') {
-        deselectAllLayers();
+        deselectToDraw();
         startMarqueeSelect(x, y);
         startDrag('marquee', e.clientX, e.clientY);
         return;
@@ -1560,13 +1561,13 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
       if (activeTool === 'lasso' || activeTool === 'lasso-polygon') {
         // Freehand lasso: collect the path while the button is held; commit on
         // mouse-up. (Polygon falls back to freehand for now.)
-        deselectAllLayers();
+        deselectToDraw();
         lassoDraftRef.current = [{ x, y }];
         return;
       }
 
       if (activeTool === 'magic-wand') {
-        deselectAllLayers();
+        deselectToDraw();
         magicWandSelect(x, y);
         return;
       }
@@ -2203,7 +2204,7 @@ export function Canvas({ readOnly = false }: { readOnly?: boolean }) {
         startDrag('marquee', e.clientX, e.clientY);
       }
     },
-    [activeTool, screenToCanvas, findLayerAtPoint, selectLayer, deselectAllLayers, startDrag, selectedLayerIds, startDrawing, startMarqueeSelect, getHandleAtPoint, project, setActiveResizeHandle, zoom, setZoom, startCrop, setBrushSettings, brushSettings, eraserSettings, magicWandSelect, maskEditLayerId, setMaskEditLayerId]
+    [activeTool, screenToCanvas, findLayerAtPoint, selectLayer, deselectAllLayers, deselectToDraw, startDrag, selectedLayerIds, startDrawing, startMarqueeSelect, getHandleAtPoint, project, setActiveResizeHandle, zoom, setZoom, startCrop, setBrushSettings, brushSettings, eraserSettings, magicWandSelect, maskEditLayerId, setMaskEditLayerId]
   );
 
   const handleMouseMove = useCallback(
