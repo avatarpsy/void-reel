@@ -1,6 +1,8 @@
 // Engine
 export {
   MediaBunnyEngine,
+  PlayingFrames,
+  PLAYING_POOL,
   getMediaEngine,
   initializeMediaEngine,
   SUPPORTED_VIDEO_FORMATS,

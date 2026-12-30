@@ -1160,6 +1160,8 @@ export class VideoEngine {
           (m) => m.id === clipInfo.mediaId,
         );
         if (!mediaItem) return null;
+        const playing = mediaItem.type === "video" ? await this.playingFrame?.(clip.id, clipInfo.sourceTime) : null;
+        if (playing) return { bitmap: playing, fromCache: false };
         // A remote video with no local copy is STREAMED by range (host
         // reader) — a paused frame or the first frame after a seek needs only
         // the bytes of that frame, not the whole file.
@@ -1612,6 +1614,9 @@ export class VideoEngine {
       input[Symbol.dispose]?.();
     }
   }
+
+  /** Set by the player while it plays: the frame of a clip from the decoder already running for it. */
+  playingFrame: ((clipId: string, sourceTime: number) => Promise<ImageBitmap | null>) | null = null;
 
   private streamedSinks = new Map<string, Promise<{ sink: { getCanvas(t: number): Promise<{ canvas: OffscreenCanvas | HTMLCanvasElement } | null> }; width: number; height: number } | null>>();
 

@@ -154,9 +154,10 @@ export class RenderBridge {
    * Property 4: Transform Application
    *
    * @param time - Time in seconds to render
+   * @param scale - Of the project's size (playback draws smaller)
    * @returns The rendered frame or null if rendering failed
    */
-  async renderFrame(time: number): Promise<RenderedFrame | null> {
+  async renderFrame(time: number, scale = 1): Promise<RenderedFrame | null> {
     if (!this.initialized || !this.videoEngine) {
       return null;
     }
@@ -167,7 +168,12 @@ export class RenderBridge {
       const project = useProjectStore.getState().project;
 
       // Render the frame using VideoEngine
-      const frame = await this.videoEngine.renderFrame(project, time);
+      const frame = await this.videoEngine.renderFrame(
+        project,
+        time,
+        Math.round(project.settings.width * scale),
+        Math.round(project.settings.height * scale),
+      );
 
       // Draw to canvas if available
       if (this.canvas && this.ctx && frame) {

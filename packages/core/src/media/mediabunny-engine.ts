@@ -156,6 +156,7 @@ const MAX_FORWARD_SECONDS = 3;
 const MAX_CURSORS_PER_FILE = 3;
 /** Pool per cursor: the cursor holds `current` + `next`, the third is free. */
 const CURSOR_CANVAS_POOL = 3;
+export const PLAYING_POOL = CURSOR_CANVAS_POOL;
 
 /**
  * One forward-only pass through a file, from a start time onwards.
@@ -216,6 +217,36 @@ class ExportFrameCursor {
     this.current = null;
     this.next = null;
     void this.iter.return?.(undefined).catch(() => {});
+  }
+}
+
+/**
+ * A file read forwards while it plays: `getCanvas(t)` answers like a sink's, from one running decoder.
+ * Only a step back or a long jump opens a new one. The canvas is valid until the next call.
+ */
+export class PlayingFrames {
+  private cursor: ExportFrameCursor | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  /** `open` makes a sink with a pool of `PLAYING_POOL` canvases. */
+  constructor(private readonly open: () => CanvasSinkInstance) {}
+
+  getCanvas(t: number): Promise<WrappedCanvasLike | null> {
+    const run = this.queue.then(() => {
+      const at = this.cursor?.position ?? Infinity;
+      if (!this.cursor || at > t + FRAME_EPSILON || t - at > MAX_FORWARD_SECONDS) {
+        this.cursor?.close();
+        this.cursor = new ExportFrameCursor(this.open(), t);
+      }
+      return this.cursor.frameAt(t);
+    });
+    this.queue = run.catch(() => { this.cursor?.close(); this.cursor = null; });
+    return run;
+  }
+
+  close(): void {
+    this.cursor?.close();
+    this.cursor = null;
   }
 }
 

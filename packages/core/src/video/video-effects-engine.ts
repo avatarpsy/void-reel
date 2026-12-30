@@ -931,9 +931,6 @@ export class VideoEffectsEngine {
     effects: Effect[],
     pixel = 1,
   ): Promise<ImageBitmap> {
-    const canvas = new OffscreenCanvas(image.width, image.height);
-    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
-
     // The green screen reads the clip's own colours, so it comes before every
     // look. Masks come last: a blur must not eat into their edge.
     const source = this.cutOut(image, effects.filter((e) => e.type === "chromaKey"));
@@ -954,6 +951,10 @@ export class VideoEffectsEngine {
         pixelEffects.push(effect);
       }
     }
+
+    // Off the graphics card only when an effect has to read the pixels.
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const ctx = canvas.getContext("2d", { willReadFrequently: pixelEffects.length > 0 })!;
 
     // Apply CSS filters efficiently in one drawImage call
     if (cssFilters.length > 0) {
@@ -1050,33 +1051,16 @@ export class VideoEffectsEngine {
   ): void {
     const normalizedAmount = amount / 100;
     const copy = new Uint8ClampedArray(data);
-    const kernel = [
-      0,
-      -normalizedAmount,
-      0,
-      -normalizedAmount,
-      1 + 4 * normalizedAmount,
-      -normalizedAmount,
-      0,
-      -normalizedAmount,
-      0,
-    ];
-
+    const row = width * 4;
     for (let y = 1; y < height - 1; y++) {
-      for (let x = 1; x < width - 1; x++) {
-        for (let c = 0; c < 3; c++) {
-          let sum = 0;
-          for (let ky = -1; ky <= 1; ky++) {
-            for (let kx = -1; kx <= 1; kx++) {
-              const idx = ((y + ky) * width + (x + kx)) * 4 + c;
-              sum += copy[idx] * kernel[(ky + 1) * 3 + (kx + 1)];
-            }
-          }
-          data[(y * width + x) * 4 + c] = Math.max(0, Math.min(255, sum));
-        }
+      for (let i = y * row + 4, end = i + row - 8; i < end; i++) {
+        if ((i & 3) === 3) continue; // transparency stays
+        data[i] = copy[i] + normalizedAmount * (4 * copy[i] - copy[i - 4] - copy[i + 4] - copy[i - row] - copy[i + row]);
       }
     }
   }
+
+  private shade: { key: string; factor: Float32Array } | null = null;
 
   private applyVignette(
     data: Uint8ClampedArray,
@@ -1086,28 +1070,23 @@ export class VideoEffectsEngine {
     midpoint: number,
     feather: number,
   ): void {
-    const normalizedAmount = amount / 100;
-    const centerX = width / 2;
-    const centerY = height / 2;
-
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const dx = (x - centerX) / centerX;
-        const dy = (y - centerY) / centerY;
-        const dist = Math.sqrt(dx * dx + dy * dy) / Math.SQRT2;
-
-        const vignette = this.smoothstep(
-          midpoint - feather,
-          midpoint + feather,
-          dist,
-        );
-        const factor = 1 - vignette * normalizedAmount;
-
-        const idx = (y * width + x) * 4;
-        data[idx] = Math.round(data[idx] * factor);
-        data[idx + 1] = Math.round(data[idx + 1] * factor);
-        data[idx + 2] = Math.round(data[idx + 2] * factor);
+    const key = [width, height, amount, midpoint, feather].join();
+    if (this.shade?.key !== key) {
+      // The same for every frame of a clip: worked out once.
+      const factor = new Float32Array(width * height);
+      for (let y = 0, i = 0; y < height; y++) {
+        for (let x = 0; x < width; x++, i++) {
+          const dist = Math.hypot((x - width / 2) / (width / 2), (y - height / 2) / (height / 2)) / Math.SQRT2;
+          factor[i] = 1 - (this.smoothstep(midpoint - feather, midpoint + feather, dist) * amount) / 100;
+        }
       }
+      this.shade = { key, factor };
+    }
+    const { factor } = this.shade;
+    for (let i = 0, idx = 0; i < factor.length; i++, idx += 4) {
+      data[idx] *= factor[i];
+      data[idx + 1] *= factor[i];
+      data[idx + 2] *= factor[i];
     }
   }
 

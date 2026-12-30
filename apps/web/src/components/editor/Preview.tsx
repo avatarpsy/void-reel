@@ -125,7 +125,7 @@ import { EditMonitorOverlay } from "./EditMonitorOverlay";
 import { useEditMonitorStore } from "../../stores/edit-monitor-store";
 import type { Clip, MotionPathConfig, GSAPMotionPathPoint } from "@openreel/core";
 import type { EffectMoment } from "../../bridges/effects-bridge";
-import { clipSourceTime, decodeSize, fitPicture, hasEffectKeyframes } from "@openreel/core";
+import { clipSourceTime, decodeSize, fitPicture, hasEffectKeyframes, PlayingFrames, PLAYING_POOL } from "@openreel/core";
 
 const clipMoment = (clip: Clip, time: number): EffectMoment => ({
   keyframes: [...(clip.keyframes ?? [])],
@@ -137,14 +137,6 @@ const clipMoment = (clip: Clip, time: number): EffectMoment => ({
 const playbackSize = (width: number, height: number, frameWidth: number, frameHeight: number) => {
   const fit = fitPicture(width, height, frameWidth, frameHeight);
   return { width: Math.max(2, Math.round(fit.width)), height: Math.max(2, Math.round(fit.height)) };
-};
-
-const getAdaptivePoolSize = (width: number, height: number): number => {
-  const pixels = width * height;
-  if (pixels >= 3840 * 2160) return 8;
-  if (pixels >= 2560 * 1440) return 7;
-  if (pixels >= 1920 * 1080) return 6;
-  return 5;
 };
 
 /**
@@ -1026,7 +1018,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       string,
       {
         input: { [Symbol.dispose]?: () => void };
-        sink: unknown;
+        sink: PlayingFrames;
         mediaId: string;
         clipId: string;
         trackIndex: number;
@@ -1076,6 +1068,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       resource.input[Symbol.dispose]?.();
     }
     playbackResourcesRef.current = new Map();
+    getVideoEngine().playingFrame = null;
 
     for (const [, bitmap] of imageBitmapCacheRef.current) {
       bitmap.close();
@@ -2759,8 +2752,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         // ── RAM cache: store frame from native playback ──
         const _sfn = Math.round(currentPlayhead * 30);
         try {
-          const _id = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          createImageBitmap(_id).then((bmp) => {
+          createImageBitmap(canvas).then((bmp) => {
             ramCacheRef.current.set(_sfn, bmp);
             if (_sfn % 30 === 0) {
               const range = ramCacheRef.current.getCachedRange();
@@ -2963,18 +2955,19 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         const s = playbackScaleRef.current || 1;
         const sinkWidth = Math.max(2, Math.round((settings.width || 1920) * s));
         const sinkHeight = Math.max(2, Math.round((settings.height || 1080) * s));
-        const sink = new CanvasSink(videoTrack, {
+        const sinkOptions = {
           alpha: await Promise.resolve((videoTrack as any).canBeTransparent?.()).then((v) => v === true, () => false),
           // The picture alone, in its own shape: bars would hide the track below.
           ...(own
             ? { width: videoTrack.displayWidth, height: videoTrack.displayHeight }
             : playbackSize(videoTrack.displayWidth, videoTrack.displayHeight, sinkWidth, sinkHeight)),
-          fit: "fill",
-          poolSize: getAdaptivePoolSize(sinkWidth, sinkHeight),
-        });
+          fit: "fill" as const,
+          poolSize: PLAYING_POOL,
+        };
+        const sink = new PlayingFrames(() => new CanvasSink(videoTrack, sinkOptions));
 
         return {
-          input,
+          input: { [Symbol.dispose]: () => { sink.close(); input[Symbol.dispose]?.(); } },
           sink,
           mediaId: clip.mediaId,
           clipId: clip.id,
@@ -3202,6 +3195,10 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         initInFlight.set(clip.id, p);
       };
       const PREWARM_SEC = 2;
+      getVideoEngine().playingFrame = async (clipId, sourceTime) => {
+        const frame = await playbackResourcesRef.current.get(clipId)?.sink.getCanvas(sourceTime);
+        return frame ? createImageBitmap(frame.canvas) : null;
+      };
 
       const ctx = offscreenCtxRef.current as unknown as CanvasRenderingContext2D;
       if (!ctx) {
@@ -3372,37 +3369,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             }
           }
 
-          /**
-           * A nest whose own transform/opacity/effects change its picture is
-           * not expanded (see expandCompoundPictures): its frame comes from
-           * the full engine — the export path — so it looks exactly as it
-           * will render.
-           */
-          if (
-            activeClips.some(({ clip }) => needsFullRender(clip)) ||
-            getVideoEngine().hasActiveTransition(timelineTracksRef.current, currentPlayhead)
-          ) {
-            try {
-              const frame = await getRenderBridge().renderFrame(currentPlayhead);
-              const mainCanvas = canvasRef.current;
-              const mainCtx = mainCanvas?.getContext("2d");
-              if (frame && mainCanvas && mainCtx) {
-                mainCtx.clearRect(0, 0, mainCanvas.width, mainCanvas.height);
-                mainCtx.drawImage(frame.image, 0, 0, mainCanvas.width, mainCanvas.height);
-              }
-            } catch { /* show the last frame; the next tick tries again */ }
-            masterClock.reportVideoTime(currentPlayhead);
-            const _nph = performance.now();
-            if (_nph - lastPlayheadUpdateRef.current >= PLAYHEAD_UPDATE_THROTTLE_MS) {
-              lastPlayheadUpdateRef.current = _nph;
-              setPlayheadPosition(currentPlayhead);
-            }
-            if (myGen !== frameGen) return;
-            isProcessingFrame = false;
-            if (isActive) animationRef.current = requestAnimationFrame(processMultiTrackFrame);
-            return;
-          }
-
           // Fire — never await — init for clips that just became active.
           for (const { clip, trackIndex } of activeClips) {
             kickInitClip(clip, trackIndex);
@@ -3436,6 +3402,37 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
               resources.input[Symbol.dispose]?.();
               playbackResourcesRef.current.delete(clipId);
             }
+          }
+
+          /**
+           * A nest whose own transform/opacity/effects change its picture is
+           * not expanded (see expandCompoundPictures): its frame comes from
+           * the full engine — the export path — so it looks exactly as it
+           * will render.
+           */
+          if (
+            activeClips.some(({ clip }) => needsFullRender(clip)) ||
+            getVideoEngine().hasActiveTransition(timelineTracksRef.current, currentPlayhead)
+          ) {
+            try {
+              const frame = await getRenderBridge().renderFrame(currentPlayhead, previewScale);
+              const mainCanvas = canvasRef.current;
+              const mainCtx = mainCanvas?.getContext("2d");
+              if (frame && mainCanvas && mainCtx) {
+                mainCtx.clearRect(0, 0, mainCanvas.width, mainCanvas.height);
+                mainCtx.drawImage(frame.image, 0, 0, mainCanvas.width, mainCanvas.height);
+              }
+            } catch { /* show the last frame; the next tick tries again */ }
+            masterClock.reportVideoTime(currentPlayhead);
+            const _nph = performance.now();
+            if (_nph - lastPlayheadUpdateRef.current >= PLAYHEAD_UPDATE_THROTTLE_MS) {
+              lastPlayheadUpdateRef.current = _nph;
+              setPlayheadPosition(currentPlayhead);
+            }
+            if (myGen !== frameGen) return;
+            isProcessingFrame = false;
+            if (isActive) animationRef.current = requestAnimationFrame(processMultiTrackFrame);
+            return;
           }
 
           const sortedClips = [...activeClips].sort(
@@ -3566,15 +3563,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
                   // sync (frame-correct); a genuinely hung decode is still
                   // caught by the frame watchdog. Real smoothness comes from
                   // read-ahead buffering (planned), not from dropping frames.
-                  const frameResult = await (
-                    resources.sink as {
-                      getCanvas: (time: number) => Promise<{
-                        canvas: HTMLCanvasElement | OffscreenCanvas;
-                        timestamp: number;
-                        duration: number;
-                      } | null>;
-                    }
-                  ).getCanvas(mediaTime);
+                  const frameResult = await resources.sink.getCanvas(mediaTime);
 
                   if (!isActive) return null;
 
