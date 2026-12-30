@@ -12,7 +12,8 @@
  * file in this directory exporting `surface = ...`.
  */
 
-import type { ClipKind } from "./types";
+import { titleEngine, type TextClip } from "@openreel/core";
+import type { ClipKind, InspectorSurfaceClip } from "./types";
 import { POSITION_WORDS, positionProblem } from "./position";
 import {
   type ClipPropertyDescriptor,
@@ -33,6 +34,25 @@ const XY = () => ({
   properties: { x: { type: "number" }, y: { type: "number" } },
   additionalProperties: false,
 });
+
+/**
+ * A title hangs from its position by the side it is aligned to, so left aligning
+ * a centred one threw it half its width to the right and off the frame. Move the
+ * position to that side, so the block stays where it was.
+ */
+function alignInPlace(align: string | undefined, clip: InspectorSurfaceClip, store: any): void {
+  const was = clip.raw as unknown as TextClip;
+  if (!align || align === was.style.textAlign || was.keyframes?.some((k) => k.property.startsWith("position"))) return;
+  const title = titleEngine.getTextClip(clip.id);
+  if (!title) return;
+  const { position, scale } = title.transform;
+  const frame = store.project.settings.width;
+  const wide = titleEngine.measureText(title.text, title.style, (frame * 0.9) / scale.x).width * scale.x;
+  const side = (a: string) => (a === "left" ? 0 : a === "right" ? 1 : 0.5);
+  store.updateClipTransform(clip.id, {
+    position: { x: position.x + ((side(align) - side(was.style.textAlign)) * wide) / frame, y: position.y },
+  });
+}
 
 const ENTRIES: ClipPropertyDescriptor[] = [
   // ── Blending ──
@@ -162,7 +182,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   {
     name: "text-style",
     description:
-      "Text style fields (font family, size, weight, color, stroke, shadow, alignment).",
+      "Text style fields (font family, size, weight, color, stroke, shadow, alignment). A new textAlign keeps the block where it is.",
     appliesTo: ["text"],
     storeMethod: "updateTextStyle",
     schema: {
@@ -189,6 +209,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
       examples: [{ fontSize: 96, color: "#ffffff" }],
     },
     toStoreArgs: (cfg) => [cfg],
+    then: (cfg, clip, store) => alignInPlace(cfg.textAlign, clip, store),
     fromClip: (clip) => (clip.raw as any).style ?? null,
   },
 ];

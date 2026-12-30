@@ -317,7 +317,9 @@ export class TitleEngine {
     // Fit the frame (see wrapTextToWidth). Word-timed captions scale
     // themselves in the word renderer and keep their single line.
     if (!(clip.captionWords && clip.captionWords.length > 0)) {
-      const sx = Math.max(0.01, Math.abs(transform.scale.x));
+      // At its resting size: measured while it grows, the lines broke anew on the way.
+      const sizes = (clip.keyframes ?? []).filter((k) => k.property === "scale.x").map((k) => Math.abs(Number(k.value)));
+      const sx = Math.max(0.01, ...(sizes.length ? sizes : [Math.abs(clip.transform.scale.x)]));
       visibleText = wrapTextToWidth((s) => ctx.measureText(s).width, visibleText, (width * 0.9) / sx);
     }
     const lines = visibleText.split("\n");

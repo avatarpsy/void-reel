@@ -18,6 +18,7 @@
   "keyframes": {"required":[],"fields":["keyframes","opacity","position","rotation","scale"]},
   "markers": {"required":["op"],"fields":["color","label","markerId","op","time"]},
   "mask": {"required":[],"fields":["expansion","feather","height","inverted","maskId","op","opacity","path","points","rotation","shape","width","x","y"]},
+  "multicam": {"required":["angles","cuts"],"fields":["angles","cuts","soundFrom"]},
   "sequences": {"required":["op"],"fields":["clipIds","name","op","sequenceId"]},
   "speed": {"required":[],"fields":["affectLinkedAudio","ramp","reversed","speed"]},
   "text-animation": {"required":["preset"],"fields":["inSec","outSec","preset"]},

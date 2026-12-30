@@ -33,7 +33,7 @@ export const surface: InspectorSurface<ClipEditsConfig> = {
     properties: {
       op: {
         enum: ["slip", "slide", "roll", "ripple-delete", "duplicate", "separate-audio", "copy-effects"],
-        description: "duplicate puts the copy on a new track at the same time. Each call of slip, slide, roll or duplicate does it again.",
+        description: "duplicate puts the copy on a new track, same time and place: move it after. Each call of slip, slide, roll or duplicate does it again.",
       },
       seconds: { type: "number", description: "For slip: positive shows later source. For slide: positive moves the clip later. For roll: positive moves the cut later. Refused past the end of the source." },
       fromClipId: { type: "string", description: "For copy-effects: the clip to copy the effects and colour from. They replace this clip's." },

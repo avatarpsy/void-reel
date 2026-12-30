@@ -788,6 +788,9 @@ function reinsertCreatedClip(entry: ClipHistoryEntry, trackId: string): boolean 
   return true;
 }
 
+/** A title copied on purpose, which the clean-up of leftover captions must keep. */
+export const TITLE_COPY = "copy-";
+
 /** Put a copy on a track, under a new id, with everything the original had. */
 async function placeCopy(
   set: (partial: Partial<ProjectState>) => void,
@@ -797,7 +800,7 @@ async function placeCopy(
   startTime: number,
 ): Promise<ActionResult> {
   if ("overlay" in copied) {
-    const id = uuidv4();
+    const id = `${TITLE_COPY}${uuidv4()}`;
     const overlay = { ...structuredClone(copied.overlay), id, trackId, startTime };
     if (!copied.engine.graphic) return get().addTextClip(overlay);
     asUndoStep(id, "Add copy", () => {
@@ -2282,10 +2285,11 @@ export const useProjectStore = create<ProjectState>()(
         // avoid race conditions from multiple store updates.
         const projectCopy = structuredClone(project);
 
-        // Add new audio timeline tracks as needed (reuse existing ones)
-        const existingAudioCount = projectCopy.timeline.tracks.filter(
-          (t) => t.type === "audio",
-        ).length;
+        // Add new audio timeline tracks as needed (reuse ones with room: music
+        // already playing there would sit under the separated sound's clip)
+        const fits = (t: Track) => t.type === "audio" && !t.locked
+          && trackHasRoom(t, videoClip.startTime, videoClip.startTime + videoClip.duration);
+        const existingAudioCount = projectCopy.timeline.tracks.filter(fits).length;
 
         const newTrackIds: string[] = [];
         for (let i = existingAudioCount; i < audioTrackCount; i++) {
@@ -2310,9 +2314,7 @@ export const useProjectStore = create<ProjectState>()(
         }
 
         // Capture audio track IDs from the (now-updated) projectCopy
-        const audioTimelineTracks = projectCopy.timeline.tracks.filter(
-          (t) => t.type === "audio",
-        );
+        const audioTimelineTracks = projectCopy.timeline.tracks.filter(fits);
 
         if (audioTimelineTracks.length === 0) {
           return {
@@ -2904,6 +2906,21 @@ export const useProjectStore = create<ProjectState>()(
               },
             };
             graphicsEngine.updateSVGClip(clipId, { transform: newTransform });
+            set({ project: { ...project, modifiedAt: Date.now() } });
+            return true;
+          }
+
+          const sticker = graphicsEngine.getStickerClip(clipId);
+          if (sticker) {
+            const was = sticker.transform;
+            graphicsEngine.updateStickerClip(clipId, {
+              transform: {
+                ...transformUpdate,
+                position: { ...was.position, ...transformUpdate.position },
+                scale: { ...was.scale, ...transformUpdate.scale },
+                anchor: { ...was.anchor, ...transformUpdate.anchor },
+              },
+            });
             set({ project: { ...project, modifiedAt: Date.now() } });
             return true;
           }

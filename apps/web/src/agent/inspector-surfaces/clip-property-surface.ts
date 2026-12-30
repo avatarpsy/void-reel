@@ -39,6 +39,8 @@ export interface ClipPropertyDescriptor {
    * Default: pass the whole config object as one argument.
    */
   toStoreArgs?: (config: any, clip: InspectorSurfaceClip) => unknown[];
+  /** Something else the edit has to carry with it, once it has worked. */
+  then?: (config: any, clip: InspectorSurfaceClip, store: any) => void;
   /** Why this config makes no sense on this clip, in words. */
   refuse?: (config: any, clip: InspectorSurfaceClip) => string | null | undefined;
   /**
@@ -74,6 +76,7 @@ export function makeClipPropertySurface(
       const extra = p.toStoreArgs ? p.toStoreArgs(config, clip) : [config];
       try {
         const r = (fn as Function).call(store, clip.id, ...extra);
+        if (r) p.then?.(config, clip, store);
         // Most update* return boolean. truthy = ok; void = ok; false = no clip found.
         return { ok: r !== false, note: `${p.name} ✓` };
       } catch (e: any) {

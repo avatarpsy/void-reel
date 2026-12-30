@@ -8,7 +8,7 @@ import { WelcomeScreen } from "./components/welcome";
 import { SharePage } from "./pages/SharePage";
 import { useUIStore } from "./stores/ui-store";
 import { useTimelineStore } from "./stores/timeline-store";
-import { useProjectStore } from "./stores/project-store";
+import { TITLE_COPY, useProjectStore } from "./stores/project-store";
 import { useEngineStore } from "./stores/engine-store";
 import { liveSwapAuthority, LIVE_SWAP_AUTHORITY_TTL_MS, normSwapUrl, recordLiveSwap } from "./services/live-swap-authority";
 import { planTakeWindow } from "./services/replace-clip-take";
@@ -255,8 +255,10 @@ export function consolidateCaptionTextClips(
     .filter(isAnchor)
     .map((c) => ({ start: c.startTime, end: c.startTime + c.duration }));
   const counts = new Map<string, number>();
-  for (const c of clips) counts.set(dupKey(c), (counts.get(dupKey(c)) ?? 0) + 1);
+  const onPurpose = (c: import("@openreel/core").TextClip) => c.id.startsWith(TITLE_COPY);
+  for (const c of clips) if (!onPurpose(c)) counts.set(dupKey(c), (counts.get(dupKey(c)) ?? 0) + 1);
   const isDuplicated = (c: import("@openreel/core").TextClip) =>
+    !onPurpose(c) &&
     (counts.get(dupKey(c)) ?? 0) >= 2;
 
   const out: import("@openreel/core").TextClip[] = [];

@@ -214,3 +214,36 @@ describe("effects", () => {
     expect((await run("color-advanced", { curves: { rgb: [{ x: 1, y: 1 }, { x: 0, y: 0 }] } })).error).toMatch(/^curves\.rgb/);
   });
 });
+
+describe("multicam", () => {
+  const twoCameras = () => {
+    const { project } = st();
+    const [t] = project.timeline.tracks;
+    useProjectStore.setState({ project: { ...project, timeline: { ...project.timeline, tracks: [
+      { ...t, clips: [{ ...clipOf("wide", 0), duration: 8, inPoint: 0, outPoint: 8 }] },
+      { ...t, id: "t2", clips: [{ ...clipOf("close", 1), trackId: "t2", duration: 6, inPoint: 2, outPoint: 8 }] },
+    ] } } });
+  };
+
+  it("shows one camera at a time and one camera's sound throughout", async () => {
+    twoCameras();
+    const r = await run("multicam", { angles: ["wide", "close"], cuts: [{ time: 2, angle: "close" }, { time: 5, angle: "wide" }] });
+    expect(r).toMatchObject({ ok: true, note: expect.stringMatching(/^3 shots/) });
+    const seen = st().project.timeline.tracks.map((t) => t.clips.map((c) => [c.startTime, c.startTime + c.duration, c.inPoint, !!c.muted]));
+    expect(seen).toEqual([[[0, 2, 0, true], [5, 8, 5, true]], [[2, 5, 3, true]], [[0, 8, 0, false]]]);
+  });
+
+  it("the sound stops with the film", async () => {
+    twoCameras();
+    await run("multicam", { angles: ["wide", "close"], cuts: [{ time: 2, angle: "close" }] });
+    const [sound] = st().project.timeline.tracks.at(-1)!.clips;
+    expect([sound.startTime, sound.duration]).toEqual([0, 7]);
+  });
+
+  it("refuses a camera that was not rolling, and changes nothing", async () => {
+    twoCameras();
+    const r = await run("multicam", { angles: ["wide", "close"], cuts: [{ time: 6, angle: "close" }, { time: 7.5, angle: "wide" }] });
+    expect(r.error).toMatch(/cuts\[0\]: close covers 1s to 7s, not 6s to 7.5s/);
+    expect(clips()).toHaveLength(2);
+  });
+});

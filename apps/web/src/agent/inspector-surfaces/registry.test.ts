@@ -40,9 +40,9 @@ describe("inspector surface registry", () => {
   /**
    * The write-only gap, as a test. Every surface that SETS state should be
    * able to report it; `auto-cut-silence` is the deliberate exception because
-   * it performs a cut rather than holding a setting, as does `clip-edits`.
+   * it performs a cut rather than holding a setting, as do `clip-edits` and `multicam`.
    */
-  const READ_EXEMPT = new Set(["auto-cut-silence", "clip-edits"]);
+  const READ_EXEMPT = new Set(["auto-cut-silence", "clip-edits", "multicam"]);
 
   it("every stateful surface is readable", () => {
     const missing = all

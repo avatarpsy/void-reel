@@ -138,4 +138,14 @@ describe("copy, cut and paste", () => {
     for (let i = 0; i < 3; i++) await st().undo();
     expect([st().getAllTextClips().length, shapes().length]).toEqual([1, 1]);
   });
+
+  it("moves a sticker, keeping what was not named", async () => {
+    const s = st().createStickerClip({
+      id: "s", trackId: "g", startTime: 0, duration: 2, type: "sticker", imageUrl: "", keyframes: [],
+      transform: { position: { x: 0.5, y: 0.5 }, scale: { x: 2, y: 2 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 },
+    } as never)!;
+    expect(st().updateClipTransform(s.id, { position: { x: 0.2, y: 0.3 } } as never)).toBe(true);
+    const now = () => useEngineStore.getState().getGraphicsEngine()!.getStickerClip(s.id)!.transform;
+    expect([now().position, now().scale]).toEqual([{ x: 0.2, y: 0.3 }, s.transform.scale]);
+  });
 });
