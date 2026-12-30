@@ -3,30 +3,68 @@
  * groups are read by no renderer, so this edits the timeline itself with the
  * same split, remove and separate-audio a person uses.
  */
+import { isRetimed, type Clip } from "@openreel/core";
 import type { InspectorSurface } from "./types";
+import { soundForOffset, soundOffset } from "../../services/sound-offset";
 import { useProjectStore } from "../../stores/project-store";
 
 export interface MulticamConfig {
   angles: string[];
-  cuts: Array<{ time: number; angle: string }>;
+  syncBySound?: boolean;
+  cuts?: Array<{ time: number; angle: string }>;
   soundFrom?: string;
 }
 
 const NEAR = 0.02;
 const s = () => useProjectStore.getState();
 
+/** Moves every other angle to where it hears the same as the first. All of them or none. */
+async function inStep([first, ...others]: Clip[]): Promise<{ ok: boolean; why: string }> {
+  const no = (why: string) => ({ ok: false, why });
+  const heard = async (clip: Clip) => {
+    const item = s().getMediaItem(clip.mediaId);
+    return item ? soundForOffset(item, clip.audioTrackIndex ?? 0) : null;
+  };
+  for (const c of [first, ...others]) if (isRetimed({ ...c, clipId: c.id })) return no(`${c.id} does not play at normal speed`);
+  const reference = await heard(first);
+  if (!reference) return no(`${first.id} has no sound that can be read`);
+  const places: Array<{ clip: Clip; start: number; cut: number; by: number }> = [];
+  for (const clip of others) {
+    const own = await heard(clip);
+    if (!own) return no(`${clip.id} has no sound that can be read`);
+    const { seconds, clear } = soundOffset(reference, own);
+    if (!clear) return no(`${clip.id} has no clear match with ${first.id}: they may not have recorded the same moment. Move it by hand`);
+    const start = first.startTime + clip.inPoint + seconds - first.inPoint;
+    // What was filmed before the timeline begins is cut off.
+    const cut = Math.max(0, -start);
+    if (cut > clip.duration - 0.1) return no(`${clip.id} ends before the timeline begins`);
+    const end = start + clip.duration;
+    const track = s().project.timeline.tracks.find((t) => t.id === clip.trackId)!;
+    const other = track.clips.find((c) => c.id !== clip.id && c.startTime < end - 1e-3 && c.startTime + c.duration > start + cut + 1e-3);
+    if (other) return no(`${clip.id} belongs at ${(start + cut).toFixed(2)}s, where ${other.id} is on its track`);
+    places.push({ clip, start: start + cut, cut, by: start - clip.startTime });
+  }
+  for (const { clip, start, cut } of places) {
+    const r = await s().trimClip(clip.id, clip.inPoint + cut, clip.outPoint, start);
+    if (!r.success) return no(`${clip.id}: ${r.error?.message ?? "could not be moved"}`);
+  }
+  return { ok: true, why: places.map((p) => `${p.clip.id} moved by ${p.by.toFixed(3)}s${p.cut ? `, its first ${p.cut.toFixed(2)}s cut off` : ""}`).join(", ") };
+}
+
 export const surface: InspectorSurface<MulticamConfig> = {
   name: "multicam",
   description:
-    "Cut between cameras that filmed the same moment. Put each camera's clip on its own track first, moved so they are in step. The film starts on the first angle, changes at each cut, and keeps one camera's sound throughout. No clipIds.",
+    "Cut between cameras that filmed the same moment. Put each camera's clip on its own track first. syncBySound lines them up by what they all heard. The film starts on the first angle, changes at each cut, and keeps one camera's sound throughout. No clipIds.",
   appliesTo: ["project"],
   schema: {
     type: "object",
-    required: ["angles", "cuts"],
+    required: ["angles"],
+    anyOf: [{ required: ["cuts"] }, { required: ["syncBySound"] }],
     properties: {
       angles: { type: "array", items: { type: "string" }, minItems: 2, uniqueItems: true, description: "Clip ids, one for each camera. The first opens the film." },
+      syncBySound: { type: "boolean", description: "First move the other angles into step with the first one, which stays. Moves nothing if the match is not clear. Alone, without cuts, it only does this." },
       cuts: {
-        type: "array", minItems: 1, description: "In time order.",
+        type: "array", minItems: 1, description: "In time order, timed after the sync.",
         items: {
           type: "object", required: ["time", "angle"], additionalProperties: false,
           properties: {
@@ -38,12 +76,12 @@ export const surface: InspectorSurface<MulticamConfig> = {
       soundFrom: { type: "string", description: "The clip id whose sound is kept. Default: the first angle." },
     },
     additionalProperties: false,
-    examples: [{ angles: ["clip-wide", "clip-close"], cuts: [{ time: 4.2, angle: "clip-close" }, { time: 9, angle: "clip-wide" }] }],
+    examples: [{ angles: ["clip-wide", "clip-close"], syncBySound: true, cuts: [{ time: 4.2, angle: "clip-close" }, { time: 9, angle: "clip-wide" }] }],
   },
-  apply: async (_target, { angles, cuts, soundFrom = angles[0] }) => {
+  apply: async (_target, { angles, cuts, syncBySound, soundFrom = angles[0] }) => {
     const fail = (error: string) => ({ ok: false, error });
     const media = new Map(s().project.mediaLibrary.items.map((m) => [m.id, m]));
-    const clips = angles.map((id) => s().getClip(id));
+    let clips = angles.map((id) => s().getClip(id));
     for (const [i, clip] of clips.entries()) {
       if (!clip) return fail(`angles[${i}]: no clip "${angles[i]}"`);
       const track = s().project.timeline.tracks.find((t) => t.id === clip.trackId);
@@ -52,6 +90,14 @@ export const surface: InspectorSurface<MulticamConfig> = {
       if (clips.findIndex((c) => c?.trackId === clip.trackId) !== i) return fail(`angles[${i}]: shares track ${clip.trackId} with another angle. Each camera needs its own track`);
     }
     if (!angles.includes(soundFrom)) return fail(`soundFrom: "${soundFrom}" is not one of the angles`);
+    let moved = "";
+    if (syncBySound) {
+      const r = await inStep(clips.map((c) => c!));
+      if (!r.ok) return fail(`syncBySound: ${r.why}. Nothing was moved.`);
+      moved = r.why;
+      clips = angles.map((id) => s().getClip(id));
+    }
+    if (!cuts?.length) return { ok: true, note: moved || "nothing to do" };
     const span = clips.map((c) => [c!.startTime, c!.startTime + c!.duration]);
     const end = Math.max(...span.map((x) => x[1]));
     // [from, to, angle] for every stretch of the film.
@@ -107,6 +153,6 @@ export const surface: InspectorSurface<MulticamConfig> = {
       return fail(String((e as Error).message));
     }
     const sound = hasSound(keeps) ? `sound of ${soundFrom} on its own track, the others muted` : `${soundFrom} has no sound`;
-    return { ok: true, note: `${shots.length} shots, ${sound}` };
+    return { ok: true, note: [moved, `${shots.length} shots, ${sound}`].filter(Boolean).join("; ") };
   },
 };

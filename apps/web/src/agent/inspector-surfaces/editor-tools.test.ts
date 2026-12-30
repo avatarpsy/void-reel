@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as offsets from "../../services/sound-offset";
 import { GraphicsEngine, TitleEngine, getSpeedEngine, type Clip, type Project } from "@openreel/core";
 import { getEffectsBridge } from "../../bridges/effects-bridge";
 import { useEngineStore } from "../../stores/engine-store";
@@ -12,6 +13,16 @@ const clipOf = (id: string, startTime: number): Clip => ({
   transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 },
   volume: 1, keyframes: [],
 });
+/** Bursts of noise with gaps, like speech; another seed is another speaker. */
+function talk(seconds: number, seed: number): Float32Array {
+  let x = seed * 7919, loud = 0, last = 0;
+  const next = () => ((x = (x * 48271) % 2147483647) / 2147483647);
+  return Float32Array.from({ length: seconds * 8000 }, (_, i) => {
+    if (i % 1200 === 0) loud = next() > 0.35 ? 0.1 + next() * 0.4 : 0;
+    return (last = last * 0.6 + (next() - 0.5) * loud);
+  });
+}
+const noisier = (sound: Float32Array) => { const hiss = talk(20, 99); return sound.map((v, i) => 0.3 * v + 0.05 * hiss[i]); };
 const st = () => useProjectStore.getState();
 const clips = () => st().project.timeline.tracks.flatMap((t) => t.clips);
 const targetsOf = (name: string, id: string) => {
@@ -241,6 +252,41 @@ describe("multicam", () => {
     expect(r).toMatchObject({ ok: true, note: expect.stringMatching(/^3 shots/) });
     const seen = st().project.timeline.tracks.map((t) => t.clips.map((c) => [c.startTime, c.startTime + c.duration, c.inPoint, !!c.muted]));
     expect(seen).toEqual([[[0, 2, 0, true], [5, 8, 5, true]], [[2, 5, 3, true]], [[0, 8, 0, false]]]);
+  });
+
+  describe("syncBySound", () => {
+    let sounds: Record<string, Float32Array>;
+    beforeEach(() => {
+      twoCameras();
+      const { project } = st();
+      const items = ["wide", "close"].map((id) => ({ id, name: id, type: "video", metadata: { duration: 12, channels: 1 } }));
+      const tracks = project.timeline.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => ({ ...c, mediaId: c.id })) }));
+      useProjectStore.setState({ project: { ...project, mediaLibrary: { items }, timeline: { ...project.timeline, tracks } } as unknown as Project });
+      vi.spyOn(offsets, "soundForOffset").mockImplementation(async (m) => sounds[(m as { id: string }).id] ?? null);
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+    const where = () => { const c = st().getClip("close")!; return [c.startTime, c.duration, c.inPoint].map((v) => +v.toFixed(3)); };
+
+    it("moves the second camera into step and cuts there", async () => {
+      sounds = { wide: talk(12, 1), close: noisier(talk(12, 1).subarray(1.25 * 8000)) };
+      const r = await run("multicam", { angles: ["wide", "close"], syncBySound: true, cuts: [{ time: 4, angle: "close" }] });
+      expect(r).toMatchObject({ ok: true, note: expect.stringMatching(/^close moved by 2\.250s; 2 shots/) });
+      expect(st().project.timeline.tracks[1].clips.map((c) => [c.startTime, +c.inPoint.toFixed(3)])).toEqual([[4, 2.75]]);
+    });
+
+    it("cuts off what was filmed before the timeline begins", async () => {
+      sounds = { wide: talk(12, 1).subarray(4 * 8000), close: noisier(talk(12, 1)) };
+      expect(await run("multicam", { angles: ["wide", "close"], syncBySound: true })).toMatchObject({ ok: true });
+      expect(where()).toEqual([0, 4, 4]);
+    });
+
+    it("moves nothing when they did not hear the same", async () => {
+      sounds = { wide: talk(12, 1), close: talk(12, 2) };
+      const r = await run("multicam", { angles: ["wide", "close"], syncBySound: true, cuts: [{ time: 4, angle: "close" }] });
+      expect(r.error).toMatch(/^syncBySound: close has no clear match with wide.*Nothing was moved/);
+      expect(where()).toEqual([1, 6, 2]);
+      expect(clips()).toHaveLength(2);
+    });
   });
 
   it("the sound stops with the film", async () => {
