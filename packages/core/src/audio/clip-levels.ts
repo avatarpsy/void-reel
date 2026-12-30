@@ -66,15 +66,19 @@ export function throughGroup(clip: Clip, group: Clip, offset: number): Clip {
   for (let i = 0; i <= 10; i++) {
     stops.push((fadeIn * i) / 10 - offset, group.duration - (fadeOut * i) / 10 - offset, (own[0] * i) / 10, clip.duration - ((clip.duration - own[1]) * i) / 10);
   }
-  const times = [...new Set(stops.filter((t) => t >= 0 && t <= clip.duration))].sort((a, b) => a - b);
+  return withLine(clip, stops.filter((t) => t >= 0 && t <= clip.duration), (time) =>
+    gainAt(inner, clip.duration, time) * gainAt(outer, group.duration, time + offset));
+}
+
+/** The clip with its whole loudness, fades included, as one volume line. */
+export function withLine(clip: Clip, stops: number[], value: (t: number) => number): Clip {
   return {
     ...clip,
     fade: undefined,
     keyframes: [
       ...(clip.keyframes ?? []).filter((k) => k.property !== "volume"),
-      ...times.map((time) => ({
-        id: `group-${time}`, time, property: "volume", easing: "linear" as const,
-        value: gainAt(inner, clip.duration, time) * gainAt(outer, group.duration, time + offset),
+      ...[...new Set(stops)].sort((a, b) => a - b).map((time) => ({
+        id: `line-${time}`, time, property: "volume", easing: "linear" as const, value: value(time),
       })),
     ],
   };

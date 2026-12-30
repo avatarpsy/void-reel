@@ -6,6 +6,7 @@ export * from "./audio-effects-engine";
 export * from "./clip-levels";
 export * from "./decode-audio";
 export * from "./dynamics";
+export * from "./heard-timeline";
 export * from "./master-bus";
 export * from "./noise-reduction";
 export * from "./realtime-audio-graph";

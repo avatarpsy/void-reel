@@ -1,6 +1,5 @@
 import type { Timeline, Track, Clip } from "../types/timeline";
 import type { MediaItem, Project } from "../types/project";
-import { flattenCompoundAudio } from "../timeline/flatten-compounds";
 import type {
   AudioEngineConfig,
   AudioTrackRenderInfo,
@@ -12,8 +11,9 @@ import type {
 import { DEFAULT_AUDIO_CONFIG } from "./types";
 import { measureLoudnessOf } from "./loudness";
 import { isRetimed, renderRetimedAudio } from "./retimed-audio";
-import { activeAudioEffects, processedAudio } from "./audio-effects-engine";
+import { activeAudioEffects, clipAudio } from "./audio-effects-engine";
 import { clipLevels, clipPan, scheduleGain } from "./clip-levels";
+import { heardTimeline } from "./heard-timeline";
 import { assembleAudio, decodeAudio, openAudioTrack, resampleAudio } from "./decode-audio";
 
 const SEGMENTED_AUDIO_DECODE_THRESHOLD_SECONDS = 120;
@@ -140,15 +140,13 @@ export class AudioEngine {
      * The picture solves this by recursion (the compound's tracks go through a
      * whole `renderFrame`); audio has no equivalent, and teaching the mixer
      * about sequences would put timeline structure inside a thing whose job is
-     * to sum samples. `flattenCompoundAudio` hands it a timeline with no
-     * sequences in it instead — the inner clips, offset, trimmed and
-     * gain-scaled to the instance — so the mixer stays a mixer.
-     *
-     * Returns the timeline untouched when nothing is nested, so an ordinary
-     * project pays nothing.
+     * to sum samples. `heardTimeline` hands it a timeline with no sequences in
+     * it instead — the inner clips, offset, trimmed and gain-scaled to the
+     * instance — so the mixer stays a mixer. It also carries the sound across a
+     * crossfade and past the end of a clip that still rings.
      */
     const audioTracks = this.getAudioTracksAtTime(
-      flattenCompoundAudio(project),
+      heardTimeline(project),
       startTime,
       duration,
     );
@@ -292,7 +290,7 @@ export class AudioEngine {
       speed: clip.speed || 1,
       reversed: clip.reversed || false,
       audioTrackIndex: clip.audioTrackIndex,
-      audioEffects: activeAudioEffects(clip),
+      clip,
       clipTimeOffset: offsetInClip,
       inPoint: clip.inPoint,
       clipDuration: clip.duration,
@@ -345,11 +343,12 @@ export class AudioEngine {
       if (mediaItem.blob) this.silentMedia.add(silentKey);
       return;
     }
-    const audioBuffer = await processedAudio(decoded, clipInfo.audioEffects ?? []);
+    const audioBuffer = await clipAudio(decoded, clipInfo.clip);
+    if (!audioBuffer) return;
 
     const retimed = isRetimed(clipInfo);
     const heard = retimed
-      ? renderRetimedAudio(context, audioBuffer, {
+      ? renderRetimedAudio(audioBuffer, {
           clipId: clipInfo.clipId,
           inPoint: clipInfo.inPoint ?? clipInfo.sourceTime,
           duration: clipInfo.clipDuration ?? clipInfo.duration,
@@ -389,7 +388,7 @@ export class AudioEngine {
     return (
       mediaItem.metadata.duration >= SEGMENTED_AUDIO_DECODE_THRESHOLD_SECONDS &&
       !isRetimed(clipInfo) &&
-      (clipInfo.audioEffects?.length ?? 0) === 0
+      activeAudioEffects(clipInfo.clip).length === 0
     );
   }
 

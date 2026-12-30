@@ -22,10 +22,11 @@ import {
   initializeRealtimeAudioGraph,
   type AudioClipSchedule,
 } from "../audio/realtime-audio-graph";
-import { activeAudioEffects, playableAudio } from "../audio/audio-effects-engine";
+import { clipAudioNow } from "../audio/audio-effects-engine";
 import { clipLevels, clipPan } from "../audio/clip-levels";
 import { masterVolumeOf } from "../audio/master-bus";
 import { getHostMediaFetcher, getHostMediaSource, rewriteToProxy } from "../utils/cors-proxy";
+import { heardTimeline } from "../audio/heard-timeline";
 import { flattenCompoundAudio } from "../timeline/flatten-compounds";
 
 export class PlaybackController {
@@ -592,7 +593,7 @@ export class PlaybackController {
     // FLATTENED, like the preload and the export mixer: a nested sequence's
     // narration lives inside the compound, and scheduling only the outer
     // instance clip played the sequence SILENT in the preview.
-    const timeline = flattenCompoundAudio(this.project);
+    const timeline = heardTimeline(this.project);
 
     for (const track of timeline.tracks) {
       if (track.type !== "audio" && track.type !== "video") continue;
@@ -619,12 +620,13 @@ export class PlaybackController {
         if (!mediaItem.blob && !mediaItem.originalUrl) continue;
 
         const cachedBuffer = this.getOrDecodeAudioBuffer(mediaItem);
-        if (!cachedBuffer) continue;
+        const sound = cachedBuffer && clipAudioNow(cachedBuffer, clip);
+        if (!sound) continue;
 
         schedules.push({
           clipId: clip.id,
           trackId: track.id,
-          audioBuffer: playableAudio(clip.id, cachedBuffer, activeAudioEffects(clip)),
+          audioBuffer: sound,
           startTime: clip.startTime,
           endTime: clipEnd,
           mediaOffset: clip.inPoint,

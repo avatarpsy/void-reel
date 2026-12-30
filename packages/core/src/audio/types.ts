@@ -1,4 +1,4 @@
-import type { Effect } from "../types/timeline";
+import type { HeardClip } from "./heard-timeline";
 
 export interface AudioWaveformData {
   readonly peaks: Float32Array;
@@ -50,8 +50,8 @@ export interface AudioClipRenderInfo {
    * preview's volume line.
    */
   readonly automationVolume?: ReadonlyArray<{ time: number; value: number }>;
-  /** The clip's sound effects that are switched on. */
-  readonly audioEffects?: ReadonlyArray<Effect>;
+  /** The clip this is a part of, from the heard timeline. */
+  readonly clip: HeardClip;
   /** How far into the clip the render range starts (clip-local seconds). */
   readonly clipTimeOffset?: number;
   /** The clip's own in point and full length, for a retimed clip. */

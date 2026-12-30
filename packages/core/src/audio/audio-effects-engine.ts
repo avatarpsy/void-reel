@@ -8,12 +8,14 @@
  * over the media's sound, and both play the result.
  *
  * The WHOLE media file is processed, not the trimmed part, so a split, a trim
- * or a move never changes how a moment sounds.
+ * or a move never changes how a moment sounds. What reverb and delay still have
+ * to say when a clip ends is its ring (heard-timeline.ts places it).
  */
-import type { Effect } from "../types/timeline";
+import type { Clip, Effect } from "../types/timeline";
 import type { AudioEffectParams } from "../types/effects";
 import { gate, limit } from "./dynamics";
 import { reduceNoise } from "./noise-reduction";
+import { isRetimed, renderRetimedAudio } from "./retimed-audio";
 
 const clamp = (v: number | undefined, fallback: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, Number.isFinite(v) ? (v as number) : fallback));
@@ -47,10 +49,12 @@ function compressorNode(context: BaseAudioContext, params: Partial<AudioEffectPa
   return { input: c, output: c };
 }
 
+const roomSeconds = (roomSize: number) => 0.5 + roomSize * 3.5;
+
 /** The room as decaying noise. Seeded, so a render is the same every time. */
 function impulseResponse(context: BaseAudioContext, roomSize: number, damping: number): AudioBuffer {
   const rate = context.sampleRate;
-  const duration = 0.5 + roomSize * 3.5;
+  const duration = roomSeconds(roomSize);
   const length = Math.floor(rate * duration);
   const buffer = context.createBuffer(2, length, rate);
   let seed = 20260101;
@@ -185,7 +189,7 @@ const processed = new WeakMap<AudioBuffer, Processed>();
 /** Chains kept per media file: a few clips of one take, and the last undo. */
 const KEEP = 6;
 
-const chainKey = (effects: ReadonlyArray<Effect>) => JSON.stringify(effects.map((e) => [e.type, e.params]));
+export const chainKey = (effects: ReadonlyArray<Effect>) => JSON.stringify(effects.map((e) => [e.type, e.params]));
 
 /** The media's sound with the chain applied, made once per chain. */
 export function processedAudio(buffer: AudioBuffer, effects: ReadonlyArray<Effect>): Promise<AudioBuffer> {
@@ -227,4 +231,96 @@ export function playableAudio(clipId: string, buffer: AudioBuffer, effects: Read
   if (have) { entry!.heard.set(clipId, key); return have; }
   if (!entry?.running.size) void processedAudio(buffer, effects);
   return entry?.done.get(entry.heard.get(clipId) ?? "") ?? buffer;
+}
+
+const LONGEST_RING_SEC = 10;
+
+/** How long a chain is still heard after the sound stops: to the end of the
+ *  room, and until the echoes are 60 dB down. */
+export function ringOf(effects: ReadonlyArray<Effect>): { seconds: number; fadeOut: number } {
+  let seconds = 0;
+  for (const { type, params } of effects) {
+    const p = params as Record<string, number>;
+    if (type === "reverb" && clamp(p.wetLevel, 0.5, 0, 1) > 0) {
+      seconds += roomSeconds(clamp(p.roomSize, 0.5, 0, 1)) + clamp(p.preDelay, 0, 0, 100) / 1000;
+    } else if (type === "delay" && clamp(p.wetLevel, 0.5, 0, 1) > 0) {
+      const feedback = clamp(p.feedback, 0.3, 0, 0.95);
+      seconds += clamp(p.time, 0.5, 0, 2) * (1 + (feedback > 0 ? Math.ceil(Math.log(0.001) / Math.log(feedback)) : 0));
+    }
+  }
+  if (seconds > LONGEST_RING_SEC) return { seconds: LONGEST_RING_SEC, fadeOut: LONGEST_RING_SEC / 2 };
+  return { seconds, fadeOut: Math.min(0.02, seconds) };
+}
+
+/** What rings after `clip` ends: its last seconds and then silence through the
+ *  chain, from the moment it ends. */
+async function renderRing(buffer: AudioBuffer, clip: Clip): Promise<AudioBuffer> {
+  const effects = activeAudioEffects(clip);
+  const first = effects.findIndex((e) => e.type === "reverb" || e.type === "delay");
+  const { seconds } = ringOf(effects);
+  let heard = await processedAudio(buffer, effects.slice(0, first));
+  const rate = heard.sampleRate;
+  let last = Math.round(((clip.inPoint ?? 0) + clip.duration) * rate);
+  if (isRetimed({ ...clip, clipId: clip.id })) {
+    const from = Math.max(0, clip.duration - seconds - 1);
+    heard = renderRetimedAudio(heard, { ...clip, clipId: clip.id, inPoint: clip.inPoint ?? 0 }, from);
+    last = heard.length;
+  }
+  const lead = Math.min(last, Math.ceil((seconds + 1) * rate));
+  const cut = channelsOf(heard).map((c) => {
+    const x = new Float32Array(lead + Math.ceil(seconds * rate));
+    x.set(c.subarray(last - lead, last));
+    return x;
+  });
+  const rung = await applyAudioEffects(toBuffer(cut, rate), effects.slice(first));
+  return toBuffer(channelsOf(rung).map((c) => c.subarray(lead)), rate);
+}
+
+interface Rings { done: Map<string, AudioBuffer>; running: Map<string, Promise<AudioBuffer | null>> }
+const rings = new WeakMap<AudioBuffer, Rings>();
+const KEEP_RINGS = 40;
+
+const ringKey = (clip: Clip) => JSON.stringify([
+  chainKey(activeAudioEffects(clip)), clip.inPoint, clip.duration, clip.speed, clip.reversed,
+  isRetimed({ ...clip, clipId: clip.id }) ? clip.id : "",
+]);
+
+function ringAudio(buffer: AudioBuffer, clip: Clip): Promise<AudioBuffer | null> {
+  let entry = rings.get(buffer);
+  if (!entry) rings.set(buffer, (entry = { done: new Map(), running: new Map() }));
+  const { done, running } = entry;
+  const key = ringKey(clip);
+  const have = done.get(key);
+  if (have) return Promise.resolve(have);
+  const busy = running.get(key);
+  if (busy) return busy;
+  const job = renderRing(buffer, clip)
+    .then((out) => {
+      if (done.size >= KEEP_RINGS) done.delete(done.keys().next().value as string);
+      done.set(key, out);
+      return out;
+    })
+    .catch((error) => {
+      console.warn("[audio effects] no ring after the clip:", error);
+      return null;
+    })
+    .finally(() => running.delete(key));
+  running.set(key, job);
+  return job;
+}
+
+type Sounding = Clip & { readonly rings?: Clip };
+
+/** The sound to play for a clip of the heard timeline: the media with its chain
+ *  in it, or what rings after a clip. */
+export function clipAudio(buffer: AudioBuffer, clip: Sounding): Promise<AudioBuffer | null> {
+  return clip.rings ? ringAudio(buffer, clip.rings) : processedAudio(buffer, activeAudioEffects(clip));
+}
+
+/** The same, for the live scheduler: what is ready now. */
+export function clipAudioNow(buffer: AudioBuffer, clip: Sounding): AudioBuffer | null {
+  if (!clip.rings) return playableAudio(clip.id, buffer, activeAudioEffects(clip));
+  const have = rings.get(buffer)?.done.get(ringKey(clip.rings));
+  if (!have) void ringAudio(buffer, clip.rings);
+  return have ?? null;
 }

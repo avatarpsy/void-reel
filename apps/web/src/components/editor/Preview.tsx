@@ -87,8 +87,9 @@ import {
   isRetimed,
   cachedRetimedAudio,
   activeAudioEffects,
-  playableAudio,
-  processedAudio,
+  clipAudio,
+  clipAudioNow,
+  heardTimeline,
   clipLevels,
   clipPan,
   decodeAudio,
@@ -110,7 +111,6 @@ import {
   compoundIdOfClip,
   // …and the same flattener the export mixer uses, so preview and export
   // agree about what a nested sequence SOUNDS like, not just what it looks like.
-  flattenCompoundAudio,
   // …and their PICTURE as ordinary clips, so playback decodes only the clips
   // around the playhead, however many sequences the film has.
   expandCompoundPictures,
@@ -1208,9 +1208,8 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       for (const clip of track.clips) {
         if (clip.startTime + clip.duration < from || clip.startTime > to) continue;
         const cacheKey = getAudioBufferCacheKey(clip.mediaId, clip.audioTrackIndex);
-        const effects = activeAudioEffects(clip);
         const decoded = audioBufferCacheRef.current.get(cacheKey);
-        if (decoded && effects.length > 0) jobs.push(processedAudio(decoded, effects).then(() => undefined));
+        if (decoded && needsWholeSound(clip)) jobs.push(clipAudio(decoded, clip).then(() => undefined));
         if (decoded || audioUndecodableRef.current.has(cacheKey)) continue;
         const pending = audioDecodeInFlightRef.current.get(cacheKey);
         if (pending) { jobs.push(pending); continue; }
@@ -1234,7 +1233,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             const audioBuffer = await decodeAudio(mediaBlob, audioContext, clip.audioTrackIndex ?? 0);
             if (!audioBuffer) { audioUndecodableRef.current.add(cacheKey); return; }
             audioBufferCacheRef.current.set(cacheKey, audioBuffer);
-            await processedAudio(audioBuffer, effects);
+            await clipAudio(audioBuffer, clip);
           } catch {
             audioUndecodableRef.current.add(cacheKey); // no audio track — scheduler skips it
           }
@@ -1268,18 +1267,18 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   }, [restingAt, project.timeline, preDecodeAudioWindow]);
 
   /**
-   * What can make a sound, with nested sequences expanded (offset, trimmed,
-   * group volume applied). Memoised per (tracks, compounds) so the scheduler,
-   * which asks every tick, does the work once per edit.
+   * What is heard, as the export hears it (heard-timeline.ts). Memoised per
+   * (tracks, compounds) so the scheduler, which asks every tick, does the work
+   * once per edit.
    */
   const audibleCacheRef = useRef<{ tracks: unknown; compounds: unknown; result: Track[] } | null>(null);
   const audibleTracks = useCallback((): Track[] => {
     const liveTracks = timelineTracksRef.current;
     const proj = useProjectStore.getState().project;
-    if (!proj?.compoundClips?.length) return liveTracks;
+    if (!proj) return liveTracks;
     const hit = audibleCacheRef.current;
     if (hit && hit.tracks === liveTracks && hit.compounds === proj.compoundClips) return hit.result;
-    const result = flattenCompoundAudio({
+    const result = heardTimeline({
       ...proj,
       timeline: { ...proj.timeline, tracks: liveTracks },
     }).tracks;
@@ -1290,8 +1289,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
   const lastLookaheadRef = useRef(-Infinity);
   const getAudioClipsForScheduler = useCallback(
     (time: number): AudioClipSchedule[] => {
-      const projectStore = useProjectStore.getState();
-
       /**
        * NESTED SEQUENCES ARE FLATTENED BEFORE SCHEDULING.
        *
@@ -1331,19 +1328,15 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             continue;
           }
 
-          // A clip from inside a nested sequence (`inst::inner`) is not on the
-          // master: its own flattened copy carries the fades and the volume
-          // line (already re-timed to the instance window). Looking it up by
-          // id dropped them, so a nest's fades and ducking were inaudible.
-          const clipData = projectStore.getClip(clip.id) ?? clip;
           const retimed = !!audioBuffer && isRetimed({ ...clip, clipId: clip.id });
-          const sound = audioBuffer && playableAudio(clip.id, audioBuffer, activeAudioEffects(clipData));
+          const sound = audioBuffer && clipAudioNow(audioBuffer, clip);
+          if (!sound && !streamed) continue;
 
           schedules.push({
             clipId: clip.id,
             trackId: track.id,
             audioBuffer: retimed
-              ? cachedRetimedAudio(getRealtimeAudioGraph().getAudioContext(), sound!, {
+              ? cachedRetimedAudio(sound!, {
                   clipId: clip.id, inPoint: clip.inPoint || 0, duration: clip.duration,
                   speed: clip.speed, reversed: clip.reversed,
                 })
@@ -1351,11 +1344,11 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             startTime: clip.startTime,
             endTime: clipEnd,
             mediaOffset: retimed ? 0 : clip.inPoint || 0,
-            pan: clipPan(clipData),
+            pan: clipPan(clip),
             speed: retimed ? 1 : clip.speed ?? 1,
             // The export's own rules (clip-levels.ts). A muted clip is still
             // scheduled, silent, so unmuting one mid-playback brings it back.
-            ...clipLevels({ ...clipData, volume: clip.volume, muted: clip.muted || clipData.muted }),
+            ...clipLevels(clip),
           });
           if (streamed) {
             // Replace the whole-clip entry with its decoded pieces.
