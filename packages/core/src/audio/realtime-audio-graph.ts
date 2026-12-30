@@ -151,7 +151,7 @@ export class RealtimeAudioGraph {
 
   /** The saved master fader (1 = 0 dB, 4 = +12 dB). Persists across preview mute. */
   setMasterVolume(volume: number): void {
-    this.masterVolume = Math.max(0, Math.min(4, volume));
+    this.masterVolume = Math.max(0, Math.min(8, volume));
     this.applyMasterGain();
   }
 

@@ -80,3 +80,15 @@ registerProcessor("master-limiter", class extends AudioWorkletProcessor {
     URL.revokeObjectURL(url);
   }
 }
+
+/** A whole mix at another master volume, as the export would write it. */
+export function finishMix(mix: Float32Array[], sampleRate: number, volume: number): Float32Array[] {
+  const limiter = createLimiter(sampleRate, mix.length, MASTER_CEILING_DB);
+  const longer = mix.map((data) => {
+    const input = new Float32Array(data.length + limiter.latency);
+    for (let i = 0; i < data.length; i++) input[i] = data[i] * volume;
+    return input;
+  });
+  limiter.process(longer, longer);
+  return longer.map((data) => data.subarray(limiter.latency));
+}

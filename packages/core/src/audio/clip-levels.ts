@@ -31,6 +31,55 @@ export function clipLevels(clip: LevelledClip): ClipLevels {
   };
 }
 
+/**
+ * The clip at another volume. A volume line takes the place of `volume`, so it
+ * moves with it: "half as loud" is half as loud with or without a line.
+ */
+export function withVolume<T extends Pick<Clip, "volume" | "keyframes">>(clip: T, volume: number): T {
+  const ratio = Math.max(volume, 1e-4) / Math.max(clip.volume ?? 1, 1e-4);
+  return {
+    ...clip,
+    volume,
+    keyframes: (clip.keyframes ?? []).map((k) =>
+      (k.property === "volume" || k.property === VOLUME_BEFORE_DUCK) && typeof k.value === "number"
+        ? { ...k, value: k.value * ratio }
+        : k),
+  };
+}
+
+/** Where a ducked clip keeps the volume line it had before. */
+export const VOLUME_BEFORE_DUCK = "volumeBeforeDuck";
+
+/**
+ * A clip inside a nested sequence, heard through the sequence's own volume,
+ * line and fades. `offset` is where the clip starts inside the sequence clip.
+ */
+export function throughGroup(clip: Clip, group: Clip, offset: number): Clip {
+  const outer = clipLevels(group);
+  const line = outer.automationVolume ?? [];
+  if (!line.length && !outer.fadeIn && !outer.fadeOut) return withVolume(clip, (clip.volume ?? 1) * outer.volume);
+  const inner = clipLevels(clip);
+  const { fadeIn = 0, fadeOut = 0 } = outer;
+  const stops = [0, clip.duration, ...(inner.automationVolume ?? []).map((p) => p.time)];
+  const own = [inner.fadeIn ?? 0, clip.duration - (inner.fadeOut ?? 0)];
+  for (const t of [...line.map((p) => p.time), fadeIn, group.duration - fadeOut]) stops.push(t - offset);
+  for (let i = 0; i <= 10; i++) {
+    stops.push((fadeIn * i) / 10 - offset, group.duration - (fadeOut * i) / 10 - offset, (own[0] * i) / 10, clip.duration - ((clip.duration - own[1]) * i) / 10);
+  }
+  const times = [...new Set(stops.filter((t) => t >= 0 && t <= clip.duration))].sort((a, b) => a - b);
+  return {
+    ...clip,
+    fade: undefined,
+    keyframes: [
+      ...(clip.keyframes ?? []).filter((k) => k.property !== "volume"),
+      ...times.map((time) => ({
+        id: `group-${time}`, time, property: "volume", easing: "linear" as const,
+        value: gainAt(inner, clip.duration, time) * gainAt(outer, group.duration, time + offset),
+      })),
+    ],
+  };
+}
+
 /** The clip's own left/right position, -1 to 1. The track's is added to it. */
 export function clipPan(clip: Pick<Clip, "effects">): number {
   const value = (clip.effects ?? []).find((e) => e.type === "pan")?.params.value;

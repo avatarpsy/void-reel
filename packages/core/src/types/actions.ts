@@ -316,9 +316,11 @@ export interface ClipEngineState {
   graphic?: Record<string, unknown> | null;
 }
 
+/** Only what is given is put back. */
 export interface TimelineMetaState {
-  markers: import("./timeline").Marker[];
-  trackNames: Array<{ trackId: string; name: string; role?: import("./timeline").Track["role"] }>;
+  markers?: import("./timeline").Marker[];
+  beats?: Pick<import("./timeline").Timeline, "beatMarkers" | "beatAnalysis">;
+  trackNames?: Array<{ trackId: string; name: string; role?: import("./timeline").Track["role"] }>;
 }
 
 export type TimelineAction =

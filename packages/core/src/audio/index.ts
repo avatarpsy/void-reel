@@ -10,6 +10,7 @@ export * from "./master-bus";
 export * from "./noise-reduction";
 export * from "./realtime-audio-graph";
 export * from "./retimed-audio";
+export * from "./speech";
 export * from "./sound-library-engine";
 export * from "./sound-generator";
 export * from "./beat-detection-engine";

@@ -24,15 +24,23 @@ export interface RetimedClip {
 
 export function isRetimed(clip: Pick<RetimedClip, "clipId" | "speed" | "reversed">): boolean {
   if ((clip.speed || 1) !== 1 || clip.reversed) return true;
-  const data = getSpeedEngine().getClipSpeedData(clip.clipId);
+  const data = getSpeedEngine().getClipSpeedData(speedIdOf(clip.clipId));
   return !!data && (data.keyframes.length > 0 || data.freezeFrames.length > 0);
 }
+
+/** A clip inside a nested sequence is `sequence::clip`; its speed is the clip's. */
+const speedIdOf = (clipId: string) => clipId.split("::").pop() as string;
 
 /** Playback time inside the clip → seconds into the clip's source span. */
 function sourceMap(clip: RetimedClip): (t: number) => number {
   const engine = getSpeedEngine();
-  if (engine.getClipSpeedData(clip.clipId)) return (t) => engine.getSourceTimeAtPlaybackTime(clip.clipId, t);
-  // No engine entry (a copy inside a nested sequence): the clip's own fields.
+  const id = speedIdOf(clip.clipId);
+  const nested = id !== clip.clipId;
+  if (engine.getClipSpeedData(id) && (!nested || Math.abs(engine.getEffectiveDuration(id) - clip.duration) < 0.01)) {
+    return (t) => engine.getSourceTimeAtPlaybackTime(id, t);
+  }
+  // No engine entry, or a nested copy cut shorter by its sequence: the clip's
+  // own fields.
   const speed = clip.speed || 1;
   const span = clip.duration * speed;
   return (t) => Math.max(0, Math.min(span, clip.reversed ? span - t * speed : t * speed));
@@ -80,7 +88,7 @@ const cache = new WeakMap<AudioBuffer, Map<string, AudioBuffer>>();
 /** The whole retimed clip, kept per media buffer; for the live scheduler, which
  *  asks again on every tick. */
 export function cachedRetimedAudio(context: BaseAudioContext, buffer: AudioBuffer, clip: RetimedClip): AudioBuffer {
-  const key = JSON.stringify([clip, getSpeedEngine().getClipSpeedData(clip.clipId) ?? null]);
+  const key = JSON.stringify([clip, getSpeedEngine().getClipSpeedData(speedIdOf(clip.clipId)) ?? null]);
   let byKey = cache.get(buffer);
   if (!byKey) cache.set(buffer, (byKey = new Map()));
   let hit = byKey.get(key);

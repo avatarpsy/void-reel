@@ -31,7 +31,6 @@ const SEGMENTED_AUDIO_DECODE_THRESHOLD_SECONDS = 120;
  */
 export class AudioEngine {
   private audioContext: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
   private initialized = false;
   private config: AudioEngineConfig;
   private mediaBuffers: Map<string, AudioBuffer> = new Map();
@@ -64,9 +63,6 @@ export class AudioEngine {
         sampleRate: this.config.sampleRate,
         latencyHint: this.config.latencyHint,
       });
-
-      this.masterGain = this.audioContext.createGain();
-      this.masterGain.connect(this.audioContext.destination);
 
       this.initialized = true;
     } catch (error) {
@@ -200,27 +196,6 @@ export class AudioEngine {
     if (hasSoloTracks && !trackInfo.solo) return true;
 
     return false;
-  }
-
-  /**
-   * Gets which tracks are audible based on mute and solo state.
-   *
-   * @param tracks - Array of tracks to evaluate
-   * @returns Map of trackId to audibility boolean
-   */
-  getEffectiveTrackAudibility(tracks: Track[]): Map<string, boolean> {
-    const audibility = new Map<string, boolean>();
-    const hasSoloTracks = tracks.some((t) => t.solo);
-
-    for (const track of tracks) {
-      // Track is audible if:
-      // 1. Not muted AND
-      // 2. Either no tracks are soloed OR this track is soloed
-      const isAudible = !track.muted && (!hasSoloTracks || track.solo);
-      audibility.set(track.id, isAudible);
-    }
-
-    return audibility;
   }
 
   private getAudioTracksAtTime(
@@ -439,41 +414,31 @@ export class AudioEngine {
     return true;
   }
 
+  /**
+   * The quiet stretches: no channel peaks above `threshold` dB, in steps of 10 ms.
+   */
   detectSilence(buffer: AudioBuffer, threshold: number = -60): TimeRange[] {
-    const silentRanges: TimeRange[] = [];
-    const channelData = buffer.getChannelData(0);
-    const sampleRate = buffer.sampleRate;
-    const thresholdLinear = Math.pow(10, threshold / 20);
-
-    let silenceStart: number | null = null;
-    const windowSize = Math.floor(sampleRate * 0.1); // 100ms window
-
-    for (let i = 0; i < channelData.length; i += windowSize) {
-      const end = Math.min(i + windowSize, channelData.length);
-      let maxAmp = 0;
-
-      for (let j = i; j < end; j++) {
-        maxAmp = Math.max(maxAmp, Math.abs(channelData[j]));
-      }
-
-      const isSilent = maxAmp < thresholdLinear;
-      const currentTime = i / sampleRate;
-
-      if (isSilent && silenceStart === null) {
-        silenceStart = currentTime;
-      } else if (!isSilent && silenceStart !== null) {
-        silentRanges.push({ start: silenceStart, end: currentTime });
-        silenceStart = null;
+    const limit = Math.pow(10, threshold / 20);
+    const step = Math.max(1, Math.round(buffer.sampleRate / 100));
+    const steps = Math.ceil(buffer.length / step);
+    const loud = new Uint8Array(steps);
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      const data = buffer.getChannelData(c);
+      for (let i = 0; i < data.length; i++) {
+        if (data[i] >= limit || data[i] <= -limit) loud[Math.floor(i / step)] = 1;
       }
     }
-    if (silenceStart !== null) {
-      silentRanges.push({
-        start: silenceStart,
-        end: buffer.duration,
-      });
+    const ranges: TimeRange[] = [];
+    let start = -1;
+    for (let i = 0; i <= steps; i++) {
+      const quiet = i < steps && !loud[i];
+      if (quiet && start < 0) start = i;
+      if (!quiet && start >= 0) {
+        ranges.push({ start: (start * step) / buffer.sampleRate, end: Math.min(buffer.duration, (i * step) / buffer.sampleRate) });
+        start = -1;
+      }
     }
-
-    return silentRanges;
+    return ranges;
   }
 
   /**
@@ -528,7 +493,6 @@ export class AudioEngine {
       this.audioContext = null;
     }
 
-    this.masterGain = null;
     this.initialized = false;
   }
 }
