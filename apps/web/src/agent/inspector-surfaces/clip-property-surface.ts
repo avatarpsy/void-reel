@@ -39,6 +39,8 @@ export interface ClipPropertyDescriptor {
    * Default: pass the whole config object as one argument.
    */
   toStoreArgs?: (config: any, clip: InspectorSurfaceClip) => unknown[];
+  /** Why this config makes no sense on this clip, in words. */
+  refuse?: (config: any, clip: InspectorSurfaceClip) => string | null | undefined;
   /**
    * Read the property back off the clip, in the shape `apply` accepts.
    *
@@ -59,6 +61,8 @@ export function makeClipPropertySurface(
     appliesTo: p.appliesTo,
     schema: p.schema,
     apply: (clip, config, ctx: ApplyContext): ApplyResult => {
+      const no = p.refuse?.(config, clip);
+      if (no) return { ok: false, error: no };
       const store = ctx.store as Record<string, unknown>;
       const fn = store[p.storeMethod];
       if (typeof fn !== "function") {

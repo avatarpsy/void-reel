@@ -384,6 +384,11 @@ export class SpeedEngine {
     if (shift) data.keyframes = data.keyframes.map((k) => ({ ...k, time: k.time - shift }));
   }
 
+  setClipSpeedData(clipId: string, data: ClipSpeedData | null): void {
+    if (data) this.clipSpeedData.set(clipId, structuredClone(data));
+    else this.clipSpeedData.delete(clipId);
+  }
+
   copyClip(fromId: string, toId: string): void {
     const data = this.clipSpeedData.get(fromId);
     if (data) this.clipSpeedData.set(toId, { ...structuredClone(data), clipId: toId });
@@ -481,4 +486,9 @@ export function initializeSpeedEngine(
 ): SpeedEngine {
   speedEngineInstance = new SpeedEngine(animationEngine);
   return speedEngineInstance;
+}
+
+/** The moment of its source a clip shows `localTime` seconds after its start. */
+export function clipSourceTime(clip: { id: string; inPoint?: number }, localTime: number): number {
+  return (clip.inPoint ?? 0) + getSpeedEngine().getSourceTimeAtPlaybackTime(clip.id, localTime);
 }

@@ -1529,6 +1529,11 @@ function makeDefaultTransform() {
   };
 }
 
+/** Footage Voidspace places itself fills the frame: a made video never gets bars. */
+function makeFootageTransform() {
+  return { ...makeDefaultTransform(), fitMode: "cover" as const };
+}
+
 function parseTimestampToSeconds(value: string): number | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
@@ -2831,7 +2836,7 @@ export async function loadSceneListAsProject(
         outPoint: clipOutPoint,
         effects: [],
         audioEffects: [],
-        transform: makeDefaultTransform(),
+        transform: makeFootageTransform(),
         volume: primaryVideo?.has_embedded_audio || playingTakeKeepsItsSound(scene as any) ? 1 : 0,
         keyframes: [],
       });
@@ -2920,7 +2925,7 @@ export async function loadSceneListAsProject(
         outPoint: takeDuration,
         effects: [],
         audioEffects: [],
-        transform: makeDefaultTransform(),
+        transform: makeFootageTransform(),
         // Audible once the user unhides and unmutes the track to audition it.
         volume: 1,
         keyframes: [],
@@ -3107,7 +3112,7 @@ export async function loadSceneListAsProject(
         outPoint: sceneDuration,
         effects: [],
         audioEffects: [],
-        transform: makeDefaultTransform(),
+        transform: makeFootageTransform(),
         volume: 0,
         keyframes: [],
       });

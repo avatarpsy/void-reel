@@ -14,6 +14,7 @@ import type {
 } from "../types/actions";
 import type { Project, MediaItem } from "../types/project";
 import type { Track, Clip, Transition } from "../types/timeline";
+import { exactTiming } from "./exact-timing";
 
 export class InverseActionGenerator {
   generate(action: Action, projectBefore: Project): Action | null {
@@ -394,6 +395,7 @@ export class InverseActionGenerator {
           outPoint: clip.outPoint,
           // Left-edge trims move the clip — restore its position on undo.
           startTime: clip.startTime,
+          exact: exactTiming(projectBefore, [clip.id]),
         });
       }
 
@@ -405,6 +407,7 @@ export class InverseActionGenerator {
         return this.createInverseAction(action, "clip/merge", {
           clipId: action.params.clipId,
           originalClip: this.cloneClip(clip),
+          exact: exactTiming(projectBefore, [clip.id]),
         });
       }
 

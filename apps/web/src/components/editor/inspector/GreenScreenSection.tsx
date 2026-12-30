@@ -1,7 +1,9 @@
-import React, { useState, useCallback, useMemo } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Video, Pipette, RefreshCw, Eye, EyeOff, Layers } from "lucide-react";
 import { useProjectStore } from "../../../stores/project-store";
-import type { RGB, ChromaKeySettings } from "@openreel/core";
+import { CHROMA_KEY_DEFAULTS, type RGB } from "@openreel/core";
+import { asUndoStep } from "../../../services/clip-engine-state";
+import { greenScreenOf, onNextPreviewStroke, setGreenScreen, type GreenScreen } from "../../../services/picture-tools";
 
 interface GreenScreenSectionProps {
   clipId: string;
@@ -95,138 +97,40 @@ const COLOR_PRESETS: { color: RGB; label: string }[] = [
   { color: { r: 0, g: 1, b: 1 }, label: "Cyan" },
 ];
 
-const CHROMA_DEFAULTS: ChromaKeySettings = {
-  enabled: false,
-  keyColor: { r: 0, g: 1, b: 0 },
-  tolerance: 0.3,
-  edgeSoftness: 0.1,
-  spillSuppression: 0.5,
-};
-
 export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
   clipId,
 }) => {
-  const project = useProjectStore((state) => state.project);
+  // The key is an entry of the clip's effect chain; the project changing is
+  // what says it may have moved.
+  useProjectStore((state) => state.project);
+  const settings: GreenScreen = greenScreenOf(clipId) ?? { ...CHROMA_KEY_DEFAULTS, enabled: false };
+  const change = (patch: Partial<GreenScreen>) =>
+    asUndoStep(clipId, "Green screen", () => setGreenScreen(clipId, patch));
 
   const [isPickingColor, setIsPickingColor] = useState(false);
+  const stopPicking = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopPicking.current?.(), [clipId]);
 
-  /**
-   * ── THIS SECTION USED TO DO NOTHING AT ALL ─────────────────────────────────
-   * It drove `ChromaKeyEngine`, and no renderer has ever read that engine: the
-   * only two things that construct one are this file and `InspectorPanel`. So
-   * keying a green screen changed no pixel in the preview, none in the export,
-   * and — because the engine's map is not part of the Project — was gone on
-   * reload. Three separate ways to be a no-op.
-   *
-   * The working chroma key is an ordinary entry in the video-effect chain:
-   * `chromaKey` is a compiled shader in `video-effects-engine` with a CPU
-   * fallback, it renders in preview AND export, and it persists through
-   * `project.effectsState` like every other effect. That is also the path the
-   * agent already reaches via the `video-effects` surface — so before this
-   * change the agent could key a shot and the user could not, using a panel
-   * that looked like it worked.
-   *
-   * One path now. The Inspector writes the same effect the renderer reads.
-   *
-   * KNOWN GAP, deliberately accepted: the shader takes keyColor / tolerance /
-   * edgeSoftness and has no spill suppression. The old engine had a spill
-   * setting that suppressed nothing, so nothing is lost by keeping the control
-   * and storing its value in the effect params — it round-trips, and the day
-   * the shader grows a `u_spill` uniform it starts working with no migration.
-   * The label says so rather than implying it is doing something.
-   */
-  const chromaEffect = useMemo(() => {
-    const effects = useProjectStore.getState().getVideoEffects(clipId) ?? [];
-    return effects.find((e) => e.type === "chromaKey") ?? null;
-    // `project.modifiedAt` is the re-read trigger: effects live in the bridge,
-    // not on the clip, so there is no deeper value to depend on.
-  }, [clipId, project.modifiedAt]);
-
-  const settings = useMemo<ChromaKeySettings>(() => {
-    if (!chromaEffect) return CHROMA_DEFAULTS;
-    const p = chromaEffect.params ?? {};
-    return {
-      enabled: chromaEffect.enabled !== false,
-      keyColor: (p.keyColor as RGB) ?? CHROMA_DEFAULTS.keyColor,
-      tolerance: typeof p.tolerance === "number" ? p.tolerance : CHROMA_DEFAULTS.tolerance,
-      edgeSoftness: typeof p.edgeSoftness === "number" ? p.edgeSoftness : CHROMA_DEFAULTS.edgeSoftness,
-      spillSuppression:
-        typeof p.spillSuppression === "number" ? p.spillSuppression : CHROMA_DEFAULTS.spillSuppression,
-    };
-  }, [chromaEffect]);
-
-  /** Write one or more chroma params, creating the effect on first touch so a
-   *  user who drags Tolerance before pressing the toggle still gets a key. */
-  const patchChroma = useCallback(
-    (patch: Partial<Omit<ChromaKeySettings, "enabled">>) => {
-      const store = useProjectStore.getState();
-      const existing = (store.getVideoEffects(clipId) ?? []).find(
-        (e) => e.type === "chromaKey",
-      );
-      if (existing) {
-        store.updateVideoEffect(clipId, existing.id, { ...existing.params, ...patch });
-      } else {
-        store.addVideoEffect(clipId, "chromaKey", {
-          keyColor: CHROMA_DEFAULTS.keyColor,
-          tolerance: CHROMA_DEFAULTS.tolerance,
-          edgeSoftness: CHROMA_DEFAULTS.edgeSoftness,
-          spillSuppression: CHROMA_DEFAULTS.spillSuppression,
-          ...patch,
-        });
-      }
-    },
-    [clipId],
-  );
-
-  const handleToggleEnabled = useCallback(() => {
-    const store = useProjectStore.getState();
-    const existing = (store.getVideoEffects(clipId) ?? []).find(
-      (e) => e.type === "chromaKey",
-    );
-    if (!existing) {
-      // `enabled` is the EFFECT's own flag, not a param — passing it through
-      // here would put a dead key in `params` that the shader never reads.
-      store.addVideoEffect(clipId, "chromaKey", {
-        keyColor: CHROMA_DEFAULTS.keyColor,
-        tolerance: CHROMA_DEFAULTS.tolerance,
-        edgeSoftness: CHROMA_DEFAULTS.edgeSoftness,
-        spillSuppression: CHROMA_DEFAULTS.spillSuppression,
-      });
-      return;
-    }
-    // Toggle, never delete: a user turning the key off to compare is not asking
-    // to lose the colour and tolerance they just dialled in.
-    store.toggleVideoEffect(clipId, existing.id, existing.enabled === false);
-  }, [clipId]);
-
-  const handleSetKeyColor = useCallback(
-    (color: RGB) => patchChroma({ keyColor: color }),
-    [patchChroma],
-  );
-
-  const handleSetTolerance = useCallback(
-    (value: number) => patchChroma({ tolerance: value }),
-    [patchChroma],
-  );
-
-  const handleSetEdgeSoftness = useCallback(
-    (value: number) => patchChroma({ edgeSoftness: value }),
-    [patchChroma],
-  );
-
-  const handleSetSpillSuppression = useCallback(
-    (value: number) => patchChroma({ spillSuppression: value }),
-    [patchChroma],
-  );
-
-  const handleResetToDefaults = useCallback(() => {
-    patchChroma({
-      keyColor: CHROMA_DEFAULTS.keyColor,
-      tolerance: CHROMA_DEFAULTS.tolerance,
-      edgeSoftness: CHROMA_DEFAULTS.edgeSoftness,
-      spillSuppression: CHROMA_DEFAULTS.spillSuppression,
+  /** The key is off while picking: the colour is no longer in a keyed picture. */
+  const pickColor = () => {
+    if (stopPicking.current) return stopPicking.current();
+    setGreenScreen(clipId, { enabled: false });
+    setIsPickingColor(true);
+    const cancel = onNextPreviewStroke(([at], canvas) => {
+      const x = Math.min(canvas.width - 1, Math.floor(at.x * canvas.width));
+      const y = Math.min(canvas.height - 1, Math.floor(at.y * canvas.height));
+      const [r, g, b] = canvas.getContext("2d")!.getImageData(x, y, 1, 1).data;
+      end();
+      change({ keyColor: { r: r / 255, g: g / 255, b: b / 255 } });
     });
-  }, [patchChroma]);
+    const end = () => {
+      cancel();
+      stopPicking.current = null;
+      setIsPickingColor(false);
+      setGreenScreen(clipId, { enabled: true });
+    };
+    stopPicking.current = end;
+  };
 
   const isActiveColor = (preset: RGB) =>
     Math.abs(settings.keyColor.r - preset.r) < 0.1 &&
@@ -246,7 +150,7 @@ export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
           </p>
         </div>
         <button
-          onClick={handleToggleEnabled}
+          onClick={() => change({ enabled: !settings.enabled })}
           className={`p-1.5 rounded transition-colors ${
             settings.enabled
               ? "bg-green-500/30 text-green-400"
@@ -258,7 +162,7 @@ export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
         </button>
       </div>
 
-      {settings.enabled && (
+      {(settings.enabled || isPickingColor) && (
         <>
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -267,7 +171,7 @@ export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
               </span>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setIsPickingColor(!isPickingColor)}
+                  onClick={pickColor}
                   className={`p-1.5 rounded transition-colors ${
                     isPickingColor
                       ? "bg-primary text-white"
@@ -277,7 +181,7 @@ export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
                 >
                   <Pipette size={12} />
                 </button>
-                <ColorPreview color={settings.keyColor} />
+                <ColorPreview color={settings.keyColor} onClick={pickColor} />
               </div>
             </div>
 
@@ -296,7 +200,7 @@ export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
                   color={preset.color}
                   label={preset.label}
                   isActive={isActiveColor(preset.color)}
-                  onClick={() => handleSetKeyColor(preset.color)}
+                  onClick={() => change({ keyColor: preset.color })}
                 />
               ))}
             </div>
@@ -306,25 +210,25 @@ export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
             <ControlSlider
               label="Tolerance"
               value={settings.tolerance}
-              onChange={handleSetTolerance}
+              onChange={(tolerance) => change({ tolerance })}
             />
 
             <ControlSlider
               label="Edge Softness"
               value={settings.edgeSoftness}
-              onChange={handleSetEdgeSoftness}
+              onChange={(edgeSoftness) => change({ edgeSoftness })}
             />
 
             <ControlSlider
-              label="Spill Suppression (stored, not yet applied)"
+              label="Spill Suppression"
               value={settings.spillSuppression}
-              onChange={handleSetSpillSuppression}
+              onChange={(spillSuppression) => change({ spillSuppression })}
             />
           </div>
 
           <div className="flex items-center gap-2 pt-2 border-t border-border">
             <button
-              onClick={handleResetToDefaults}
+              onClick={() => change(CHROMA_KEY_DEFAULTS)}
               className="flex-1 flex items-center justify-center gap-1.5 py-2 text-[10px] text-text-secondary hover:text-text-primary bg-background-tertiary rounded-lg transition-colors"
             >
               <RefreshCw size={12} />
@@ -341,7 +245,7 @@ export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
         </>
       )}
 
-      {!settings.enabled && (
+      {!settings.enabled && !isPickingColor && (
         <div className="text-center py-4">
           <Video
             size={24}
@@ -351,7 +255,7 @@ export const GreenScreenSection: React.FC<GreenScreenSectionProps> = ({
             Enable to remove background color
           </p>
           <button
-            onClick={handleToggleEnabled}
+            onClick={() => change({ enabled: !settings.enabled })}
             className="mt-2 px-4 py-1.5 text-[10px] bg-green-500/20 text-green-400 hover:bg-green-500/30 rounded-lg transition-colors"
           >
             Enable Green Screen

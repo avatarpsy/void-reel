@@ -14,10 +14,21 @@ import {
   DEFAULT_CURVES,
   DEFAULT_HSL,
   setClipColorGrader,
+  CHROMA_KEY_DEFAULTS,
+  MASK_DEFAULTS,
 } from "@openreel/core";
 import type { Effect, Keyframe } from "@openreel/core";
 import { animateEffects, hasEffectKeyframes } from "@openreel/core";
 import { v4 as uuidv4 } from "uuid";
+
+/** The moment of a clip being drawn: its keyframes, the time inside the clip
+ *  and the time of its source. */
+export interface EffectMoment {
+  keyframes: Keyframe[];
+  localTime: number;
+  sourceTime: number;
+  project: { width: number; height: number };
+}
 
 export type EffectsChangeCallback = (clipId: string, effects: Effect[]) => void;
 
@@ -34,6 +45,7 @@ export type VideoEffectType =
   | "tint"
   | "tonal"
   | "chromaKey"
+  | "mask"
   | "shadow"
   | "glow"
   | "motion-blur"
@@ -451,7 +463,7 @@ export class EffectsBridge {
     image: ImageBitmap,
     /** The clip's keyframes at a clip-local time: animated effect values
      *  (and effects that exist only as keyframes) — see `animateEffects`. */
-    animation?: { keyframes: Keyframe[]; localTime: number },
+    animation?: EffectMoment,
   ): Promise<{ image: ImageBitmap; processingTime: number }> {
     if (!this.initialized || !this.videoEffectsEngine) {
       return { image, processingTime: 0 };
@@ -472,13 +484,14 @@ export class EffectsBridge {
         enabled: e.enabled,
         params: e.params,
       }));
-      if (animated) {
-        engineEffects = animateEffects(clipId, engineEffects, animation!.keyframes, animation!.localTime);
+      if (animation) {
+        engineEffects = animateEffects(clipId, engineEffects, animation.keyframes, animation.localTime, animation.sourceTime);
       }
 
       const result = await this.videoEffectsEngine.applyEffects(
         image,
         engineEffects,
+        animation?.project,
       );
 
       // Validate the result
@@ -533,12 +546,9 @@ export class EffectsBridge {
       case "tonal":
         return { shadows: 0, midtones: 0, highlights: 0 };
       case "chromaKey":
-        return {
-          keyColor: { r: 0, g: 1, b: 0 },
-          tolerance: 0.3,
-          edgeSoftness: 0.1,
-          spillSuppression: 0.5,
-        };
+        return { ...CHROMA_KEY_DEFAULTS };
+      case "mask":
+        return { ...MASK_DEFAULTS };
       case "shadow":
         return {
           offsetX: 5,

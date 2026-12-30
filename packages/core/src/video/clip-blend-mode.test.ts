@@ -21,6 +21,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ENGINE = readFileSync(join(__dirname, "video-engine.ts"), "utf8");
+const DRAW = readFileSync(join(__dirname, "picture-draw.ts"), "utf8");
 
 describe("export honours a clip's blend mode", () => {
   it("reads clip.blendMode when drawing a clip", () => {
@@ -38,8 +39,8 @@ describe("export honours a clip's blend mode", () => {
     // second thing to keep in step with the preview.
     const helper = /private drawFrameToContext\([\s\S]*?\n  \}/.exec(ENGINE);
     expect(helper).toBeTruthy();
-    expect(helper![0]).toContain("globalCompositeOperation");
     expect(helper![0]).toContain("getCanvasBlendMode");
+    expect(DRAW).toContain("ctx.globalCompositeOperation = blend");
   });
 
   it("defaults to normal, so every existing clip draws exactly as before", () => {
@@ -51,14 +52,9 @@ describe("export honours a clip's blend mode", () => {
     // `globalCompositeOperation` is context state. Set without a save/restore
     // pair it would leak onto every clip drawn afterwards in the same frame —
     // one screen-blended overlay would turn the rest of the composite additive.
-    const helper = /private drawFrameToContext\([\s\S]*?\n  \}/.exec(ENGINE);
-    const body = helper![0];
-    expect(body).toContain("ctx.save()");
-    expect(body).toContain("ctx.restore()");
-    // The composite op must be set AFTER the save, or the save captures it.
-    expect(body.indexOf("ctx.save()")).toBeLessThan(
-      body.indexOf("globalCompositeOperation"),
-    );
+    const body = DRAW.slice(DRAW.indexOf("export function drawPicture"));
+    expect(body.indexOf("ctx.save()")).toBeLessThan(body.indexOf("ctx.globalCompositeOperation"));
+    expect(body.indexOf("ctx.restore()")).toBeGreaterThan(body.indexOf("ctx.globalCompositeOperation"));
   });
 
   it("maps screen — the mode a transparent overlay depends on", () => {

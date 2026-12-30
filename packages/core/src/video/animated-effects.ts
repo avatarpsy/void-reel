@@ -13,6 +13,7 @@
  */
 import type { Effect, Keyframe } from "../types/timeline";
 import { keyframeEngine } from "./keyframe-engine";
+import { placeMasks } from "./picture-effects";
 
 const EFFECT_KEYFRAME_PROPS = ["effect.brightness", "effect.contrast", "effect.saturation", "effect.blur"];
 
@@ -26,7 +27,10 @@ export function animateEffects(
   baseEffects: Effect[],
   keyframes: Keyframe[],
   localTime: number,
+  /** The moment of the source on screen: moving masks are tied to it. */
+  sourceTime?: number,
 ): Effect[] {
+  if (sourceTime !== undefined) baseEffects = placeMasks(baseEffects, sourceTime);
   if (keyframes.length === 0) {
     return baseEffects;
   }

@@ -3,9 +3,10 @@ import { ChevronDown, Zap, Captions, Loader2 } from "lucide-react";
 import { useProjectStore } from "../../stores/project-store";
 import { useUIStore } from "../../stores/ui-store";
 import { useEngineStore } from "../../stores/engine-store";
+import { asUndoStep } from "../../services/clip-engine-state";
+import { greenScreenOf, setGreenScreen, type GreenScreen } from "../../services/picture-tools";
 import type { Transform, FitMode, Clip, Subtitle } from "@openreel/core";
 import {
-  ChromaKeyEngine,
   initializeTranscriptionService,
   type WhisperTranscriptionProgress,
   type CaptionAnimationStyle,
@@ -73,8 +74,6 @@ import {
   PanelRail,
 } from "@openreel/ui";
 
-// Initialize engines as singletons
-const chromaKeyEngine = new ChromaKeyEngine({ width: 1920, height: 1080 });
 
 const Section: React.FC<{
   title: string;
@@ -338,10 +337,6 @@ export const InspectorPanel: React.FC = () => {
     project.modifiedAt,
   ]);
 
-  // Force re-render trigger - increment to force recalculation of engine values
-  const [updateCounter, forceUpdate] = React.useReducer((x) => x + 1, 0);
-
-  // Get current values from engines - recalculate when updateCounter changes
   const clipId = selectedClip?.id || "";
 
   // ── Captions ──────────────────────────────────────────────────────────
@@ -386,10 +381,7 @@ export const InspectorPanel: React.FC = () => {
   const selectedIsCaption =
     !!selectedClip && isCaptionClipId(selectedClip.id);
 
-  const chromaKeySettings = useMemo(() => {
-    return clipId ? chromaKeyEngine.getSettings(clipId) : null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clipId, updateCounter]);
+  const greenScreen = clipId ? greenScreenOf(clipId) : null;
 
   // Get updateClipTransform from store
   const updateClipTransform = useProjectStore(
@@ -405,51 +397,21 @@ export const InspectorPanel: React.FC = () => {
     [selectedClip, updateClipTransform],
   );
 
-  // Chroma Key handlers using ChromaKeyEngine
-  const handleChromaKeyToggle = useCallback(
-    (enabled: boolean) => {
-      if (!selectedClip) return;
-      if (enabled) {
-        chromaKeyEngine.enableChromaKey(selectedClip.id);
-      } else {
-        chromaKeyEngine.disableChromaKey(selectedClip.id);
-      }
-      forceUpdate();
+  const changeGreenScreen = useCallback(
+    (change: Partial<GreenScreen>) => {
+      if (selectedClip) asUndoStep(selectedClip.id, "Green screen", () => setGreenScreen(selectedClip.id, change));
     },
     [selectedClip],
   );
 
-  const handleKeyColorChange = useCallback(
-    (hexColor: string) => {
-      if (!selectedClip) return;
-      const hex = hexColor.replace("#", "");
-      const r = parseInt(hex.substring(0, 2), 16) / 255;
-      const g = parseInt(hex.substring(2, 4), 16) / 255;
-      const b = parseInt(hex.substring(4, 6), 16) / 255;
-      chromaKeyEngine.setKeyColor(selectedClip.id, { r, g, b });
-      forceUpdate();
-    },
-    [selectedClip],
-  );
-
-  const handleToleranceChange = useCallback(
-    (tolerance: number) => {
-      if (!selectedClip) return;
-      chromaKeyEngine.setTolerance(selectedClip.id, tolerance / 100);
-      forceUpdate();
-    },
-    [selectedClip],
-  );
+  const handleKeyColorChange = (hex: string) => {
+    const at = (i: number) => parseInt(hex.slice(i, i + 2), 16) / 255;
+    changeGreenScreen({ keyColor: { r: at(1), g: at(3), b: at(5) } });
+  };
 
   const { addVideoEffect, updateVideoEffect } = useProjectStore();
 
-  const handleRemoveBackground = useCallback(() => {
-    if (!selectedClip) return;
-    chromaKeyEngine.enableChromaKey(selectedClip.id);
-    chromaKeyEngine.setKeyColor(selectedClip.id, { r: 0, g: 1, b: 0 });
-    chromaKeyEngine.setTolerance(selectedClip.id, 0.35);
-    forceUpdate();
-  }, [selectedClip]);
+  const handleRemoveBackground = () => changeGreenScreen({ enabled: true });
 
   const [audioEnhanced, setAudioEnhanced] = useState(false);
 
@@ -634,17 +596,11 @@ export const InspectorPanel: React.FC = () => {
   const transform = selectedClip?.transform || defaultTransform;
 
   // Derive UI state from engines
-  const chromaKeyEnabled = chromaKeySettings?.enabled || false;
-  const keyColor = chromaKeySettings
-    ? `#${Math.round(chromaKeySettings.keyColor.r * 255)
-        .toString(16)
-        .padStart(2, "0")}${Math.round(chromaKeySettings.keyColor.g * 255)
-        .toString(16)
-        .padStart(2, "0")}${Math.round(chromaKeySettings.keyColor.b * 255)
-        .toString(16)
-        .padStart(2, "0")}`
-    : "#00ff00";
-  const tolerance = (chromaKeySettings?.tolerance || 0.3) * 100;
+  const chromaKeyEnabled = greenScreen?.enabled ?? false;
+  const keyColor = "#" + (["r", "g", "b"] as const)
+    .map((c) => Math.round((greenScreen?.keyColor ?? { r: 0, g: 1, b: 0 })[c] * 255).toString(16).padStart(2, "0"))
+    .join("");
+  const tolerance = Math.round((greenScreen?.tolerance ?? 0.3) * 100);
 
   /**
    * Detect clip type based on track type and clip properties
@@ -1023,7 +979,7 @@ export const InspectorPanel: React.FC = () => {
                     step={1}
                     unit="px"
                   />
-                  {clipType === "image" && (
+                  {(clipType === "image" || clipType === "video") && (
                     <div className="space-y-1 pt-2 border-t border-border">
                       <span className="text-[10px] text-text-secondary">
                         Fit Mode
@@ -1038,7 +994,7 @@ export const InspectorPanel: React.FC = () => {
                               handleTransformChange({ fitMode: mode })
                             }
                             className={`py-1.5 rounded text-[9px] capitalize transition-colors ${
-                              (transform.fitMode || "none") === mode
+                              (transform.fitMode || "contain") === mode
                                 ? "bg-primary text-white"
                                 : "bg-background-tertiary border border-border text-text-secondary hover:text-text-primary"
                             }`}
@@ -1259,7 +1215,7 @@ export const InspectorPanel: React.FC = () => {
               </Section>
             )}
 
-            {/* Chroma Key - Using ChromaKeyEngine - Only for video/image */}
+            {/* Chroma Key: the short form of Green Screen below, same settings */}
             {showVideoControls && (
               <Section title="Chroma Key (Green Screen)">
                 <div className="space-y-3">
@@ -1269,7 +1225,7 @@ export const InspectorPanel: React.FC = () => {
                     </span>
                     <Switch
                       checked={chromaKeyEnabled}
-                      onCheckedChange={handleChromaKeyToggle}
+                      onCheckedChange={(enabled) => changeGreenScreen({ enabled })}
                     />
                   </div>
                   {chromaKeyEnabled && (
@@ -1288,7 +1244,7 @@ export const InspectorPanel: React.FC = () => {
                       <LabeledSlider
                         label="Tolerance"
                         value={tolerance}
-                        onChange={handleToleranceChange}
+                        onChange={(percent) => changeGreenScreen({ tolerance: percent / 100 })}
                         unit="%"
                       />
                     </>

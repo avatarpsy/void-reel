@@ -5,24 +5,22 @@ import {
   type SVGClip,
   type StickerClip,
   getBackgroundRemovalEngine,
-  AnimationEngine,
   type Keyframe,
   type EmphasisAnimation,
   renderCaptionWordHighlight,
   wrapTextToWidth,
 } from "@openreel/core";
-import { hasEffectKeyframes } from "@openreel/core";
+import { animateTransform, blendOpacityOf, drawBlended, drawPicture, hasEffectKeyframes } from "@openreel/core";
 import * as THREE from "three";
 
 type GraphicClipUnion = ShapeClip | SVGClip | StickerClip;
-import { getEffectsBridge } from "../../../bridges/effects-bridge";
+import { getEffectsBridge, type EffectMoment } from "../../../bridges/effects-bridge";
 import type { ClipTransform } from "./types";
 import { DEFAULT_TRANSFORM } from "./types";
 import { ThreeJSLayerRenderer } from "./threejs-layer-renderer";
 
 let lastEffectsLogTime = 0;
 let threeJSRenderer: ThreeJSLayerRenderer | null = null;
-const animationEngine = new AnimationEngine();
 
 interface EmphasisState {
   opacity: number;
@@ -456,85 +454,7 @@ export const getAnimatedTransform = (
   baseTransform: ClipTransform,
   keyframes: Keyframe[] | undefined,
   clipLocalTime: number,
-): ClipTransform => {
-  if (!keyframes || keyframes.length === 0) {
-    return baseTransform;
-  }
-
-  const result: ClipTransform = { ...baseTransform };
-
-  // Group keyframes by property to efficiently interpolate each transform component
-  const posXKeyframes = keyframes.filter((kf) => kf.property === "position.x");
-  const posYKeyframes = keyframes.filter((kf) => kf.property === "position.y");
-  const scaleXKeyframes = keyframes.filter((kf) => kf.property === "scale.x");
-  const scaleYKeyframes = keyframes.filter((kf) => kf.property === "scale.y");
-  const rotationKeyframes = keyframes.filter(
-    (kf) => kf.property === "rotation",
-  );
-  const opacityKeyframes = keyframes.filter((kf) => kf.property === "opacity");
-
-  if (posXKeyframes.length > 0) {
-    const { value } = animationEngine.getValueAtTime(
-      posXKeyframes,
-      clipLocalTime,
-    );
-    if (typeof value === "number") {
-      result.position = { ...result.position, x: value };
-    }
-  }
-
-  if (posYKeyframes.length > 0) {
-    const { value } = animationEngine.getValueAtTime(
-      posYKeyframes,
-      clipLocalTime,
-    );
-    if (typeof value === "number") {
-      result.position = { ...result.position, y: value };
-    }
-  }
-
-  if (scaleXKeyframes.length > 0) {
-    const { value } = animationEngine.getValueAtTime(
-      scaleXKeyframes,
-      clipLocalTime,
-    );
-    if (typeof value === "number") {
-      result.scale = { ...result.scale, x: value };
-    }
-  }
-
-  if (scaleYKeyframes.length > 0) {
-    const { value } = animationEngine.getValueAtTime(
-      scaleYKeyframes,
-      clipLocalTime,
-    );
-    if (typeof value === "number") {
-      result.scale = { ...result.scale, y: value };
-    }
-  }
-
-  if (rotationKeyframes.length > 0) {
-    const { value } = animationEngine.getValueAtTime(
-      rotationKeyframes,
-      clipLocalTime,
-    );
-    if (typeof value === "number") {
-      result.rotation = value;
-    }
-  }
-
-  if (opacityKeyframes.length > 0) {
-    const { value } = animationEngine.getValueAtTime(
-      opacityKeyframes,
-      clipLocalTime,
-    );
-    if (typeof value === "number") {
-      result.opacity = value;
-    }
-  }
-
-  return result;
-};
+): ClipTransform => animateTransform(baseTransform, keyframes, clipLocalTime);
 
 const fontLoadingPromises = new Map<string, Promise<void>>();
 
@@ -602,14 +522,13 @@ const renderTextClipToCanvasUnsafe = (
     };
   }
 
-  // 3D transforms or blend modes require THREE.js rendering since Canvas 2D can't support them
-  // This ensures proper perspective and blending that Canvas 2D doesn't natively support
+  // A 3D turn needs THREE.js; Canvas 2D has no perspective. Blend modes are
+  // the caller's (drawBlended).
   const has3DTransforms =
     transform.rotate3d &&
     (transform.rotate3d.x !== 0 || transform.rotate3d.y !== 0);
-  const hasBlendMode = textClip.blendMode && textClip.blendMode !== "normal";
 
-  if (has3DTransforms || hasBlendMode) {
+  if (has3DTransforms) {
     // Lazy-initialize THREE.js renderer (reused for all 3D text rendering)
     if (!threeJSRenderer) {
       threeJSRenderer = new ThreeJSLayerRenderer(canvasWidth, canvasHeight);
@@ -811,7 +730,9 @@ export const renderTextClipToCanvas = (
   time: number,
 ): void => {
   try {
-    renderTextClipToCanvasUnsafe(ctx, textClip, canvasWidth, canvasHeight, time);
+    const bare = { ...textClip, blendMode: undefined, blendOpacity: undefined };
+    drawBlended(ctx, textClip, canvasWidth, canvasHeight, (c) =>
+      renderTextClipToCanvasUnsafe(c as unknown as CanvasRenderingContext2D, bare, canvasWidth, canvasHeight, time));
   } catch (e) {
     const id = String((textClip as { id?: string })?.id ?? "unknown");
     if (!warnedTextClipIds.has(id)) {
@@ -1489,10 +1410,8 @@ const renderShapeClipToCanvasUnsafe = (
     transformedClip.transform.rotate3d &&
     (transformedClip.transform.rotate3d.x !== 0 ||
       transformedClip.transform.rotate3d.y !== 0);
-  const hasBlendMode =
-    transformedClip.blendMode && transformedClip.blendMode !== "normal";
 
-  if (has3DTransforms || hasBlendMode) {
+  if (has3DTransforms) {
     if (!threeJSRenderer) {
       threeJSRenderer = new ThreeJSLayerRenderer(canvasWidth, canvasHeight);
     }
@@ -1580,7 +1499,9 @@ export const renderShapeClipToCanvas = (
   time: number,
 ): void => {
   try {
-    renderShapeClipToCanvasUnsafe(ctx, clip, canvasWidth, canvasHeight, time);
+    const bare = { ...clip, blendMode: undefined, blendOpacity: undefined };
+    drawBlended(ctx, clip, canvasWidth, canvasHeight, (c) =>
+      renderShapeClipToCanvasUnsafe(c as unknown as CanvasRenderingContext2D, bare, canvasWidth, canvasHeight, time));
   } catch (e) {
     const id = String((clip as { id?: string })?.id ?? "unknown");
     if (!warnedShapeClipIds.has(id)) {
@@ -1597,115 +1518,12 @@ export const drawFrameWithTransform = (
   canvasWidth: number,
   canvasHeight: number,
   blendMode?: string,
-): void => {
-  const t: ClipTransform = {
-    ...DEFAULT_TRANSFORM,
-    ...transform,
-    position: {
-      x: transform?.position?.x ?? DEFAULT_TRANSFORM.position.x,
-      y: transform?.position?.y ?? DEFAULT_TRANSFORM.position.y,
-    },
-    scale: {
-      x: transform?.scale?.x ?? DEFAULT_TRANSFORM.scale.x,
-      y: transform?.scale?.y ?? DEFAULT_TRANSFORM.scale.y,
-    },
-    anchor: {
-      x: transform?.anchor?.x ?? DEFAULT_TRANSFORM.anchor.x,
-      y: transform?.anchor?.y ?? DEFAULT_TRANSFORM.anchor.y,
-    },
-  };
-
-  ctx.save();
-  ctx.globalAlpha = t.opacity ?? 1;
-  // Per-clip blend (AE blending modes) — CSS/canvas blend names line up 1:1
-  // with our BlendMode union, so it maps straight to globalCompositeOperation.
-  // The layer blends against whatever the compositor already drew beneath it.
-  if (blendMode && blendMode !== "normal") {
-    ctx.globalCompositeOperation = blendMode as GlobalCompositeOperation;
-  }
-
-  const centerX = canvasWidth / 2;
-  const centerY = canvasHeight / 2;
-
-  ctx.translate(centerX + t.position.x, centerY + t.position.y);
-  ctx.rotate((t.rotation * Math.PI) / 180);
-  ctx.scale(t.scale.x, t.scale.y);
-
-  let sourceWidth: number;
-  let sourceHeight: number;
-  if (frame instanceof HTMLVideoElement) {
-    sourceWidth = frame.videoWidth || canvasWidth;
-    sourceHeight = frame.videoHeight || canvasHeight;
-  } else {
-    sourceWidth = "width" in frame ? frame.width : canvasWidth;
-    sourceHeight = "height" in frame ? frame.height : canvasHeight;
-  }
-
-  // Calculate draw size to fit frame within canvas while preserving aspect ratio
-  // Uses 'cover' fit mode: fills canvas while maintaining aspect ratio
-  const sourceAspect = sourceWidth / sourceHeight;
-  const canvasAspect = canvasWidth / canvasHeight;
-
-  let drawWidth: number;
-  let drawHeight: number;
-
-  if (sourceAspect > canvasAspect) {
-    drawWidth = canvasWidth;
-    drawHeight = canvasWidth / sourceAspect;
-  } else {
-    drawHeight = canvasHeight;
-    drawWidth = canvasHeight * sourceAspect;
-  }
-
-  const drawX = -drawWidth * t.anchor.x;
-  const drawY = -drawHeight * t.anchor.y;
-
-  const borderRadius = t.borderRadius || 0;
-  if (borderRadius > 0) {
-    ctx.beginPath();
-    const radius = Math.min(borderRadius, drawWidth / 2, drawHeight / 2);
-    ctx.roundRect(drawX, drawY, drawWidth, drawHeight, radius);
-    ctx.clip();
-  }
-
-  if (t.crop) {
-    const sx = t.crop.x * sourceWidth;
-    const sy = t.crop.y * sourceHeight;
-    const sWidth = t.crop.width * sourceWidth;
-    const sHeight = t.crop.height * sourceHeight;
-
-    const croppedAspect = sWidth / sHeight;
-    let cropDrawWidth: number;
-    let cropDrawHeight: number;
-
-    if (croppedAspect > canvasAspect) {
-      cropDrawWidth = canvasWidth;
-      cropDrawHeight = canvasWidth / croppedAspect;
-    } else {
-      cropDrawHeight = canvasHeight;
-      cropDrawWidth = canvasHeight * croppedAspect;
-    }
-
-    const cropDrawX = -cropDrawWidth * t.anchor.x;
-    const cropDrawY = -cropDrawHeight * t.anchor.y;
-
-    ctx.drawImage(
-      frame,
-      sx,
-      sy,
-      sWidth,
-      sHeight,
-      cropDrawX,
-      cropDrawY,
-      cropDrawWidth,
-      cropDrawHeight,
-    );
-  } else {
-    ctx.drawImage(frame, drawX, drawY, drawWidth, drawHeight);
-  }
-
-  ctx.restore();
-};
+): void =>
+  drawPicture(
+    ctx, frame, transform, canvasWidth, canvasHeight,
+    // CSS and canvas blend names line up 1:1 with ours.
+    blendMode && blendMode !== "normal" ? (blendMode as GlobalCompositeOperation) : undefined,
+  );
 
 // ─────────────────────────────────────────────────────────────────────────
 // compositeTracksToCtx — THE single z-order painter.
@@ -1733,6 +1551,7 @@ export interface CompositorClip {
   keyframes?: Keyframe[];
   emphasisAnimation?: EmphasisAnimation;
   blendMode?: string;
+  blendOpacity?: number;
 }
 export interface CompositorTrack {
   id: string;
@@ -1814,6 +1633,7 @@ export const compositeTracksToCtx = (
             rotation: transform.rotation + e.rotation,
           };
         }
+        transform = { ...transform, opacity: transform.opacity * blendOpacityOf(clip) };
         drawFrameWithTransform(ctx, frame, transform, canvasWidth, canvasHeight, clip.blendMode);
       }
     } else if (track.type === "graphics") {
@@ -1837,7 +1657,7 @@ export const applyEffectsToFrame = async (
   frame: ImageBitmap,
   /** The clip's keyframes and its local time, so animated effects play here
    *  exactly as they export (`animateEffects`). */
-  animation?: { keyframes: Keyframe[]; localTime: number },
+  animation?: EffectMoment,
 ): Promise<ImageBitmap> => {
   try {
     let processedFrame = frame;

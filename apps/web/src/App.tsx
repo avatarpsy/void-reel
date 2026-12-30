@@ -7,6 +7,7 @@ import { MobileBlocker } from "./components/MobileBlocker";
 import { WelcomeScreen } from "./components/welcome";
 import { SharePage } from "./pages/SharePage";
 import { useUIStore } from "./stores/ui-store";
+import { useTimelineStore } from "./stores/timeline-store";
 import { useProjectStore } from "./stores/project-store";
 import { useEngineStore } from "./stores/engine-store";
 import { liveSwapAuthority, LIVE_SWAP_AUTHORITY_TTL_MS, normSwapUrl, recordLiveSwap } from "./services/live-swap-authority";
@@ -29,7 +30,7 @@ import {
   timelineClipExists, type DescribedCaption,
 } from "./services/caption-cascade";
 import { allGraphicClips, applyClipEngineState, captureClipEngineState, editFingerprint, watchCreations } from "./services/clip-engine-state";
-import { readClipLooks, readTrackTransitions, readbackSourcesFrom } from "./agent/clip-readback";
+import { clipHasBars, readClipLooks, readTrackTransitions, readbackSourcesFrom } from "./agent/clip-readback";
 import { TooltipProvider } from "@openreel/ui";
 import {
   waitForAuth,
@@ -2067,6 +2068,9 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               startTime: newClip?.startTime ?? startTime,
               endTime: (newClip?.startTime ?? startTime) + (newClip?.duration ?? 0),
               appended: isAppend,
+              // Only when it applies: the picture is not the frame's shape and
+              // black shows beside it. `transform` fitMode "cover" fills.
+              ...(newClip && clipHasBars(newClip, useProjectStore.getState().project) ? { bars: true } : {}),
             });
             break;
           }
@@ -4191,17 +4195,26 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
           case "voidspace:play":
           case "voidspace:pause":
           case "voidspace:seek": {
-            // Playback controls live on the player ref inside
-            // EditorInterface; surface a CustomEvent the player wires
-            // listens to. The editor handles unknown events as no-ops
-            // so this is safe even when the player isn't mounted.
-            const detail = t === "voidspace:seek" ? { sec: Number(msg.sec) || 0 } : {};
-            try {
-              window.dispatchEvent(new CustomEvent(t.replace(":", "."), { detail }));
-              reply({ type: "voidspace:ack", requestId: msg.requestId, op: t.split(":")[1] });
-            } catch (err) {
-              reply({ type: "voidspace:error", requestId: msg.requestId, error: String((err as any)?.message ?? err) });
+            // The same store the player's own buttons use. This used to send an
+            // event nothing listened to and answer "ack".
+            const timeline = useTimelineStore.getState();
+            if (t === "voidspace:seek") {
+              const sec = typeof msg.sec === "number" ? msg.sec : NaN;
+              if (!Number.isFinite(sec) || sec < 0) {
+                reply({ type: "voidspace:error", requestId: msg.requestId, error: `sec is ${JSON.stringify(msg.sec)}, expected a number of seconds, 0 or more` });
+                break;
+              }
+              timeline.seekTo(Math.min(sec, useProjectStore.getState().project.timeline.duration));
+            } else if (t === "voidspace:play") {
+              timeline.play();
+            } else {
+              timeline.pause();
             }
+            const now = useTimelineStore.getState();
+            reply({
+              type: "voidspace:ack", requestId: msg.requestId, op: t.split(":")[1],
+              sec: now.playheadPosition, playing: now.playbackState === "playing",
+            });
             break;
           }
           default:

@@ -37,9 +37,10 @@ export const VIDEO_EFFECTS: Record<string, { properties: Record<string, unknown>
   vignette: of({ amount: n(1, 100, "percent"), midpoint: n(0.05, 1, "0.5 = default"), feather: n(0.05, 1, "0.3 = default") }),
   grain: of({ amount: n(1, 100, "percent") }),
   chromaKey: of({
-    keyColor: { ...of({ r: n(0, 1, "red"), g: n(0, 1, "green"), b: n(0, 1, "blue") }), required: ["r", "g", "b"], description: "The colour to take out. Green screen {r:0,g:1,b:0}." },
-    tolerance: n(0.01, 1, "how far from that colour still goes. 0.3 = default"),
-    edgeSoftness: n(0.01, 1, "0.1 = default"),
+    keyColor: { ...of({ r: n(0, 1, "red"), g: n(0, 1, "green"), b: n(0, 1, "blue") }), required: ["r", "g", "b"], description: "Green screen {r:0,g:1,b:0}, blue screen {r:0,g:0,b:1}. The real shade and uneven light are measured from the picture." },
+    tolerance: n(0, 1, "0.3 = default, higher takes out more"),
+    edgeSoftness: n(0, 1, "0.1 = default, higher is softer"),
+    spillSuppression: n(0, 1, "takes the screen's light off the subject. 0.5 = default, 0 = off"),
   }),
 };
 const TYPES = Object.keys(VIDEO_EFFECTS);
