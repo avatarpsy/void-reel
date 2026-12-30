@@ -78,6 +78,17 @@ export interface FrameRenderOptions {
  * title/graphics engines. Set on a nested sequence's inner project and on the
  * master folded back while a sequence tab is open (getCanonicalProject).
  */
+/**
+ * Colour wheels, curves, HSL and LUTs are kept by the app, not on the clip, so
+ * the preview showed them and the file did not. The app hands its own grading
+ * pass over here and the export runs the same one.
+ */
+export type ClipColorGrader = (clipId: string, image: ImageBitmap) => Promise<ImageBitmap>;
+let clipColorGrader: ClipColorGrader | null = null;
+export function setClipColorGrader(grader: ClipColorGrader | null): void {
+  clipColorGrader = grader;
+}
+
 export const OWNS_OVERLAYS = "__ownsOverlays" as const;
 
 function ownOverlays(project: Project): {
@@ -760,7 +771,9 @@ export class VideoEngine {
             };
 
             let processedBitmap = bitmap;
-            if (clip.effects && clip.effects.length > 0) {
+            // The effects at THIS moment: `effect.*` keyframes were worked out
+            // for every frame and then left out of the file.
+            if (clipInfo.effects.length > 0) {
               try {
                 if (!this.effectsEngine) {
                   this.effectsEngine = new VideoEffectsEngine({
@@ -777,7 +790,7 @@ export class VideoEngine {
                 }
                 const effectsResult = await this.effectsEngine.applyEffects(
                   bitmap,
-                  clip.effects,
+                  clipInfo.effects,
                 );
                 processedBitmap = effectsResult.image;
               } catch (error) {
@@ -788,6 +801,7 @@ export class VideoEngine {
                 this.effectsEngine = null;
               }
             }
+            processedBitmap = await this.applyColorGrade(clip.id, processedBitmap, bitmap);
 
             this.drawFrameToContext(
               ctx,
@@ -1457,9 +1471,9 @@ export class VideoEngine {
         if (!edgeFrame) return drawn;
       }
 
-      processedA = await this.applyClipEffectsForTransition(clipA, resolvedA.bitmap, width, height);
+      processedA = await this.applyClipEffectsForTransition(clipA, resolvedA.bitmap, width, height, time);
       processedB = resolvedB
-        ? await this.applyClipEffectsForTransition(clipB!, resolvedB.bitmap, width, height)
+        ? await this.applyClipEffectsForTransition(clipB!, resolvedB.bitmap, width, height, time)
         : edgeFrame!;
 
       if (
@@ -1514,8 +1528,10 @@ export class VideoEngine {
     bitmap: ImageBitmap,
     width: number,
     height: number,
+    time: number,
   ): Promise<ImageBitmap> {
-    if (!clip.effects || clip.effects.length === 0) return bitmap;
+    const effects = this.getAnimatedEffects(clip, time - clip.startTime);
+    if (effects.length === 0) return this.applyColorGrade(clip.id, bitmap, bitmap);
     try {
       if (!this.effectsEngine) {
         this.effectsEngine = new VideoEffectsEngine({
@@ -1523,9 +1539,22 @@ export class VideoEngine {
         });
         await this.effectsEngine.initialize();
       }
-      const r = await this.effectsEngine.applyEffects(bitmap, clip.effects);
-      return r.image;
+      const r = await this.effectsEngine.applyEffects(bitmap, effects);
+      return this.applyColorGrade(clip.id, r.image, bitmap);
     } catch {
+      return bitmap;
+    }
+  }
+
+  /** `source` is never closed here: the caller (or the cache) owns it. */
+  private async applyColorGrade(clipId: string, bitmap: ImageBitmap, source: ImageBitmap): Promise<ImageBitmap> {
+    if (!clipColorGrader) return bitmap;
+    try {
+      const graded = await clipColorGrader(clipId, bitmap);
+      if (graded !== bitmap && bitmap !== source) bitmap.close();
+      return graded;
+    } catch (error) {
+      console.warn(`Failed to grade clip ${clipId}:`, error);
       return bitmap;
     }
   }

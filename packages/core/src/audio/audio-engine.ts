@@ -12,6 +12,7 @@ import type {
 } from "./types";
 import { DEFAULT_AUDIO_CONFIG } from "./types";
 import { measureLoudnessOf } from "./loudness";
+import { isRetimed, renderRetimedAudio } from "./retimed-audio";
 
 const SEGMENTED_AUDIO_DECODE_THRESHOLD_SECONDS = 120;
 
@@ -414,6 +415,8 @@ export class AudioEngine {
       // slower processed path at all.
       audioEffects: (clip.audioEffects ?? []).filter((e) => e.enabled !== false),
       clipTimeOffset: offsetInClip,
+      inPoint: clip.inPoint,
+      clipDuration: clip.duration,
     };
   }
 
@@ -658,12 +661,17 @@ export class AudioEngine {
 
     const { gainNode } = this.createClipOutputNodes(context, clipInfo);
     const source = context.createBufferSource();
-    source.buffer = audioBuffer;
-
-    const speed = clipInfo.speed || 1;
-    const reversed = clipInfo.reversed || false;
-
-    source.playbackRate.value = reversed ? -speed : speed;
+    const retimed = isRetimed(clipInfo);
+    const heard = retimed
+      ? renderRetimedAudio(context, audioBuffer, {
+          clipId: clipInfo.clipId,
+          inPoint: clipInfo.inPoint ?? clipInfo.sourceTime,
+          duration: clipInfo.clipDuration ?? clipInfo.duration,
+          speed: clipInfo.speed,
+          reversed: clipInfo.reversed,
+        }, clipInfo.clipTimeOffset ?? 0, clipInfo.duration)
+      : audioBuffer;
+    source.buffer = heard;
 
     source.connect(gainNode);
     const contextStartTime = Math.max(
@@ -672,11 +680,7 @@ export class AudioEngine {
     );
     this.applyFades(gainNode, clipInfo, contextStartTime);
 
-    const startOffset = reversed
-      ? audioBuffer.duration - clipInfo.sourceTime
-      : clipInfo.sourceTime;
-
-    source.start(contextStartTime, startOffset, clipInfo.duration);
+    source.start(contextStartTime, retimed ? 0 : clipInfo.sourceTime, clipInfo.duration);
   }
 
   private shouldUseSegmentedAudioDecoding(
@@ -685,8 +689,7 @@ export class AudioEngine {
   ): boolean {
     return (
       mediaItem.metadata.duration >= SEGMENTED_AUDIO_DECODE_THRESHOLD_SECONDS &&
-      (clipInfo.speed || 1) === 1 &&
-      !clipInfo.reversed &&
+      !isRetimed(clipInfo) &&
       // A clip with an effect chain takes the whole-buffer path, because the
       // chain is applied to a decoded buffer and the segmented path never
       // produces one. Without this the effect would be honoured on short media

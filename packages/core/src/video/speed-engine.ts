@@ -60,25 +60,29 @@ export class SpeedEngine {
   }
 
   private calculateVariableSpeedDuration(data: ClipSpeedData): number {
-    const keyframes = [...data.keyframes].sort((a, b) => a.time - b.time);
+    const { cum } = this.speedTable(data);
+    return cum[cum.length - 1];
+  }
 
-    if (keyframes.length === 0) {
-      return data.originalDuration / data.baseSpeed;
-    }
-
-    // Integrate 1/speed over the original duration to get effective duration
-    // We use numerical integration with small time steps
-    const steps = 1000;
+  /** Playback time at each step of the source, integrated once per ramp. This
+   *  used to be re-integrated from scratch for every frame drawn. */
+  private speedTables = new Map<string, { key: string; cum: Float64Array }>();
+  private speedTable(data: ClipSpeedData): { cum: Float64Array } {
+    const key = `${data.originalDuration}|${data.baseSpeed}|${JSON.stringify(data.keyframes)}`;
+    const hit = this.speedTables.get(data.clipId);
+    if (hit?.key === key) return hit;
+    const steps = Math.max(1000, Math.ceil(data.originalDuration * 100));
     const dt = data.originalDuration / steps;
-    let effectiveDuration = 0;
-
-    for (let i = 0; i < steps; i++) {
-      const t = i * dt;
-      const speed = this.getSpeedAtSourceTime(data, t);
-      effectiveDuration += dt / speed;
+    const cum = new Float64Array(steps + 1);
+    let slow = 1 / this.getSpeedAtSourceTime(data, 0);
+    for (let i = 1; i <= steps; i++) {
+      const next = 1 / this.getSpeedAtSourceTime(data, i * dt);
+      cum[i] = cum[i - 1] + (dt * (slow + next)) / 2;
+      slow = next;
     }
-
-    return effectiveDuration;
+    const table = { key, cum };
+    this.speedTables.set(data.clipId, table);
+    return table;
   }
 
   private clampSpeed(speed: number): number {
@@ -316,52 +320,23 @@ export class SpeedEngine {
     data: ClipSpeedData,
     playbackTime: number,
   ): number {
-    // Use numerical integration to find source time
-    // We use binary search with numerical integration
-
-    const effectiveDuration = this.calculateVariableSpeedDuration(data);
-
-    if (playbackTime <= 0) return 0;
-    if (playbackTime >= effectiveDuration) return data.originalDuration;
-
-    let low = 0;
-    let high = data.originalDuration;
-    const tolerance = 0.0001;
-
-    while (high - low > tolerance) {
-      const mid = (low + high) / 2;
-      const calculatedPlaybackTime = this.integratePlaybackTime(data, mid);
-
-      if (calculatedPlaybackTime < playbackTime) {
-        low = mid;
-      } else {
-        high = mid;
+    const { cum } = this.speedTable(data);
+    const last = cum.length - 1;
+    let sourceTime: number;
+    if (playbackTime <= 0) sourceTime = 0;
+    else if (playbackTime >= cum[last]) sourceTime = data.originalDuration;
+    else {
+      let low = 0;
+      let high = last;
+      while (high - low > 1) {
+        const mid = (low + high) >> 1;
+        if (cum[mid] <= playbackTime) low = mid;
+        else high = mid;
       }
+      const within = (playbackTime - cum[low]) / (cum[high] - cum[low]);
+      sourceTime = ((low + within) / last) * data.originalDuration;
     }
-
-    let sourceTime = (low + high) / 2;
-    if (data.reverse) {
-      sourceTime = data.originalDuration - sourceTime;
-    }
-
-    return Math.max(0, Math.min(data.originalDuration, sourceTime));
-  }
-
-  private integratePlaybackTime(
-    data: ClipSpeedData,
-    sourceTime: number,
-  ): number {
-    const steps = Math.max(100, Math.ceil(sourceTime * 100));
-    const dt = sourceTime / steps;
-    let playbackTime = 0;
-
-    for (let i = 0; i < steps; i++) {
-      const t = i * dt;
-      const speed = this.getSpeedAtSourceTime(data, t);
-      playbackTime += dt / speed;
-    }
-
-    return playbackTime;
+    return data.reverse ? data.originalDuration - sourceTime : sourceTime;
   }
   // Pitch Correction
   setPitchCorrection(clipId: string, enabled: boolean): void {
@@ -397,6 +372,21 @@ export class SpeedEngine {
 
   initializeClip(clipId: string, originalDuration: number): void {
     this.getOrCreateSpeedData(clipId, originalDuration);
+  }
+
+  /** The clip now uses `span` seconds of source, starting `shift` later into
+   *  what it played before (a trim, or one side of a split). A ramp stays on
+   *  the action it was set on. */
+  respan(clipId: string, span: number, shift = 0): void {
+    const data = this.clipSpeedData.get(clipId);
+    if (!data) return;
+    data.originalDuration = span;
+    if (shift) data.keyframes = data.keyframes.map((k) => ({ ...k, time: k.time - shift }));
+  }
+
+  copyClip(fromId: string, toId: string): void {
+    const data = this.clipSpeedData.get(fromId);
+    if (data) this.clipSpeedData.set(toId, { ...structuredClone(data), clipId: toId });
   }
 
   removeClip(clipId: string): void {

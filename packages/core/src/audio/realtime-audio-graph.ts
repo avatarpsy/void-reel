@@ -630,16 +630,17 @@ export class RealtimeAudioGraph {
     }
 
     if (contextStartTime > this.audioContext.currentTime) {
-      source.start(contextStartTime, schedule.mediaOffset, duration);
+      // start()'s offset and duration count BUFFER seconds: at 2x, one
+      // timeline second uses up two of them.
+      source.start(contextStartTime, schedule.mediaOffset, duration * schedule.speed);
     } else {
       const offset =
-        this.masterClock.currentTime -
-        schedule.startTime +
+        (this.masterClock.currentTime - schedule.startTime) * schedule.speed +
         schedule.mediaOffset;
       const remainingDuration =
         duration - (this.masterClock.currentTime - schedule.startTime);
       if (remainingDuration > 0 && offset < schedule.audioBuffer.duration) {
-        source.start(0, offset, remainingDuration);
+        source.start(0, offset, remainingDuration * schedule.speed);
       }
     }
 

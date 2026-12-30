@@ -66,6 +66,9 @@ export interface AudioClipRenderInfo {
   readonly audioEffects?: ReadonlyArray<Effect>;
   /** How far into the clip the render range starts (clip-local seconds). */
   readonly clipTimeOffset?: number;
+  /** The clip's own in point and full length, for a retimed clip. */
+  readonly inPoint?: number;
+  readonly clipDuration?: number;
 }
 
 export interface AudioChannelState {

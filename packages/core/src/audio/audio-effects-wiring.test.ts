@@ -39,7 +39,7 @@ describe("the mixer honours a clip's audio effects", () => {
     // The ordering is the whole point: processing after `source.buffer = ...`
     // would be processing a buffer nobody listens to.
     const applyIdx = ENGINE.indexOf("await this.withAudioEffects(decoded, clipInfo)");
-    const assignIdx = ENGINE.indexOf("source.buffer = audioBuffer");
+    const assignIdx = ENGINE.indexOf("source.buffer = heard");
     expect(applyIdx, "withAudioEffects must be called").toBeGreaterThan(-1);
     expect(assignIdx, "the buffer must still be assigned").toBeGreaterThan(-1);
     expect(applyIdx).toBeLessThan(assignIdx);

@@ -7,6 +7,7 @@ export * from "./audio-effects-engine";
 export * from "./noise-reduction";
 export * from "./volume-automation";
 export * from "./realtime-audio-graph";
+export * from "./retimed-audio";
 export * from "./effects-worklet-processor";
 export * from "./sound-library-engine";
 export * from "./sound-generator";

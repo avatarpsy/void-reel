@@ -13,6 +13,7 @@ import {
   DEFAULT_COLOR_WHEELS,
   DEFAULT_CURVES,
   DEFAULT_HSL,
+  setClipColorGrader,
 } from "@openreel/core";
 import type { Effect, Keyframe } from "@openreel/core";
 import { animateEffects, hasEffectKeyframes } from "@openreel/core";
@@ -196,6 +197,12 @@ export class EffectsBridge {
     if (effects && effects.some((e) => e.enabled)) return true;
     const grading = this.clipColorGrading.get(clipId);
     return !!grading && Object.keys(grading).length > 0;
+  }
+
+  /** True when the bridge holds any entry for this clip, enabled or not. */
+  hasStoredState(clipId: string): boolean {
+    return (this.clipEffects.get(clipId)?.length ?? 0) > 0
+      || Object.keys(this.clipColorGrading.get(clipId) ?? {}).length > 0;
   }
 
   /**
@@ -1205,6 +1212,15 @@ export async function initializeEffectsBridge(
 ): Promise<EffectsBridge> {
   return getEffectsBridgeAsync(width, height);
 }
+
+// The export draws through core's VideoEngine, which cannot see this bridge:
+// give it the grading pass the preview uses, so wheels, curves, HSL and LUTs
+// are in the file too.
+setClipColorGrader(async (clipId, image) => {
+  const bridge = getEffectsBridge();
+  if (!bridge.isInitialized() || Object.keys(bridge.getColorGrading(clipId)).length === 0) return image;
+  return (await bridge.processColorGrading(clipId, image)).image;
+});
 
 /**
  * Dispose of the shared EffectsBridge

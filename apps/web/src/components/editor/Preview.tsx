@@ -36,6 +36,12 @@ function segmentSpans(
   }
   return out;
 }
+
+/** Backwards or ramped sound is resampled from the whole file, so such a clip
+ *  is not played from streamed segments. A plain 2x is. */
+function needsWholeSound(clip: { id: string; reversed?: boolean }): boolean {
+  return isRetimed({ clipId: clip.id, reversed: clip.reversed });
+}
 import { LiveGraphicLayer } from "./preview/LiveGraphicLayer";
 import { useLiveGraphicStore } from "../../stores/live-graphic-store";
 import {
@@ -65,6 +71,8 @@ import {
   getSpeedEngine,
   getMasterClock,
   getRealtimeAudioGraph,
+  isRetimed,
+  cachedRetimedAudio,
   getParticleEngine,
   type Effect,
   type AudioClipSchedule,
@@ -1220,7 +1228,6 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       audioGraph.setPreviewMuted(isMuted);
 
       const projectStore = useProjectStore.getState();
-      const speedEngine = getSpeedEngine();
       const scheduledClips: AudioClipSchedule[] = [];
 
       for (const audioTrack of tracksWithAudio) {
@@ -1323,13 +1330,16 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             audioGraph.updateTrackEffects(audioTrack.id, enabledEffects);
 
             const clipLocalTime = timelinePosition - audioClip.startTime;
-            const isReverse = speedEngine.isReverse(audioClip.id);
-
-            let mediaOffset = (audioClip.inPoint || 0) + clipLocalTime;
-            if (isReverse) {
-              mediaOffset = audioBuffer.duration - mediaOffset;
-              mediaOffset = Math.max(0, mediaOffset);
+            // A retimed clip is played from its own resampled sound, which
+            // starts at the clip's start (retimed-audio.ts).
+            const retimed = isRetimed({ ...audioClip, clipId: audioClip.id });
+            if (retimed) {
+              audioBuffer = cachedRetimedAudio(audioGraph.getAudioContext(), audioBuffer, {
+                clipId: audioClip.id, inPoint: audioClip.inPoint || 0, duration: audioClip.duration,
+                speed: audioClip.speed, reversed: audioClip.reversed,
+              });
             }
+            const mediaOffset = retimed ? clipLocalTime : (audioClip.inPoint || 0) + clipLocalTime;
 
             scheduledClips.push({
               clipId: audioClip.id,
@@ -1341,7 +1351,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
               volume: audioClip.volume ?? 1,
               pan: 0,
               effects: enabledEffects,
-              speed: audioClip.speed ?? 1,
+              speed: 1,
               // Volume keyframes + fades so scrub/paused audio matches
               // playback (this path used to drop the volume envelope).
               automationVolume: (audioClipData?.keyframes ?? [])
@@ -1422,7 +1432,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         const mediaItem = getMediaItem(clip.mediaId);
         if (!mediaItem || mediaItem.type === "image") continue; // images carry no audio
 
-        if (isStreamedAudio(mediaItem, cacheKey)) {
+        if (!needsWholeSound(clip) && isStreamedAudio(mediaItem, cacheKey)) {
           const ti = clip.audioTrackIndex ?? 0;
           if (isSilentMedia(mediaItem.id, ti)) continue;
           for (const sp of segmentSpans(clip, from, to)) {
@@ -1532,7 +1542,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
           }
 
           const cacheKey = getAudioBufferCacheKey(clip.mediaId, clip.audioTrackIndex);
-          const streamed = isStreamedAudio(getMediaItem(clip.mediaId), cacheKey);
+          const streamed = !needsWholeSound(clip) && isStreamedAudio(getMediaItem(clip.mediaId), cacheKey);
           const audioBuffer = streamed ? null : audioBufferCacheRef.current.get(cacheKey);
           if (!audioBuffer && !streamed) {
             continue;
@@ -1556,17 +1566,24 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
            */
           const isMuted = clip.muted === true || clipData?.muted === true;
 
+          const retimed = !!audioBuffer && isRetimed({ ...clip, clipId: clip.id });
+
           schedules.push({
             clipId: clip.id,
             trackId: track.id,
-            audioBuffer: audioBuffer!,
+            audioBuffer: retimed
+              ? cachedRetimedAudio(getRealtimeAudioGraph().getAudioContext(), audioBuffer!, {
+                  clipId: clip.id, inPoint: clip.inPoint || 0, duration: clip.duration,
+                  speed: clip.speed, reversed: clip.reversed,
+                })
+              : audioBuffer!,
             startTime: clip.startTime,
             endTime: clipEnd,
-            mediaOffset: clip.inPoint || 0,
+            mediaOffset: retimed ? 0 : clip.inPoint || 0,
             volume: isMuted ? 0 : (clip.volume ?? 1),
             pan: 0,
             effects: audioEffects,
-            speed: clip.speed ?? 1,
+            speed: retimed ? 1 : clip.speed ?? 1,
             // Volume keyframes + fades → scheduled gain envelope (live).
             // SOURCE: the NATIVE clip.keyframes rows with property "volume"
             // (value = gain, 1 = unity) — the SAME store the Inspector's
@@ -2263,7 +2280,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             if (mediaItem?.type === "video" && hasPlayableSource) {
               const clipSpeed = speedEngine.getClipSpeed(clip.id);
               const isReverse = speedEngine.isReverse(clip.id);
-              if (clipSpeed !== 1 || isReverse) {
+              if (clipSpeed !== 1 || isReverse || isRetimed({ clipId: clip.id })) {
                 return { canUse: false, clips: [] };
               }
               allVideoClips.push({ clip, mediaItem });
