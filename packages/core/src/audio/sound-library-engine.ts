@@ -1,8 +1,6 @@
 import type {
   SoundItem,
   SoundLibraryFilter,
-  SoundAnalysis,
-  BeatMarker,
   SoundCategory,
   MusicGenre,
   SFXCategory,
@@ -758,109 +756,6 @@ export class SoundLibraryEngine {
       this.previewGain.disconnect();
       this.previewGain = null;
     }
-  }
-
-  async analyzeAudio(audioBuffer: AudioBuffer): Promise<SoundAnalysis> {
-    const channelData = audioBuffer.getChannelData(0);
-    const sampleRate = audioBuffer.sampleRate;
-
-    const waveform = this.generateWaveform(channelData, 200);
-    const { bpm, beats } = this.detectBeats(channelData, sampleRate);
-    const key = this.detectKey(channelData, sampleRate);
-
-    return { bpm, key, beats, waveform };
-  }
-
-  private generateWaveform(
-    samples: Float32Array,
-    resolution: number,
-  ): number[] {
-    const waveform: number[] = [];
-    const samplesPerPoint = Math.floor(samples.length / resolution);
-
-    for (let i = 0; i < resolution; i++) {
-      const start = i * samplesPerPoint;
-      const end = start + samplesPerPoint;
-      let max = 0;
-
-      for (let j = start; j < end && j < samples.length; j++) {
-        const abs = Math.abs(samples[j]);
-        if (abs > max) max = abs;
-      }
-
-      waveform.push(max);
-    }
-
-    return waveform;
-  }
-
-  private detectBeats(
-    samples: Float32Array,
-    sampleRate: number,
-  ): { bpm: number; beats: BeatMarker[] } {
-    const beats: BeatMarker[] = [];
-    const windowSize = Math.floor(sampleRate * 0.02);
-    const hopSize = Math.floor(sampleRate * 0.01);
-
-    const energies: number[] = [];
-    for (let i = 0; i < samples.length - windowSize; i += hopSize) {
-      let energy = 0;
-      for (let j = 0; j < windowSize; j++) {
-        energy += samples[i + j] * samples[i + j];
-      }
-      energies.push(energy / windowSize);
-    }
-
-    const avgEnergy = energies.reduce((a, b) => a + b, 0) / energies.length;
-    const threshold = avgEnergy * 1.5;
-
-    let lastBeatTime = -0.5;
-    for (let i = 1; i < energies.length - 1; i++) {
-      const time = (i * hopSize) / sampleRate;
-      if (
-        energies[i] > threshold &&
-        energies[i] > energies[i - 1] &&
-        energies[i] > energies[i + 1] &&
-        time - lastBeatTime > 0.2
-      ) {
-        beats.push({
-          time,
-          strength: Math.min(energies[i] / avgEnergy, 2),
-          type: beats.length % 4 === 0 ? "downbeat" : "beat",
-        });
-        lastBeatTime = time;
-      }
-    }
-
-    let bpm = 120;
-    if (beats.length >= 4) {
-      const intervals: number[] = [];
-      for (let i = 1; i < Math.min(beats.length, 20); i++) {
-        intervals.push(beats[i].time - beats[i - 1].time);
-      }
-      const avgInterval =
-        intervals.reduce((a, b) => a + b, 0) / intervals.length;
-      bpm = Math.round(60 / avgInterval);
-      bpm = Math.max(60, Math.min(200, bpm));
-    }
-
-    return { bpm, beats };
-  }
-
-  private detectKey(_samples: Float32Array, _sampleRate: number): string {
-    const keys = [
-      "C Major",
-      "G Major",
-      "D Major",
-      "A Major",
-      "E Major",
-      "A Minor",
-      "E Minor",
-      "D Minor",
-      "B Minor",
-      "F Major",
-    ];
-    return keys[Math.floor(Math.random() * keys.length)];
   }
 
   addCustomSound(sound: Omit<SoundItem, "isBuiltin">): SoundItem {

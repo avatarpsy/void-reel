@@ -47,7 +47,6 @@ import type {
   ColorGradingSettings,
 } from "../bridges/effects-bridge";
 import { getEffectsBridge } from "../bridges/effects-bridge";
-import { getBeatSyncBridge } from "../bridges/beat-sync-bridge";
 import {
   autoSaveManager,
   initializeAutoSave,
@@ -357,15 +356,7 @@ export interface ProjectState {
   ) => void;
   getMarker: (markerId: string) => import("@openreel/core").Marker | undefined;
   getMarkers: () => import("@openreel/core").Marker[];
-  /**
-   * Commit a beat analysis to the PROJECT, not just to the bridge.
-   *
-   * `Timeline.beatMarkers` / `beatAnalysis` have been on the type since beat
-   * detection was written, and nothing ever wrote them: the BeatSyncBridge kept
-   * the grid in its own state, so analysing a track drew beats on the ruler and
-   * lost them on reload. Cutting to a grid that disappears is worse than having
-   * no grid, because the cuts stay and the reason for them does not.
-   */
+  /** The beats drawn on the ruler and cut to, in timeline seconds. Null and [] take them off. Undoable. */
   setBeatGrid: (
     beatMarkers: import("@openreel/core").TimelineBeatMarker[],
     beatAnalysis: import("@openreel/core").TimelineBeatAnalysis | null,
@@ -561,7 +552,7 @@ export interface ProjectState {
 }
 
 /** One undo step, unless the caller already opened one. */
-async function asOneStep<T>(history: ActionHistory, label: string, run: () => Promise<T>): Promise<T> {
+export async function asOneStep<T>(history: ActionHistory, label: string, run: () => Promise<T>): Promise<T> {
   if (history.hasOpenGroup()) return run();
   history.beginGroup(label);
   try { return await run(); } finally { history.endGroup(); }
@@ -1015,23 +1006,6 @@ export const useProjectStore = create<ProjectState>()(
           if (speedState) getSpeedEngine().restoreAll(speedState);
         } catch (e) {
           console.warn('[loadProject] speed restore failed:', e);
-        }
-
-        // The beat grid lives on the timeline (so it saves) and is CACHED in
-        // the BeatSyncBridge (so the ruler and the snapping can read it without
-        // walking the project). The project is the source of truth; this is the
-        // one place the cache is filled from it.
-        try {
-          const bm = project.timeline?.beatMarkers;
-          if (Array.isArray(bm) && bm.length > 0) {
-            getBeatSyncBridge().setBeatMarkers(
-              bm,
-              project.timeline?.beatAnalysis ?? { bpm: 0, confidence: 0, analyzedAt: Date.now() },
-            );
-            console.log(`[loadProject] beatMarkers: ${bm.length}`);
-          }
-        } catch (e) {
-          console.warn('[loadProject] beat grid restore failed:', e);
         }
 
         if (titleEngine && project.textClips) {
@@ -4252,17 +4226,15 @@ export const useProjectStore = create<ProjectState>()(
        * go missing (see `updateSubtitle`).
        */
       setBeatGrid: (beatMarkers, beatAnalysis) => {
-        set((state) => ({
-          project: {
-            ...state.project,
-            timeline: {
-              ...state.project.timeline,
-              beatMarkers,
-              ...(beatAnalysis ? { beatAnalysis } : {}),
-            },
-            modifiedAt: Date.now(),
-          },
-        }));
+        const { project, actionHistory } = get();
+        const { timeline } = project;
+        const now = Date.now();
+        const entry = (beats: Pick<typeof timeline, "beatMarkers" | "beatAnalysis">): Action => ({
+          id: uuidv4(), type: "clip/applyState", timestamp: now, params: { label: "Beat grid", timeline: { beats: structuredClone(beats) } },
+        });
+        const beats = { beatMarkers, beatAnalysis: beatAnalysis ?? undefined };
+        actionHistory.push(entry(beats), entry({ beatMarkers: timeline.beatMarkers, beatAnalysis: timeline.beatAnalysis }));
+        set({ project: { ...project, timeline: { ...timeline, ...beats }, modifiedAt: now } });
       },
 
       addMarker: (time, label = "Marker", color = "#3b82f6") => {

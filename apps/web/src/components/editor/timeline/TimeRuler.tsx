@@ -6,10 +6,7 @@ import React, {
   useMemo,
 } from "react";
 import { formatTimecode } from "./utils";
-import {
-  getBeatSyncBridge,
-  type BeatSyncState,
-} from "../../../bridges/beat-sync-bridge";
+import { useProjectStore } from "../../../stores/project-store";
 import {
   getRamCacheState,
   subscribeRamCache,
@@ -59,15 +56,7 @@ export const TimeRuler: React.FC<TimeRulerProps> = ({
 }) => {
   const rulerRef = useRef<HTMLDivElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [beatState, setBeatState] = useState<BeatSyncState>(() =>
-    getBeatSyncBridge().getState(),
-  );
-
-  useEffect(() => {
-    const bridge = getBeatSyncBridge();
-    const unsubscribe = bridge.subscribe(setBeatState);
-    return unsubscribe;
-  }, []);
+  const { beatMarkers, beatAnalysis } = useProjectStore((s) => s.project.timeline);
 
   const [ramCache, setRamCache] = useState(getRamCacheState);
   useEffect(() => subscribeRamCache(() => setRamCache(getRamCacheState())), []);
@@ -77,14 +66,14 @@ export const TimeRuler: React.FC<TimeRulerProps> = ({
   const visibleEnd = (scrollX + viewportWidth) / safePixelsPerSecond;
 
   const visibleBeatMarkers = useMemo(() => {
-    if (beatState.beatMarkers.length === 0) return [];
+    if (!beatMarkers?.length) return [];
     const buffer = 1;
-    return beatState.beatMarkers.filter(
+    return beatMarkers.filter(
       (marker) =>
         marker.time >= visibleStart - buffer &&
         marker.time <= visibleEnd + buffer,
     );
-  }, [beatState.beatMarkers, visibleStart, visibleEnd]);
+  }, [beatMarkers, visibleStart, visibleEnd]);
 
   const getTickConfig = () => rulerTickConfig(safePixelsPerSecond);
 
@@ -219,10 +208,10 @@ export const TimeRuler: React.FC<TimeRulerProps> = ({
         ));
       })()}
 
-      {beatState.beatAnalysis && (
+      {beatAnalysis && (
         <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5 bg-orange-500/20 px-2 py-0.5 rounded text-[9px] text-orange-400 font-medium pointer-events-none">
           <span className="opacity-70">♪</span>
-          <span>{beatState.beatAnalysis.bpm} BPM</span>
+          <span>{Math.round(beatAnalysis.bpm * 10) / 10} BPM</span>
         </div>
       )}
     </div>

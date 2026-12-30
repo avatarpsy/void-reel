@@ -88,14 +88,6 @@ export {
 } from "./motion-tracking-bridge";
 
 export {
-  getBeatSyncBridge,
-  initializeBeatSyncBridge,
-  DEFAULT_BEAT_SYNC_OPTIONS,
-  type BeatSyncState,
-  type BeatSyncOptions,
-} from "./beat-sync-bridge";
-
-export {
   SilenceCutBridge,
   getSilenceCutBridge,
   disposeSilenceCutBridge,

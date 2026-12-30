@@ -1,235 +1,100 @@
-/**
- * Cut to the music — beat detection, and snapping the cuts to it.
- *
- * ── WHY THIS WAS UNREACHABLE ────────────────────────────────────────────────
- * All the machinery existed and nothing drove it. `BeatDetectionEngine` finds
- * beats and downbeats, `BeatSyncBridge` wraps it, `BeatMarkerOverlay` draws the
- * grid on the ruler — and `BeatSyncSection` was never mounted in the Inspector,
- * so no human could reach it either. A working feature with no front door.
- *
- * It also had the persistence trap this codebase keeps hitting:
- * `Timeline.beatMarkers` and `beatAnalysis` have been on the type since the
- * engine was written and NOTHING wrote them. The grid lived in the bridge's own
- * state, so analysing a track drew beats that vanished on reload. Cutting to a
- * grid that disappears is worse than having no grid: the cuts stay and the
- * reason for them is gone. `store.setBeatGrid` now writes the project, and
- * `loadProject` refills the bridge from it.
- *
- * ── WHAT IT ACTUALLY DOES, AND WHAT IT REFUSES TO PRETEND ───────────────────
- * Two honest operations:
- *   analyze — find the beats in THIS audio clip and put the grid on the
- *             timeline. Visible on the ruler, saved with the project.
- *   snap    — move the START of every video/image clip to the nearest beat, so
- *             the cuts land with the music.
- *
- * It does NOT invent cuts. "Auto-edit this to the beat" on a single long clip
- * would mean splitting footage at musical intervals, and choosing WHICH three
- * seconds of a shot to keep is an editorial decision — the agent has
- * `cut_by_transcript` and `auto-cut-silence` for content-driven cutting, and a
- * person has the blade. Snapping existing cuts is the part that is arithmetic,
- * and arithmetic is what should be automated.
- */
-
-import type { InspectorSurface, InspectorSurfaceClip, ApplyContext } from "./types";
-import type { Clip, Track, TimelineBeatMarker } from "@openreel/core";
-
-/** Below this the "grid" is not a beat anyone can hear (noise scores ~0, music ~1). */
-const MIN_SNAP_CONFIDENCE = 0.35;
+/** Cut to the music: the beats of a clip, and the cuts laid on them. */
+import type { TimelineBeatMarker } from "@openreel/core";
+import type { InspectorSurface } from "./types";
+import { analyzeBeats, applyFit, beatGrid, clipsToFit, cutOnBeats, planFit, setEvenBeats, snapCuts } from "../../services/beats";
+import { useProjectStore } from "../../stores/project-store";
 
 export interface BeatSyncConfig {
-  op?: "analyze" | "snap" | "clear";
-  /** snap only: ignore a cut already within this many seconds of a beat. */
+  op?: "analyze" | "snap" | "cut" | "fit" | "clear";
+  bpm?: number;
   toleranceSec?: number;
-  /** snap only: only move a cut by at most this much, so nothing lurches. */
   maxShiftSec?: number;
-  /** snap only: land on downbeats (bar starts) rather than every beat. */
   downbeatsOnly?: boolean;
+  everyBeats?: number;
+  mode?: "smart" | "one-per-beat" | "preserve-duration";
 }
 
-/**
- * Nearest beat to `t`, or null when none is close enough to be meant.
- *
- * Pure and exported: this is the whole of the snapping decision, and it is the
- * part that must not move a cut somewhere the user did not intend.
- */
-export function nearestBeat(
-  beats: ReadonlyArray<TimelineBeatMarker>,
-  t: number,
-  opts: { maxShiftSec: number; downbeatsOnly: boolean },
-): TimelineBeatMarker | null {
-  let best: TimelineBeatMarker | null = null;
-  let bestDist = Infinity;
-  for (const b of beats) {
-    if (opts.downbeatsOnly && !b.isDownbeat) continue;
-    const d = Math.abs(b.time - t);
-    if (d < bestDist) { bestDist = d; best = b; }
-  }
-  // A beat further away than the allowed shift is not "the nearest beat", it is
-  // a different part of the song.
-  if (!best || bestDist > opts.maxShiftSec) return null;
-  return best;
-}
+const times = (beats: TimelineBeatMarker[]) => ({
+  /** Bar lines: put a cue change or a sting here. */
+  downbeats: beats.filter((b) => b.isDownbeat).map((b) => b.time).slice(0, 256),
+  beats: beats.map((b) => b.time).slice(0, 512),
+  ...(beats.length > 512 ? { truncated: true, totalBeats: beats.length } : {}),
+});
 
 export const surface: InspectorSurface<BeatSyncConfig> = {
   name: "beat-sync",
   description:
-    "Cut to the music. op:\"analyze\" on a MUSIC clip finds its beats and BPM and puts the grid on the timeline ruler (saved with the project). op:\"snap\" then moves each video/image clip's start onto the nearest beat so the cuts land with the track. op:\"clear\" removes the grid.",
-  appliesTo: ["audio", "video", "image"],
+    "Cut to the music. First op analyze on the MUSIC clip: finds its beats and puts them on the ruler, in timeline seconds. Then snap: every picture cut goes to its nearest beat, with no gaps. Or cut: splits this clip on every 4th beat. Or fit: lays the clips of this clip's track out one after another, each a whole number of beats long. clear takes the beats off. A read gives the beat times.",
+  appliesTo: ["audio", "video", "image", "text"],
   schema: {
     type: "object",
     properties: {
-      op: {
-        enum: ["analyze", "snap", "clear"],
-        description: "\"analyze\" (run this FIRST, on the music clip), then \"snap\" (on any clip — it moves the whole timeline's cuts). Default analyze.",
-      },
-      toleranceSec: {
-        type: "number", minimum: 0, maximum: 1,
-        description: "snap: leave a cut alone if it is already this close to a beat. Default 0.03.",
-      },
-      maxShiftSec: {
-        type: "number", minimum: 0.01, maximum: 2,
-        description: "snap: never move a cut further than this. Default 0.25 — a bigger shift is a re-edit, not a sync.",
-      },
-      downbeatsOnly: {
-        type: "boolean",
-        description: "snap: land on bar starts only. Default false (every beat). Use true for slower, more deliberate cutting.",
-      },
+      op: { enum: ["analyze", "snap", "cut", "fit", "clear"], description: "Default analyze. snap works on the whole film whichever clip is named." },
+      bpm: { type: "number", minimum: 40, maximum: 240, description: "analyze: do not listen, lay an even grid at this tempo from the clip's start." },
+      toleranceSec: { type: "number", minimum: 0, maximum: 1, description: "snap: leave a cut this close to a beat alone. Default 0.015." },
+      maxShiftSec: { type: "number", minimum: 0.01, maximum: 2, description: "snap: never move a cut further than this. Default 0.25." },
+      downbeatsOnly: { type: "boolean", description: "snap and fit: bar starts only, for slower cutting. Bars are taken as 4 beats, and where they begin is a best guess. Default false." },
+      everyBeats: { type: "integer", minimum: 1, maximum: 64, description: "cut: split on every so many beats, counted from a bar start. Default 4." },
+      mode: { enum: ["smart", "one-per-beat", "preserve-duration"], description: "fit: smart keeps each clip near its length (default), one-per-beat gives each one beat, preserve-duration only starts each on a beat." },
     },
     additionalProperties: false,
     examples: [{ op: "analyze" }],
   },
 
-  apply: async (clip: InspectorSurfaceClip, config: BeatSyncConfig, ctx: ApplyContext) => {
+  apply: async (clip, config) => {
     const op = config.op ?? "analyze";
-    const { getBeatSyncBridge } = await import("../../bridges/beat-sync-bridge");
-    const bridge = getBeatSyncBridge();
-    // The live store the caller already resolved targets against — same object
-    // every other surface writes through.
-    const store = ctx.store as any;
-
     if (op === "clear") {
-      bridge.clearBeatMarkers();
-      (store as any).setBeatGrid([], null);
+      if (!beatGrid().length) return { ok: true, note: "nothing changed" };
+      useProjectStore.getState().setBeatGrid([], null);
       return { ok: true, note: "beat grid cleared" };
     }
-
     if (op === "analyze") {
-      // The URL is the media item's, not the clip's — the clip is a window onto it.
-      const media: any = (store as any).getMediaItem?.((clip.raw as any).mediaId);
-      const url = media?.originalUrl || media?.url;
-      if (!url) {
-        return { ok: false, error: "that clip's media has no reachable URL to analyse — try the music clip itself" };
-      }
       try {
-        const result = await bridge.analyzeAudioFromUrl(String(url), clip.id);
-        const state = bridge.getState();
-        (store as any).setBeatGrid(state.beatMarkers, state.beatAnalysis);
-        /**
-         * ── RETURN THE GRID, NOT JUST ITS SIZE ───────────────────────────────
-         *
-         * This used to answer "128 beats at 92 BPM" and keep the times to
-         * itself, which is everything a caller needs except the part it needs.
-         * `snap` moves PICTURE onto the grid and deliberately never touches
-         * audio — correct, since sliding narration would desync it from the
-         * shot — so an agent placing a stab or a cue entry had no way to land
-         * it on a downbeat and had to guess a second. A hit that misses by a
-         * beat is the single most audible amateur tell there is.
-         *
-         * Downbeats are sent separately because they are what a musical change
-         * belongs on: a cue entering on a bar line reads as intentional, and the
-         * same cue three sixteenths early reads as a mistake. Capped so a long
-         * track does not return thousands of numbers nobody reads.
-         */
-        // `TimelineBeatMarker` — `isDownbeat`, not a `type` string. (The
-        // sound-library `BeatMarker` is the one with `type`; these are not the
-        // same shape and the compiler is the only thing that says so.)
-        const markers = state.beatMarkers ?? [];
-        // A grid nobody can hear is worse than none: `snap` would move every
-        // cut onto it (8 Oct: a confidence-0 120 BPM placeholder on a 92 BPM
-        // song). Report it as a failure and keep the grid off the timeline.
-        if (result.confidence < MIN_SNAP_CONFIDENCE) {
-          bridge.clearBeatMarkers();
-          (store as any).setBeatGrid([], null);
-          return {
-            ok: false,
-            error: `no steady beat found (confidence ${result.confidence.toFixed(2)}) — this audio has no clear pulse to cut to; place cuts on lyric or sound cues instead`,
-            confidence: Number(result.confidence.toFixed(2)),
-          };
-        }
-        const at = (t: number) => Number(t.toFixed(3));
-        const downbeats = markers.filter((m) => m.isDownbeat).map((m) => at(m.time));
+        let confidence = 1;
+        let bpm = config.bpm ?? 0;
+        if (config.bpm !== undefined) setEvenBeats(clip.id, config.bpm);
+        else ({ bpm, confidence } = await analyzeBeats(clip.id));
+        const beats = beatGrid();
         return {
           ok: true,
-          note: `${markers.length} beats at ${Math.round(result.bpm)} BPM (confidence ${result.confidence.toFixed(2)})`,
-          bpm: Math.round(result.bpm * 10) / 10,
-          confidence: Number(result.confidence.toFixed(2)),
-          /** Bar lines — put a cue change or a sting here. */
-          downbeats: downbeats.slice(0, 256),
-          /** Every beat, for finer placement. */
-          beats: markers.map((m) => at(m.time)).slice(0, 512),
-          ...(downbeats.length > 256 || markers.length > 512
-            ? { truncated: true, totalBeats: markers.length, totalDownbeats: downbeats.length }
-            : {}),
+          note: `${beats.length} beats at ${bpm.toFixed(1)} BPM (confidence ${confidence.toFixed(2)})`,
+          bpm: Math.round(bpm * 10) / 10,
+          confidence: Math.round(confidence * 100) / 100,
+          ...times(beats),
         };
-      } catch (e: any) {
-        return { ok: false, error: `beat analysis failed: ${e?.message ?? String(e)}` };
+      } catch (e) {
+        return { ok: false, error: `beat analysis failed: ${e instanceof Error ? e.message : e}` };
       }
     }
 
-    // ── snap ──────────────────────────────────────────────────────────────
-    const { beatMarkers: beats, beatAnalysis } = bridge.getState();
-    if (!beats || beats.length === 0) {
-      return { ok: false, error: "no beat grid yet — run op:\"analyze\" on the music clip first" };
+    if (!beatGrid().length) return { ok: false, error: "no beats yet: run op analyze on the music clip first" };
+    if (op === "cut") {
+      const cuts = await cutOnBeats(clip.id, config.everyBeats ?? 4);
+      return { ok: true, note: cuts ? `${cuts} cut(s) on beats` : "nothing changed: no such beat inside this clip" };
     }
-    if ((beatAnalysis?.confidence ?? 0) < MIN_SNAP_CONFIDENCE) {
-      return { ok: false, error: `the beat grid is unreliable (confidence ${(beatAnalysis?.confidence ?? 0).toFixed(2)}) — re-run op:"analyze"; never snap to it` };
+    if (op === "fit") {
+      const tracks = useProjectStore.getState().project.timeline.tracks;
+      const track = tracks.find((t) => clipsToFit(t).some((c) => c.id === clip.id));
+      if (!track) return { ok: false, error: "fit: name a picture or text clip, the music itself stays where it is" };
+      const plan = planFit([track.id], { mode: config.mode ?? "smart", subdivision: 1, offsetSec: 0, downbeatsOnly: config.downbeatsOnly === true });
+      const { changed } = await applyFit(plan);
+      return { ok: true, note: changed ? `${changed} of ${plan.length} clip(s) on ${track.id} laid on beats` : "nothing changed" };
     }
-    const tolerance = typeof config.toleranceSec === "number" ? config.toleranceSec : 0.03;
-    const maxShift = typeof config.maxShiftSec === "number" ? config.maxShiftSec : 0.25;
-    const downbeatsOnly = config.downbeatsOnly === true;
-
-    const project = store.project ?? ctx.project;
-    const moves: Array<{ clipId: string; from: number; to: number }> = [];
-    for (const tr of (project.timeline?.tracks ?? []) as Track[]) {
-      // Only picture cuts are snapped. Moving the music onto its own beat grid
-      // is circular, and shifting narration would desync it from the shot.
-      if (tr.type !== "video" && tr.type !== "image") continue;
-      for (const c of (tr.clips ?? []) as Clip[]) {
-        // The first clip defines the start of the film; sliding it leaves a gap
-        // at zero that nobody asked for.
-        if (c.startTime <= 0.001) continue;
-        const target = nearestBeat(beats, c.startTime, { maxShiftSec: maxShift, downbeatsOnly });
-        if (!target) continue;
-        const delta = target.time - c.startTime;
-        if (Math.abs(delta) <= tolerance) continue;
-        moves.push({ clipId: c.id, from: c.startTime, to: target.time });
-      }
-    }
-
-    if (moves.length === 0) {
-      return { ok: true, note: "every cut is already on a beat" };
-    }
-    for (const m of moves) {
-      await (store as any).moveClip(m.clipId, m.to);
-    }
-    const biggest = moves.reduce((a, b) => (Math.abs(b.to - b.from) > Math.abs(a.to - a.from) ? b : a));
-    return {
-      ok: true,
-      note: `snapped ${moves.length} cut(s) to the beat (largest move ${Math.abs(biggest.to - biggest.from).toFixed(3)}s)`,
-    };
+    const { moved, largest, skipped } = await snapCuts({
+      toleranceSec: config.toleranceSec ?? 0.015,
+      maxShiftSec: config.maxShiftSec ?? 0.25,
+      downbeatsOnly: config.downbeatsOnly === true,
+    });
+    const left = skipped.length ? `. Left where they were, with no footage or room to move: ${skipped.join(", ")}` : "";
+    return { ok: true, note: (moved ? `snapped ${moved} cut(s) to beats, the furthest by ${largest.toFixed(3)}s` : "nothing changed") + left };
   },
 
-  // The grid is a TIMELINE property, not a clip one — the same answer comes
-  // back whichever clip is asked, which is correct: there is one song.
-  read: async (_clip: InspectorSurfaceClip, ctx: ApplyContext) => {
-    const tl = (ctx.project as any)?.timeline;
-    const markers = tl?.beatMarkers ?? [];
-    if (!Array.isArray(markers) || markers.length === 0) return null;
-    return {
-      beats: markers.length,
-      downbeats: markers.filter((b: TimelineBeatMarker) => b.isDownbeat).length,
-      bpm: tl?.beatAnalysis?.bpm ?? null,
-      confidence: tl?.beatAnalysis?.confidence ?? null,
-    };
+  /** One song, one grid: the same answer whichever clip is asked. */
+  read: () => {
+    const beats = beatGrid();
+    const { beatAnalysis } = useProjectStore.getState().project.timeline;
+    return beats.length
+      ? { beatCount: beats.length, bpm: beatAnalysis?.bpm ?? null, confidence: beatAnalysis?.confidence ?? null, ...times(beats) }
+      : null;
   },
 };

@@ -1,88 +1,33 @@
-import React, { useCallback, useState, useEffect } from "react";
+import React, { useState } from "react";
 import { Music, Zap, Play, Loader2, RefreshCw, Scissors } from "lucide-react";
 import { useProjectStore } from "../../../stores/project-store";
-import {
-  getBeatSyncBridge,
-  type BeatSyncState,
-} from "../../../bridges/beat-sync-bridge";
+import { analyzeBeats, cutOnBeats, setEvenBeats } from "../../../services/beats";
 
 interface BeatSyncSectionProps {
   clipId: string;
 }
 
 export const BeatSyncSection: React.FC<BeatSyncSectionProps> = ({ clipId }) => {
-  const { getClip, getMediaItem, splitClip } = useProjectStore();
-  const [beatState, setBeatState] = useState<BeatSyncState>(() =>
-    getBeatSyncBridge().getState(),
-  );
+  const { getClip, getMediaItem, setBeatGrid } = useProjectStore();
+  const { beatMarkers = [], beatAnalysis } = useProjectStore((s) => s.project.timeline);
   const [manualBpm, setManualBpm] = useState<number>(120);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const clip = getClip(clipId);
   const mediaItem = clip ? getMediaItem(clip.mediaId) : undefined;
 
-  useEffect(() => {
-    const bridge = getBeatSyncBridge();
-    const unsubscribe = bridge.subscribe(setBeatState);
-    return unsubscribe;
-  }, []);
-
-  /**
-   * Write the grid to the PROJECT, not just the bridge.
-   *
-   * `Timeline.beatMarkers` / `beatAnalysis` have been on the type since beat
-   * detection was written and nothing ever wrote them, so analysing a track
-   * drew beats on the ruler that were gone on reload. Cutting to a grid that
-   * disappears is worse than having no grid — the cuts stay and the reason for
-   * them does not. Every path that changes the grid commits it.
-   */
-  const commitBeatGrid = useCallback(() => {
-    const st = getBeatSyncBridge().getState();
-    (useProjectStore.getState() as any).setBeatGrid?.(st.beatMarkers, st.beatAnalysis);
-  }, []);
-
-  const handleAnalyzeBeats = useCallback(async () => {
-    if (!mediaItem?.blob) return;
-
-    const bridge = getBeatSyncBridge();
-    try {
-      await bridge.analyzeAudioFromBlob(mediaItem.blob, clipId);
-      commitBeatGrid();
-    } catch (error) {
-      console.error("Beat analysis failed:", error);
-    }
-  }, [mediaItem, clipId, commitBeatGrid]);
-
-  const handleGenerateManualBeats = useCallback(() => {
-    if (!clip) return;
-
-    const bridge = getBeatSyncBridge();
-    bridge.generateManualBeatMarkers(manualBpm, clip.duration, 0);
-    commitBeatGrid();
-  }, [clip, manualBpm, commitBeatGrid]);
-
-  const handleClearBeats = useCallback(() => {
-    const bridge = getBeatSyncBridge();
-    bridge.clearBeatMarkers();
-    commitBeatGrid();
-  }, [commitBeatGrid]);
-
-  const handleAutoCutOnBeats = useCallback(async () => {
-    if (!clip || beatState.beatMarkers.length === 0) return;
-
-    const bridge = getBeatSyncBridge();
-    const cutPoints = bridge.generateCutPointsForClips([clip], 4);
-
-    for (const cutTime of cutPoints) {
-      const absoluteTime = clip.startTime + cutTime;
-      if (
-        absoluteTime > clip.startTime &&
-        absoluteTime < clip.startTime + clip.duration
-      ) {
-        await splitClip(clipId, absoluteTime);
-      }
-    }
-  }, [clip, clipId, beatState.beatMarkers, splitClip]);
+  const run = async (work: () => unknown) => {
+    setError(null);
+    setBusy(true);
+    try { await work(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    setBusy(false);
+  };
+  const handleAnalyzeBeats = () => run(() => analyzeBeats(clipId));
+  const handleGenerateManualBeats = () => run(() => setEvenBeats(clipId, Math.min(240, Math.max(40, manualBpm))));
+  const handleClearBeats = () => run(() => setBeatGrid([], null));
+  const handleAutoCutOnBeats = () => run(() => cutOnBeats(clipId, 4));
 
   if (!clip) {
     return (
@@ -104,7 +49,7 @@ export const BeatSyncSection: React.FC<BeatSyncSectionProps> = ({ clipId }) => {
 
       {hasAudio ? (
         <>
-          {beatState.isAnalyzing ? (
+          {busy ? (
             <div className="p-3 bg-background-tertiary rounded-lg">
               <div className="flex items-center gap-2 mb-2">
                 <Loader2 size={14} className="animate-spin text-primary" />
@@ -114,8 +59,8 @@ export const BeatSyncSection: React.FC<BeatSyncSectionProps> = ({ clipId }) => {
               </div>
               <div className="h-1.5 bg-background-secondary rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-primary transition-all duration-300"
-                  style={{ width: `${beatState.progress}%` }}
+                  className="h-full bg-primary animate-pulse"
+                  style={{ width: "100%" }}
                 />
               </div>
             </div>
@@ -129,20 +74,20 @@ export const BeatSyncSection: React.FC<BeatSyncSectionProps> = ({ clipId }) => {
             </button>
           )}
 
-          {beatState.error && (
+          {error && (
             <p className="text-[10px] text-red-400 bg-red-400/10 p-2 rounded">
-              {beatState.error}
+              {error}
             </p>
           )}
 
-          {beatState.beatAnalysis && (
+          {beatAnalysis && (
             <div className="p-3 bg-green-500/10 border border-green-500/30 rounded-lg">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] text-text-secondary">
                   Detected BPM
                 </span>
                 <span className="text-sm font-bold text-green-400">
-                  {beatState.beatAnalysis.bpm}
+                  {beatAnalysis.bpm}
                 </span>
               </div>
               <div className="flex items-center justify-between mb-2">
@@ -150,7 +95,7 @@ export const BeatSyncSection: React.FC<BeatSyncSectionProps> = ({ clipId }) => {
                   Confidence
                 </span>
                 <span className="text-[10px] text-text-primary">
-                  {Math.round(beatState.beatAnalysis.confidence * 100)}%
+                  {Math.round(beatAnalysis.confidence * 100)}%
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -158,13 +103,13 @@ export const BeatSyncSection: React.FC<BeatSyncSectionProps> = ({ clipId }) => {
                   Beat Markers
                 </span>
                 <span className="text-[10px] text-text-primary">
-                  {beatState.beatMarkers.length}
+                  {beatMarkers.length}
                 </span>
               </div>
             </div>
           )}
 
-          {beatState.beatMarkers.length > 0 && (
+          {beatMarkers.length > 0 && (
             <div className="space-y-2">
               <button
                 onClick={handleAutoCutOnBeats}

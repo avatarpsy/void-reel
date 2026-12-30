@@ -1,8 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { createLimiter, gate, limit } from "./dynamics";
 import { reduceNoise } from "./noise-reduction";
-import { clipLevels, gainAt, scheduleGain, type ClipLevels } from "./clip-levels";
-import { MASTER_CEILING_DB, renderMaster } from "./master-bus";
+import { clipLevels, gainAt, scheduleGain, withVolume, type ClipLevels } from "./clip-levels";
+import { MASTER_CEILING_DB, finishMix, renderMaster } from "./master-bus";
+import { detectBeats } from "./beat-detection-engine";
+import { pausesIn } from "./speech";
 import type { Project } from "../types/project";
 
 const RATE = 44100;
@@ -141,5 +143,66 @@ describe("the finished mix", () => {
     const loud = await run(tone(3.5, 440, 1), 3);
     expect(loud.length).toBe(3.5 * RATE);
     expect(peak(loud)).toBeLessThanOrEqual(MASTER_CEILING_DB + 0.01);
+  });
+});
+
+describe("a mix at another master volume", () => {
+  it("is in time, louder by that much, and under the ceiling", () => {
+    const quiet = tone(1, 440, 0.1);
+    const [doubled] = finishMix([quiet], RATE, 2);
+    expect(doubled.length).toBe(quiet.length);
+    expect(doubled[1000]).toBeCloseTo(quiet[1000] * 2, 5);
+    expect(peak(finishMix([tone(1, 440, 0.5)], RATE, 4)[0])).toBeLessThanOrEqual(MASTER_CEILING_DB + 0.01);
+  });
+});
+
+describe("the volume of a clip with a volume line", () => {
+  it("moves the line with it and back", () => {
+    const clip = { volume: 1, keyframes: [{ id: "k", time: 1, property: "volume", value: 0.4, easing: "linear" as const }] };
+    const half = withVolume(clip, 0.5);
+    expect(half.keyframes[0].value).toBeCloseTo(0.2);
+    expect(withVolume(withVolume(half, 0), 1).keyframes[0].value).toBeCloseTo(0.4);
+  });
+});
+
+describe("beats", () => {
+  /** Bass drum and snare in turn, a hat between them, over a held chord. */
+  const song = (bpm: number, seconds: number, first = 0.37) => {
+    const x = tone(seconds, 220, 0.03);
+    const beats: number[] = [];
+    const hit = (at: number, length: number, f: (t: number) => number) => {
+      for (let i = 0, s = Math.round(at * RATE); i < length * RATE && s + i < x.length; i++) x[s + i] += f(i / RATE);
+    };
+    for (let t = first, i = 0; t < seconds; t += 60 / bpm, i++) {
+      beats.push(t);
+      hit(t, 0.2, i % 2 ? (u) => 0.4 * Math.exp(-25 * u) * random() : (u) => 0.7 * Math.exp(-15 * u) * Math.sin(2 * Math.PI * 55 * u));
+      if (i % 4 === 0) hit(t, 0.4, (u) => 0.3 * Math.exp(-6 * u) * Math.sin(2 * Math.PI * 70 * u));
+      hit(t + 30 / bpm, 0.03, (u) => 0.1 * Math.exp(-80 * u) * random());
+    }
+    return { x, beats };
+  };
+
+  it.each([75, 92, 120, 128])("finds each beat to within 10 ms at %i BPM, and the bars", (bpm) => {
+    const { x, beats } = song(bpm, 30);
+    const found = detectBeats([x], RATE);
+    expect(found.bpm).toBeCloseTo(bpm, 0);
+    expect(found.beats.length).toBeGreaterThanOrEqual(beats.length - 2);
+    for (const b of found.beats) expect(Math.min(...beats.map((t) => Math.abs(t - b.time)))).toBeLessThan(0.01);
+    expect(Math.min(...beats.filter((_, i) => i % 4 === 0).map((t) => Math.abs(t - found.downbeats[0])))).toBeLessThan(0.01);
+  });
+
+  it("does not make a beat up for noise, silence or a second of sound", () => {
+    const noise = Float32Array.from({ length: 20 * RATE }, () => random() * 0.2);
+    expect(detectBeats([noise], RATE).confidence).toBeLessThan(0.35);
+    expect(detectBeats([new Float32Array(20 * RATE)], RATE)).toMatchObject({ bpm: 0, beats: [] });
+    expect(detectBeats([tone(1, 440, 0.5)], RATE).beats).toEqual([]);
+  });
+});
+
+describe("the pauses of a recording", () => {
+  it.each([0.0005, 0.02])("are found over room noise of %d", (room) => {
+    const voice = tone(9, 300, 0.2).map((v, i) => (Math.floor(i / RATE / 1.5) % 2 ? 0 : v) + random() * room);
+    const found = pausesIn([voice], RATE).map((r) => [r.start, r.end].map((t) => Math.round(t * 10) / 10));
+    expect(found).toEqual([[1.5, 3], [4.5, 6], [7.5, 9]]);
   });
 });

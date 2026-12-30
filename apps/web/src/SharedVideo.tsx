@@ -11,7 +11,6 @@ import { useEngineStore } from './stores/engine-store';
 import { useThemeStore } from './stores/theme-store';
 import { useTimelineStore } from './stores/timeline-store';
 import { getEffectsBridge } from './bridges/effects-bridge';
-import { getBeatSyncBridge } from './bridges/beat-sync-bridge';
 import { EditorInterface, useEngineInitialization } from './components/editor/EditorInterface';
 import { Preview } from './components/editor/Preview';
 import { hydrateLibraryMediaBlobs, useVideoRpc } from './App';
@@ -50,7 +49,6 @@ function applyProject(value: Project, initial: boolean) {
     const effects = getEffectsBridge(); const speed = getSpeedEngine();
     effects.restoreAllEffects((project.effectsState || {}) as Parameters<typeof effects.restoreAllEffects>[0]);
     speed.restoreAll((project.speedState || {}) as Parameters<typeof speed.restoreAll>[0]);
-    getBeatSyncBridge().setBeatMarkers(project.timeline.beatMarkers || [], project.timeline.beatAnalysis || { bpm: 0, confidence: 0, analyzedAt: 0 });
     useProjectStore.setState({ project });
   }
   void hydrateLibraryMediaBlobs();
