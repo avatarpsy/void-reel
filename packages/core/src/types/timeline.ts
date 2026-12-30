@@ -141,6 +141,14 @@ export function compoundIdOfClip(
   return mediaId.startsWith("compound:") ? mediaId.slice("compound:".length) : null;
 }
 
+/** A clip whose picture is everything below it. See services/adjustment-layers. */
+export const ADJUSTMENT_MEDIA_ID = "adjustment";
+export const isAdjustmentClip = (clip: { mediaId?: string }): boolean => clip.mediaId === ADJUSTMENT_MEDIA_ID;
+
+/** Its picture is made from the project, not from a file, so only the full renderer can draw it. */
+export const needsFullRender = (clip: Parameters<typeof compoundIdOfClip>[0]): boolean =>
+  isAdjustmentClip(clip) || !!compoundIdOfClip(clip);
+
 export interface Clip {
   readonly id: string;
   readonly mediaId: string;

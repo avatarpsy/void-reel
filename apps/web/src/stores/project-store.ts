@@ -37,6 +37,7 @@ import {
   OWNS_OVERLAYS,
   sequenceFromProject,
   compoundInstanceClip,
+  isAdjustmentClip,
   type SequenceFrame,
   type SequenceOverlays,
 } from "@openreel/core";
@@ -208,6 +209,7 @@ export interface ProjectState {
       transform?: Partial<Transform>;
       keyframes?: Keyframe[];
       blendMode?: import("@openreel/core").BlendMode;
+      state?: Partial<Clip>;
     },
   ) => Promise<ActionResult>;
   addClipToNewTrack: (
@@ -257,6 +259,7 @@ export interface ProjectState {
     clipId: string,
     transform: Partial<Transform>,
   ) => boolean;
+  updateClipMetadata: (clipId: string, patch: Record<string, unknown>) => void;
   updateClipBlendMode: (
     clipId: string,
     blendMode: import("@openreel/core").BlendMode,
@@ -561,7 +564,7 @@ export interface ProjectState {
 }
 
 /** One undo step, unless the caller already opened one. */
-async function asOneStep<T>(history: ActionHistory, label: string, run: () => Promise<T>): Promise<T> {
+export async function asOneStep<T>(history: ActionHistory, label: string, run: () => Promise<T>): Promise<T> {
   if (history.hasOpenGroup()) return run();
   history.beginGroup(label);
   try { return await run(); } finally { history.endGroup(); }
@@ -575,6 +578,7 @@ const soundOf = (clip: Clip) => pickFields(clip, SOUND);
 
 /** What a copy of a clip carries. Not its links to a board shot: only one clip is that shot. */
 const copyableClipState = (clip: Clip) => pickFields(clip, [
+  ...(isAdjustmentClip(clip) ? ["metadata"] as const : []),
   ...SOUND, "muted", "effects", "transform", "keyframes", "blendMode", "blendOpacity", "emphasisAnimation", "audioTrackIndex",
 ]);
 
@@ -1987,6 +1991,7 @@ export const useProjectStore = create<ProjectState>()(
           transform?: Partial<Transform>;
           keyframes?: Keyframe[];
           blendMode?: import("@openreel/core").BlendMode;
+          state?: Partial<Clip>;
         },
       ) => {
         const { project, actionExecutor } = get();
@@ -2010,6 +2015,7 @@ export const useProjectStore = create<ProjectState>()(
             ...(opts?.transform ? { transform: opts.transform } : {}),
             ...(opts?.keyframes ? { keyframes: opts.keyframes } : {}),
             ...(opts?.blendMode ? { blendMode: opts.blendMode } : {}),
+            ...(opts?.state ? { state: opts.state } : {}),
           },
         };
 
@@ -2829,6 +2835,19 @@ export const useProjectStore = create<ProjectState>()(
 
         return false;
       },
+
+      updateClipMetadata: (clipId, patch) => set(({ project }) => ({
+        project: {
+          ...project,
+          timeline: {
+            ...project.timeline,
+            tracks: project.timeline.tracks.map((t) => t.clips.some((c) => c.id === clipId)
+              ? { ...t, clips: t.clips.map((c) => (c.id === clipId ? { ...c, metadata: { ...c.metadata, ...patch } } : c)) }
+              : t),
+          },
+          modifiedAt: Date.now(),
+        },
+      })),
 
       updateClipBlendMode: (clipId: string, blendMode) => {
         const { project } = get();

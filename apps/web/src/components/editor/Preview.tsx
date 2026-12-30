@@ -88,7 +88,7 @@ import {
   // Nested sequences: the shared "is this a compound, and which" answer. It
   // must be the same one the export path uses, or the two disagree about what
   // is even a sequence.
-  compoundIdOfClip,
+  needsFullRender,
   // …and the same flattener the export mixer uses, so preview and export
   // agree about what a nested sequence SOUNDS like, not just what it looks like.
   flattenCompoundAudio,
@@ -1874,7 +1874,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
         !track.hidden &&
         track.clips.some(
           (clip) =>
-            !!compoundIdOfClip(clip) &&
+            needsFullRender(clip) &&
             time >= clip.startTime &&
             time < clip.startTime + clip.duration,
         ),
@@ -1957,7 +1957,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             if (!frame) {
               // Not decodable YET (still downloading, or the read timed out).
               // The paused watchdog paints again until it is; see below.
-              if (!compoundIdOfClip(clip)) missing++;
+              if (!needsFullRender(clip)) missing++;
               continue;
             }
             try {
@@ -2216,7 +2216,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       const videoTracks = tracks.filter((t) => t.type === "video" && !t.hidden);
       // A nested sequence has no file for a <video> element to play: anything
       // nested still ahead of the playhead goes through the compositor.
-      if (tracks.some((t) => !t.hidden && t.clips.some((c) => !!compoundIdOfClip(c) && c.startTime + c.duration > startPosition))) {
+      if (tracks.some((t) => !t.hidden && t.clips.some((c) => needsFullRender(c) && c.startTime + c.duration > startPosition))) {
         return { canUse: false, clips: [] };
       }
 
@@ -3379,7 +3379,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
            * will render.
            */
           if (
-            activeClips.some(({ clip }) => !!compoundIdOfClip(clip)) ||
+            activeClips.some(({ clip }) => needsFullRender(clip)) ||
             getVideoEngine().hasActiveTransition(timelineTracksRef.current, currentPlayhead)
           ) {
             try {

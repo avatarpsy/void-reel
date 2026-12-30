@@ -1,4 +1,5 @@
 {
+  "adjustment-layer": {"required":["op"],"fields":["blendMode","effects","end","hidden","layerId","name","op","opacity","overTrackId","start"]},
   "audio-effects": {"required":["op"],"fields":["effect","effectId","enabled","op","params"]},
   "audio-mix": {"required":[],"fields":["muted","volume"]},
   "auto-cut-silence": {"required":[],"fields":["dryRun","minSilenceSec","padSec","thresholdDb"]},

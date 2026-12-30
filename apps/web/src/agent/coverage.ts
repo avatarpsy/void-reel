@@ -21,7 +21,7 @@ const PAID = "none: makes new media with paid models, which the website's own to
 
 /** components/editor/inspector/*.tsx */
 export const PANELS: Record<string, string> = {
-  AdjustmentLayerSection: "none: no renderer reads adjustment layers",
+  AdjustmentLayerSection: "surface:adjustment-layer",
   AlignmentSection: "surface:transform",
   AudioDuckingSection: "surface:auto-duck",
   AudioEffectsSection: "surface:audio-effects + surface:audio-mix",
@@ -174,6 +174,7 @@ export const STORE_ACTIONS: Record<string, string> = {
   ...rows("surface:markers", "addMarker removeMarker updateMarker"),
   ...rows("surface:graphics", `createShapeClip updateShapeStyle updateShapeTransform deleteShapeClip importSVG updateSVGClip
     deleteSVGClip createStickerClip deleteStickerClip`),
+  updateClipMetadata: "surface:adjustment-layer",
   ...rows("surface:video-effects", "addVideoEffect updateVideoEffect removeVideoEffect reorderVideoEffects toggleVideoEffect"),
   ...rows("surface:color-advanced", "updateColorGrading resetColorGrading"),
   ...rows("surface:audio-effects", "addAudioEffect updateAudioEffect removeAudioEffect toggleAudioEffect"),
@@ -213,7 +214,6 @@ export const ENGINES: Record<string, string> = {
   "keyframe-engine": "surface:keyframes",
   "speed-engine": "surface:speed",
   "transition-engine": "surface:clip-transitions",
-  "adjustment-layer-engine": PANELS.AdjustmentLayerSection,
   "auto-reframe-engine": "none: the panel uses it for the frame size only, the crop it finds is not applied",
   "background-removal-engine": PANELS.BackgroundRemovalSection,
   "motion-tracking-engine": PANELS.MotionTrackingSection,

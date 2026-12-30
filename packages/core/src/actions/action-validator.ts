@@ -15,6 +15,7 @@ import type {
   ProjectAction,
 } from "../types/actions";
 import type { Project, Timeline, Track, Clip } from "../types";
+import { isAdjustmentClip } from "../types/timeline";
 
 export class ActionValidator {
   validate(action: Action, project: Project): ValidationResult {
@@ -447,7 +448,7 @@ export class ActionValidator {
             path: "params.mediaId",
           });
         } else {
-          const mediaExists = project.mediaLibrary.items.some(
+          const mediaExists = isAdjustmentClip(action.params) || project.mediaLibrary.items.some(
             (item) => item.id === action.params.mediaId,
           );
           if (!mediaExists) {

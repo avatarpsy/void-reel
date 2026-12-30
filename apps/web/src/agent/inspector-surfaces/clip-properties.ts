@@ -21,7 +21,7 @@ const VISUAL_KINDS: readonly ClipKind[] = [
   "video", "image", "text", "graphics", "shape", "sticker", "svg",
 ];
 
-const BLEND_MODES = [
+export const BLEND_MODES = [
   "normal", "multiply", "screen", "overlay", "darken", "lighten",
   "color-dodge", "color-burn", "hard-light", "soft-light",
   "difference", "exclusion", "hue", "saturation", "color", "luminosity",

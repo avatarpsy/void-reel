@@ -2,7 +2,7 @@ import React, { useRef, useState, useEffect, useLayoutEffect, useMemo } from "re
 import { flushSync } from "react-dom";
 import { Image, Layers } from "lucide-react";
 import type { Clip, Track } from "@openreel/core";
-import { compoundIdOfClip } from "@openreel/core";
+import { compoundIdOfClip, isAdjustmentClip } from "@openreel/core";
 import { useProjectStore } from "../../../stores/project-store";
 import { useUIStore } from "../../../stores/ui-store";
 import { useTimelineStore } from "../../../stores/timeline-store";
@@ -588,7 +588,7 @@ export const ClipComponent: React.FC<ClipComponentProps> = ({
   // inside render, which the ErrorBoundary turned into "timeline failed to
   // load" for the WHOLE project — one bad clip taking down every good one.
   // Degrade to a placeholder label instead.
-  const clipName = nest?.name || mediaItem?.name || clip.mediaId?.slice(0, 8) || "untitled clip";
+  const clipName = nest?.name || mediaItem?.name || (isAdjustmentClip(clip) && ((clip.metadata?.name as string) || "Adjustment")) || clip.mediaId?.slice(0, 8) || "untitled clip";
 
   const isInteracting = isDragging || isTrimming || isSlipping || fadeDrag !== null;
 

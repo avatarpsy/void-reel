@@ -6,7 +6,7 @@ import type {
   Transform,
   Transition,
 } from "../types/timeline";
-import { compoundIdOfClip } from "../types/timeline";
+import { compoundIdOfClip, isAdjustmentClip } from "../types/timeline";
 import type { MediaItem, Project } from "../types/project";
 import type { TextClip } from "../text/types";
 import type { ShapeClip, EmphasisAnimation } from "../graphics/types";
@@ -1128,6 +1128,9 @@ export class VideoEngine {
     const mediaLibrary = project.mediaLibrary;
     const settings = project.settings;
     void width; void height;
+    if (isAdjustmentClip(clip)) {
+      return clip.metadata?.hidden ? null : { bitmap: await createImageBitmap(this.compositeCanvas!), fromCache: false };
+    }
       let bitmap: ImageBitmap | null = null;
       // A compound frame is OURS and must be closed after drawing; a cached
       // media bitmap belongs to the cache and must not be.

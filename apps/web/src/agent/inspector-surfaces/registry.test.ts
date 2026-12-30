@@ -89,7 +89,6 @@ describe("inspector surface registry", () => {
     "motion-tracking": "the tracker returns made-up positions; it never looks at the picture",
     "background-removal": "preview only, and not saved",
     "motion-path": "no renderer reads it; `keyframes` position does the job",
-    "adjustment-layer": "no renderer reads it; grade the clips with applyAll",
     "blend-opacity": "the export never reads it; `transform` opacity works on pictures and titles",
     "transform-3d": "neither the paused preview nor the export draws it",
     "noise-reduction": "measured: raises the noise and the voice alike about 8x, cleans nothing",

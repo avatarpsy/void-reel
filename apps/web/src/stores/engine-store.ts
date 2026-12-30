@@ -14,7 +14,6 @@ import {
   SoundLibraryEngine,
   MultiCamEngine,
   NestedSequenceEngine,
-  AdjustmentLayerEngine,
   getVideoEngine,
   getAudioEngine,
   getPlaybackController,
@@ -74,7 +73,6 @@ export interface EngineState {
   soundLibraryEngine: SoundLibraryEngine | null;
   multiCamEngine: MultiCamEngine | null;
   nestedSequenceEngine: NestedSequenceEngine | null;
-  adjustmentLayerEngine: AdjustmentLayerEngine | null;
   currentFrame: RenderedFrame | null;
   playbackStats: PlaybackStats | null;
   audioLevels: AudioLevelData | null;
@@ -110,7 +108,6 @@ export interface EngineState {
   getSoundLibraryEngine: () => Promise<SoundLibraryEngine>;
   getMultiCamEngine: () => Promise<MultiCamEngine>;
   getNestedSequenceEngine: () => Promise<NestedSequenceEngine>;
-  getAdjustmentLayerEngine: () => Promise<AdjustmentLayerEngine>;
 }
 
 /**
@@ -209,7 +206,6 @@ export const useEngineStore = create<EngineState>()(
     soundLibraryEngine: null,
     multiCamEngine: null,
     nestedSequenceEngine: null,
-    adjustmentLayerEngine: null,
 
     currentFrame: null,
     playbackStats: DEFAULT_PLAYBACK_STATS,
@@ -306,7 +302,6 @@ export const useEngineStore = create<EngineState>()(
         soundLibraryEngine: null,
         multiCamEngine: null,
         nestedSequenceEngine: null,
-        adjustmentLayerEngine: null,
         currentFrame: null,
         playbackStats: DEFAULT_PLAYBACK_STATS,
         audioLevels: DEFAULT_AUDIO_LEVELS,
@@ -398,7 +393,5 @@ export const useEngineStore = create<EngineState>()(
       getOrCreateEngine("multiCam", () => new MultiCamEngine()),
     getNestedSequenceEngine: () =>
       getOrCreateEngine("nestedSequence", () => new NestedSequenceEngine()),
-    getAdjustmentLayerEngine: () =>
-      getOrCreateEngine("adjustmentLayer", () => new AdjustmentLayerEngine()),
   })),
 );

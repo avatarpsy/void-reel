@@ -25,7 +25,7 @@ const EffectSlider = LabeledSlider;
 /**
  * Effect Item Component - displays a single effect with controls
  */
-const EffectItem: React.FC<{
+export const EffectItem: React.FC<{
   effect: VideoEffect;
   onUpdate: (effectId: string, params: Record<string, unknown>) => void;
   onToggle: (effectId: string, enabled: boolean) => void;

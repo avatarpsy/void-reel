@@ -1,5 +1,5 @@
 import type { Project, Timeline, Track, Clip } from "../types";
-import { compoundIdOfClip } from "../types/timeline";
+import { compoundIdOfClip, isAdjustmentClip } from "../types/timeline";
 
 /**
  * A timeline with every nested sequence replaced by the clips inside it.
@@ -207,6 +207,9 @@ export function expandCompoundPictures(project: Project, depthLimit = 8): Track[
 
   const byId = new Map(compounds.map((c) => [c.id, c]));
   const isPicture = (t: Track) => t.type === "video" || t.type === "image";
+  // Spread out, an adjustment layer inside a sequence would reach the film below it.
+  const adjusts = (clip: Clip, depth = 0): boolean => depth < depthLimit && !!byId.get(compoundIdOfClip(clip) ?? "")?.content.tracks
+    .some((t) => !t.hidden && t.clips.some((c) => isAdjustmentClip(c) || adjusts(c, depth + 1)));
 
   /** Inner picture tracks of one instance, already offset/clipped, by inner track id. */
   const expand = (instance: Clip, depth: number, seen: ReadonlySet<string>, out: Map<string, { track: Track; clips: Clip[]; transitions: Track["transitions"] }>, prefix: string) => {
@@ -269,7 +272,7 @@ export function expandCompoundPictures(project: Project, depthLimit = 8): Track[
     // needs its full picture, which the engine path provides.
     const inTransition = new Set(track.transitions.flatMap((x) => [x.clipAId, x.clipBId ?? ""]));
     for (const c of track.clips) {
-      if (compoundIdOfClip(c) && byId.has(compoundIdOfClip(c)!) && isPlainInstance(c) && !inTransition.has(c.id)) {
+      if (compoundIdOfClip(c) && byId.has(compoundIdOfClip(c)!) && isPlainInstance(c) && !inTransition.has(c.id) && !adjusts(c)) {
         expand(c, 0, new Set(), inner, `${track.id}::`);
       } else {
         kept.push(c);
