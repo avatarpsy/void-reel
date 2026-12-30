@@ -384,6 +384,11 @@ export class SpeedEngine {
     if (shift) data.keyframes = data.keyframes.map((k) => ({ ...k, time: k.time - shift }));
   }
 
+  setClipSpeedData(clipId: string, data: ClipSpeedData | null): void {
+    if (data) this.clipSpeedData.set(clipId, structuredClone(data));
+    else this.clipSpeedData.delete(clipId);
+  }
+
   copyClip(fromId: string, toId: string): void {
     const data = this.clipSpeedData.get(fromId);
     if (data) this.clipSpeedData.set(toId, { ...structuredClone(data), clipId: toId });

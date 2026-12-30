@@ -438,6 +438,14 @@ export class ActionHistory {
       : null;
   }
 
+  /** The entry whose undo was just handed out, now waiting to be redone. */
+  redoEntryFor(inverse: Action): HistoryEntry | null {
+    for (let i = this.redoStack.length - 1; i >= 0; i--) {
+      if (this.redoStack[i].inverseAction === inverse) return this.redoStack[i];
+    }
+    return null;
+  }
+
   peekRedo(): HistoryEntry | null {
     return this.redoStack.length > 0
       ? this.redoStack[this.redoStack.length - 1]

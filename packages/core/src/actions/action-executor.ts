@@ -36,6 +36,8 @@ import type {
 import type { TextClip } from "../text/types";
 import type { UpdateTextClipOptions } from "../text/title-engine";
 import { getSpeedEngine } from "../video/speed-engine";
+import { exactTiming, installExactTiming, isCut } from "./exact-timing";
+import type { ExactTiming } from "./exact-timing";
 import { ActionValidator } from "./action-validator";
 import { ActionHistory } from "./action-history";
 import { InverseActionGenerator } from "./inverse-action-generator";
@@ -294,6 +296,18 @@ export class ActionExecutor {
 
     try {
       for (const inverseAction of inverseActions) {
+        const redoing = this.history.redoEntryFor(inverseAction)?.action;
+        if (redoing && isCut(redoing.type)) {
+          redoing.params.exact = exactTiming(project, [redoing.params.clipId, redoing.params.__addedId]);
+        }
+        // A track renamed or given a role since comes back with both on redo.
+        if (redoing?.type === "track/add") {
+          const track = project.timeline.tracks.find((t) => t.id === (redoing.params.__addedId ?? redoing.params.trackId));
+          if (track) {
+            redoing.params.name = track.name;
+            if (track.role) redoing.params.role = track.role;
+          }
+        }
         const resolvedAction = this.resolveSpecialMarkers(inverseAction);
         await this.applyAction(resolvedAction as TimelineAction, project);
       }
@@ -411,6 +425,8 @@ export class ActionExecutor {
       this.applyTrackAction(action as TrackAction, project);
     } else if (type.startsWith("clip/")) {
       this.applyClipAction(action as ClipAction, project);
+      const exact = (action.params as { exact?: ExactTiming[] }).exact;
+      if (exact) installExactTiming(project, exact);
     } else if (type.startsWith("effect/")) {
       this.applyEffectAction(action as EffectAction, project);
     } else if (type.startsWith("transform/")) {
@@ -635,6 +651,7 @@ export class ActionExecutor {
           hidden: false,
           muted: false,
           solo: false,
+          ...((action.params as { role?: Track["role"] }).role ? { role: (action.params as { role?: Track["role"] }).role } : {}),
         };
 
         // Where a new track lands, when the caller didn't say.

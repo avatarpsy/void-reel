@@ -82,3 +82,34 @@ it("a move carries on over the cut", async () => {
   await new ActionExecutor().execute(act("clip/split", { clipId: "a", time: 2 }), p);
   expect(clips(p)[1].keyframes.map((k) => k.time)).toEqual([-2, 6]);
 });
+
+describe("a cut saved by an older build comes back as it was", () => {
+  beforeEach(() => engine.clear());
+
+  it("undo and redo of a trim keep the stored length, not a newly worked out one", async () => {
+    engine.setClipSpeed("a", 1.05, 8);
+    const p = make({ duration: 8 / 1.05 });
+    const x = new ActionExecutor();
+    await x.execute(act("clip/trim", { clipId: "a", outPoint: 6 }), p);
+    // The older build left the length undivided by the speed.
+    const old = clips(p)[0] as { duration: number };
+    old.duration = 5;
+    engine.respan("a", 8);
+    await x.undo(p);
+    expect(clips(p)[0].duration).toBeCloseTo(8 / 1.05, 6);
+    await x.redo(p);
+    expect(clips(p)[0]).toMatchObject({ duration: 5, inPoint: 1, outPoint: 6 });
+    expect(engine.getClipSpeedData("a")!.originalDuration).toBe(8);
+  });
+
+  it("a redone track keeps the name and role it had", async () => {
+    const p = make();
+    const x = new ActionExecutor();
+    await x.execute(act("track/add", { trackType: "audio" }), p);
+    Object.assign(p.timeline.tracks[1], { name: "Dialogue", role: "dialogue" });
+    await x.undo(p);
+    expect(p.timeline.tracks).toHaveLength(1);
+    await x.redo(p);
+    expect(p.timeline.tracks[1]).toMatchObject({ name: "Dialogue", role: "dialogue" });
+  });
+});
