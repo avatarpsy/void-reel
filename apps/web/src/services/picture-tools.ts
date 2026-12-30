@@ -2,7 +2,7 @@
  * Green screen and masks on a clip. The Inspector panels and the agent's
  * surfaces both write through here, into the clip's effect chain.
  */
-import { CHROMA_KEY_DEFAULTS, MASK_DEFAULTS, clipSourceTime, fitPicture, type ChromaKeyParams, type Clip, type MaskParams } from "@openreel/core";
+import { CHROMA_KEY_DEFAULTS, MASK_DEFAULTS, clipSourceTime, fitPicture, maskAt, type ChromaKeyParams, type Clip, type MaskParams, type MaskPlace } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
 
 const store = () => useProjectStore.getState();
@@ -39,8 +39,23 @@ export function addMask(clipId: string, params: Partial<MaskParams>): string | n
   return store().addVideoEffect(clipId, "mask", params as Record<string, unknown>)?.id ?? null;
 }
 
-export function updateMask(clipId: string, maskId: string, params: Partial<MaskParams>): boolean {
-  return !!store().updateVideoEffect(clipId, maskId, params as Record<string, unknown>);
+/**
+ * A new place for a moving mask shifts its whole path: it stands at the new
+ * place at `sourceTime` (the path's start when left out) and moves on from there.
+ */
+export function updateMask(clipId: string, maskId: string, params: Partial<MaskParams>, sourceTime?: number): boolean {
+  const mask = masksOf(clipId).find((m) => m.id === maskId);
+  if (!mask) return false;
+  const { x, y, width, height, rotation, ...rest } = params;
+  const place = Object.entries({ x, y, width, height, rotation }).filter(([, v]) => v !== undefined) as Array<[keyof MaskPlace, number]>;
+  const moving = mask.motion?.length && !("motion" in params) && place.length ? mask.motion : null;
+  if (!moving) return !!store().updateVideoEffect(clipId, maskId, params as Record<string, unknown>);
+  const now = maskAt(mask, sourceTime ?? moving[0].t);
+  const motion = moving.map((p) => ({
+    ...p,
+    ...Object.fromEntries(place.map(([k, v]) => [k, k === "width" || k === "height" ? (p[k] * v) / now[k] : p[k] + v - now[k]])),
+  }));
+  return !!store().updateVideoEffect(clipId, maskId, { ...rest, motion });
 }
 
 export const removeMask = (clipId: string, maskId: string): boolean => store().removeVideoEffect(clipId, maskId);

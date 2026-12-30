@@ -14,12 +14,13 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Slider } from "@openreel/ui";
-import type { MaskParams, MaskShape } from "@openreel/core";
-import { asUndoStep } from "../../../services/clip-engine-state";
+import { clipSourceTime, maskAt, type MaskParams, type MaskPlace, type MaskShape } from "@openreel/core";
+import { asUndoStep, startUndoStep } from "../../../services/clip-engine-state";
 import {
   addMask, masksOf, onNextPreviewStroke, polygonMask, removeMask, toClipFrame, updateMask, type ClipMask,
 } from "../../../services/picture-tools";
 import { useProjectStore } from "../../../stores/project-store";
+import { useTimelineStore } from "../../../stores/timeline-store";
 
 interface MaskSectionProps {
   clipId: string;
@@ -31,9 +32,40 @@ const MASK_SHAPES: { id: MaskShape; name: string; icon: LucideIcon }[] = [
   { id: "polygon", name: "Polygon", icon: Pentagon },
 ];
 
+const MaskSlider: React.FC<{
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  unit: string;
+  onChange: (value: number) => void;
+  onDone: () => void;
+}> = ({ label, value, min, max, unit, onChange, onDone }) => (
+  <div className="space-y-1">
+    <div className="flex items-center justify-between">
+      <label className="text-[9px] text-text-muted">{label}</label>
+      <span className="text-[9px] text-text-secondary">
+        {Math.round(value)}
+        {unit}
+      </span>
+    </div>
+    <Slider
+      aria-label={label}
+      min={Math.min(min, Math.floor(value))}
+      max={Math.max(max, Math.ceil(value))}
+      step={1}
+      value={[Math.round(value)]}
+      onValueChange={(v) => onChange(v[0])}
+      onValueCommit={onDone}
+    />
+  </div>
+);
+
 const MaskItem: React.FC<{
   mask: ClipMask;
-  /** Pixels on the frame's shorter side: what the sliders count in. */
+  /** Where a moving mask is right now. */
+  place: MaskPlace;
+  /** Pixels on the frame's shorter side: what softness and expansion count in. */
   short: number;
   isSelected: boolean;
   isExpanded: boolean;
@@ -41,12 +73,12 @@ const MaskItem: React.FC<{
   onToggleExpand: () => void;
   onDelete: () => void;
   onDuplicate: () => void;
-  onUpdateFeathering: (value: number) => void;
-  onUpdateExpansion: (value: number) => void;
-  onUpdateOpacity: (value: number) => void;
-  onToggleInvert: () => void;
+  onChange: (params: Partial<MaskParams>) => void;
+  onSlide: (params: Partial<MaskParams>) => void;
+  onSlideDone: () => void;
 }> = ({
   mask,
+  place,
   short,
   isSelected,
   isExpanded,
@@ -54,13 +86,15 @@ const MaskItem: React.FC<{
   onToggleExpand,
   onDelete,
   onDuplicate,
-  onUpdateFeathering,
-  onUpdateExpansion,
-  onUpdateOpacity,
-  onToggleInvert,
+  onChange,
+  onSlide,
+  onSlideDone,
 }) => {
-  const maskTypeIcon = mask.drawn ? Pen : Square;
-  const MaskIcon = maskTypeIcon;
+  const shape = MASK_SHAPES.find((s) => s.id === mask.shape)!;
+  const MaskIcon = mask.drawn ? Pen : shape.icon;
+  const slider = (label: string, value: number, min: number, max: number, unit: string, params: (v: number) => Partial<MaskParams>) => (
+    <MaskSlider label={label} value={value} min={min} max={max} unit={unit} onChange={(v) => onSlide(params(v))} onDone={onSlideDone} />
+  );
 
   return (
     <div
@@ -68,9 +102,9 @@ const MaskItem: React.FC<{
         isSelected ? "border-primary bg-primary/10" : "border-border"
       }`}
     >
-      <button
+      <div
         onClick={onSelect}
-        className="w-full flex items-center gap-2 p-2 hover:bg-background-tertiary transition-colors"
+        className="w-full flex items-center gap-2 p-2 cursor-pointer hover:bg-background-tertiary transition-colors"
       >
         <button
           onClick={(e) => {
@@ -78,6 +112,7 @@ const MaskItem: React.FC<{
             onToggleExpand();
           }}
           className="p-0.5"
+          title={isExpanded ? "Hide settings" : "Show settings"}
         >
           {isExpanded ? (
             <ChevronDown size={12} className="text-text-muted" />
@@ -87,12 +122,12 @@ const MaskItem: React.FC<{
         </button>
         <MaskIcon size={12} className="text-primary" />
         <span className="flex-1 text-left text-[10px] font-medium text-text-primary">
-          {mask.drawn ? "Drawn Mask" : "Shape Mask"}
+          {mask.drawn ? "Freehand" : shape.name}
         </span>
         <button
           onClick={(e) => {
             e.stopPropagation();
-            onToggleInvert();
+            onChange({ inverted: !mask.inverted });
           }}
           className={`p-1 rounded transition-colors ${
             mask.inverted
@@ -123,61 +158,40 @@ const MaskItem: React.FC<{
         >
           <Trash2 size={10} />
         </button>
-      </button>
+      </div>
 
       {isExpanded && (
         <div className="p-2 space-y-3 border-t border-border bg-background-tertiary/50">
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label className="text-[9px] text-text-muted">Feathering</label>
-              <span className="text-[9px] text-text-secondary">
-                {Math.round(mask.feather * short)}px
-              </span>
+          {!mask.points && (
+            <div className="grid grid-cols-2 gap-1">
+              {MASK_SHAPES.filter((s) => s.id !== "polygon").map((s) => (
+                <button
+                  key={s.id}
+                  onClick={() => onChange({ shape: s.id })}
+                  aria-pressed={mask.shape === s.id}
+                  className={`flex items-center justify-center gap-1 py-1.5 text-[9px] rounded transition-colors ${
+                    mask.shape === s.id
+                      ? "bg-primary/20 text-primary"
+                      : "bg-background-secondary text-text-secondary hover:text-text-primary"
+                  }`}
+                >
+                  <s.icon size={10} />
+                  {s.name}
+                </button>
+              ))}
             </div>
-            <Slider
-              min={0}
-              max={100}
-              step={1}
-              value={[Math.round(mask.feather * short)]}
-              onValueChange={(value) => onUpdateFeathering(value[0])}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label className="text-[9px] text-text-muted">Expansion</label>
-              <span className="text-[9px] text-text-secondary">
-                {Math.round(mask.expansion * short)}px
-              </span>
-            </div>
-            <Slider
-              min={-100}
-              max={100}
-              step={1}
-              value={[Math.round(mask.expansion * short)]}
-              onValueChange={(value) => onUpdateExpansion(value[0])}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <div className="flex items-center justify-between">
-              <label className="text-[9px] text-text-muted">Opacity</label>
-              <span className="text-[9px] text-text-secondary">
-                {Math.round(mask.opacity * 100)}%
-              </span>
-            </div>
-            <Slider
-              min={0}
-              max={100}
-              step={1}
-              value={[mask.opacity * 100]}
-              onValueChange={(value) => onUpdateOpacity(value[0] / 100)}
-            />
-          </div>
+          )}
+          {slider("Left / right", place.x * 100, 0, 100, "%", (v) => ({ x: v / 100 }))}
+          {slider("Up / down", place.y * 100, 0, 100, "%", (v) => ({ y: v / 100 }))}
+          {slider("Width", place.width * 100, 1, 200, "%", (v) => ({ width: v / 100 }))}
+          {slider("Height", place.height * 100, 1, 200, "%", (v) => ({ height: v / 100 }))}
+          {slider("Softness", mask.feather * short, 0, 100, "px", (v) => ({ feather: v / short }))}
+          {slider("Expansion", mask.expansion * short, -100, 100, "px", (v) => ({ expansion: v / short }))}
+          {slider("Opacity", mask.opacity * 100, 0, 100, "%", (v) => ({ opacity: v / 100 }))}
 
           <div className="flex items-center gap-2 pt-2 border-t border-border">
             <button
-              onClick={onToggleInvert}
+              onClick={() => onChange({ inverted: !mask.inverted })}
               className={`flex-1 flex items-center justify-center gap-1 py-1.5 text-[9px] rounded transition-colors ${
                 mask.inverted
                   ? "bg-amber-500/20 text-amber-400"
@@ -210,6 +224,10 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
   const { width, height } = project.settings;
   const short = Math.min(width, height);
   const masks = masksOf(clipId);
+  const clip = useProjectStore((state) => state.getClip(clipId));
+  // Only a moving mask needs to know the time; 0 keeps the panel still otherwise.
+  const playhead = useTimelineStore((state) => (masks.some((m) => m.motion?.length) ? state.playheadPosition : 0));
+  const sourceTime = clip ? clipSourceTime(clip, Math.min(clip.duration, Math.max(0, playhead - clip.startTime))) : 0;
   const [selectedMaskId, setSelectedMaskId] = useState<string | null>(null);
   const [expandedMasks, setExpandedMasks] = useState<Set<string>>(new Set());
   const [isDrawing, setIsDrawing] = useState(false);
@@ -223,7 +241,23 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
     setExpandedMasks((prev) => new Set([...prev, id]));
   };
   const change = (mask: ClipMask, params: Partial<MaskParams>) =>
-    asUndoStep(clipId, "Change mask", () => updateMask(clipId, mask.id, params));
+    asUndoStep(clipId, "Change mask", () => updateMask(clipId, mask.id, params, sourceTime));
+
+  /** One drag of a slider is one undo step. */
+  const drag = useRef<(() => void) | null>(null);
+  const endDrag = () => {
+    drag.current?.();
+    drag.current = null;
+  };
+  useEffect(() => endDrag, [clipId]);
+  const slide = (mask: ClipMask, params: Partial<MaskParams>) => {
+    if (!drag.current) {
+      drag.current = startUndoStep(clipId, "Change mask");
+      // A drag that ends where it began sends no commit.
+      window.addEventListener("pointerup", () => setTimeout(endDrag), { once: true });
+    }
+    updateMask(clipId, mask.id, params, sourceTime);
+  };
   const remove = (ids: string[]) =>
     asUndoStep(clipId, "Delete mask", () => ids.forEach((id) => removeMask(clipId, id)));
 
@@ -325,6 +359,7 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
               <MaskItem
                 key={mask.id}
                 mask={mask}
+                place={maskAt(mask, sourceTime)}
                 short={short}
                 isSelected={selectedMaskId === mask.id}
                 isExpanded={expandedMasks.has(mask.id)}
@@ -335,10 +370,9 @@ export const MaskSection: React.FC<MaskSectionProps> = ({ clipId }) => {
                   const { id: _, ...params } = mask;
                   add(params);
                 }}
-                onUpdateFeathering={(px) => change(mask, { feather: px / short })}
-                onUpdateExpansion={(px) => change(mask, { expansion: px / short })}
-                onUpdateOpacity={(opacity) => change(mask, { opacity })}
-                onToggleInvert={() => change(mask, { inverted: !mask.inverted })}
+                onChange={(params) => change(mask, params)}
+                onSlide={(params) => slide(mask, params)}
+                onSlideDone={endDrag}
               />
             ))}
           </div>

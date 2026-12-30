@@ -5,8 +5,8 @@ import { getSurface, resolveTargetClips } from "../agent/inspector-surfaces";
 import { validateSurfaceConfig } from "../agent/inspector-surfaces/validate-config";
 import { useEngineStore } from "../stores/engine-store";
 import { projectSnapshotForSave, useProjectStore } from "../stores/project-store";
-import { asUndoStep } from "./clip-engine-state";
-import { greenScreenOf, masksOf, setGreenScreen, toClipFrame } from "./picture-tools";
+import { asUndoStep, startUndoStep } from "./clip-engine-state";
+import { greenScreenOf, masksOf, setGreenScreen, toClipFrame, updateMask } from "./picture-tools";
 
 const st = () => useProjectStore.getState();
 const clipOf = (id: string, startTime: number): Clip => ({
@@ -53,6 +53,33 @@ describe("masks", () => {
     expect(read()![0]).toMatchObject({ ...box, inverted: true });
     expect((await mask({ op: "remove" })).ok).toBe(true);
     expect(read()).toBeNull();
+  });
+
+  it("shifts and scales the whole path of a moving mask when it is given a new place", async () => {
+    await mask({ shape: "ellipse", width: 0.2, height: 0.2, path: [{ time: 0, x: 0.2, y: 0.5 }, { time: 2, x: 0.6, y: 0.5, width: 0.4 }] });
+    // The agent's place is where the path starts.
+    expect((await mask({ op: "update", x: 0.3, width: 0.1 })).ok).toBe(true);
+    let path = read()![0].path;
+    expect(path.map((p: any) => [p.time, p.x, p.width].map((v) => +v.toFixed(3)))).toEqual([[0, 0.3, 0.1], [2, 0.7, 0.2]]);
+    // The panel's is where it is at the playhead.
+    const m = masksOf("a")[0];
+    updateMask("a", m.id, { y: 0.8 }, m.motion![1].t);
+    path = read()![0].path;
+    expect(path.map((p: any) => +p.y.toFixed(3))).toEqual([0.8, 0.8]);
+    expect(path[1].x).toBeCloseTo(0.7);
+  });
+
+  it("makes one undo step of a drag, however slow", async () => {
+    await mask({ shape: "ellipse" });
+    const depth = () => st().actionHistory.serialize().undoStack.length;
+    const [m] = masksOf("a"), before = depth();
+    const done = startUndoStep("a", "Change mask");
+    for (const x of [0.4, 0.3, 0.2]) updateMask("a", m.id, { x });
+    done();
+    done();
+    expect(depth()).toBe(before + 1);
+    await st().undo();
+    expect(masksOf("a")[0].x).toBe(0.5);
   });
 
   it("reads a polygon back as the corners it was given", async () => {

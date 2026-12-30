@@ -40,7 +40,7 @@ export const surface: InspectorSurface<MaskConfig> = {
   schema: {
     type: "object",
     properties: {
-      op: { enum: ["add", "update", "remove"], description: "Default add. Adding the same mask twice changes nothing." },
+      op: { enum: ["add", "update", "remove"], description: "Default add. Adding the same mask twice changes nothing. Updating x, y, size or rotation of a moving mask shifts its whole path; the value is where the path starts." },
       maskId: { type: "string", description: "For update and remove. From a read. Not needed when the clip has one mask." },
       shape: { enum: ["rectangle", "ellipse", "polygon"], description: "Default rectangle." },
       ...PLACE,
