@@ -405,11 +405,18 @@ export class ColorGradingEngine {
     const gl = this.gl!;
     const shader = this.shaders.get("colorWheels")!;
 
+    // The answer has the size of the picture, as curves, LUT and HSL give it.
+    // At the engine's own 1920x1080 any other frame size exported cropped.
+    if (this.canvas!.width !== image.width || this.canvas!.height !== image.height) {
+      this.canvas!.width = image.width;
+      this.canvas!.height = image.height;
+    }
+
     // Upload source image
     const sourceTexture = this.uploadTexture(image);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.width, this.height);
+    gl.viewport(0, 0, image.width, image.height);
     gl.useProgram(shader.program);
 
     // Bind texture
