@@ -224,6 +224,9 @@
   voidspace-screenplay[data-focus] .cm-line.sp-marker::before { display: none; }
   voidspace-screenplay[data-focus] .sp-pagebreak { margin: 0 -1.4em; }
   voidspace-screenplay[data-focus] .sp-pagebreak[data-page]::after { right: 1.4em; }
+  /* Opened from a chat: a video's script names its one scene after the video, under a title page that says the
+     same words. They are printed once. */
+  html[data-beside-chat] voidspace-screenplay[data-focus] .cm-line.sp-repeats-title { display: none; }
   /* No room beside the name for the hint: it showed as half a letter. */
   .vs-focus__title [data-hint] { display: none; }
 }

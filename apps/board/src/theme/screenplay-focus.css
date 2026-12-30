@@ -122,6 +122,13 @@ body[data-doc-focus] edgeless-selected-rect { display: none !important; }
 .vs-focus__back:hover { background: var(--vs-hover); }
 /* Opened beside a chat (ui/beside-chat.ts): the way back is the chat's own bar. */
 html[data-beside-chat] .vs-focus__back { display: none; }
+/* On a phone, opened from a chat: the chat's bar above already is the way back, so the page starts at the thing
+   itself. Links and files are for a desk. A document and a script carry their name on the page, and the bar printed
+   it a second time: there the bar steps aside. */
+@media (max-width: 699px) {
+  html[data-beside-chat] .vs-focus__actions { display: none; }
+  html[data-beside-chat] .vs-focus--live .vs-focus__bar { display: none; }
+}
 
 .vs-focus__title {
   flex: 1;

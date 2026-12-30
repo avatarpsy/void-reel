@@ -98,3 +98,25 @@
 .vs-video-bar button:disabled { opacity: .6; }
 .vs-video-bar small { display: block; font-size: 12px; font-weight: 500; opacity: .9; }
 .vs-video-bar--page { position: fixed; left: 0; right: 0; bottom: 0; padding-bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 40; }
+
+/* A picture of a shot looked at full size: a tap anywhere closes it. */
+.vs-shots__media:is(img), .vs-shots__pics img { cursor: zoom-in; }
+.vs-shots__look { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 12px; background: rgb(0 0 0 / 88%); }
+.vs-shots__look img { min-height: 0; max-width: 100%; max-height: calc(100% - 60px); border-radius: 12px; object-fit: contain; }
+.vs-shots .vs-shots__look button { flex: none; min-width: 96px; min-height: 44px; padding: 0 18px; border: 1px solid rgb(255 255 255 / 40%); border-radius: 12px; background: transparent; color: #fff; font-size: 15px; font-weight: 600; }
+
+/* A picture, a recording or a clip on a phone (ui/media-page.ts): the one thing, full size. */
+.vs-media__body { flex: 1 1 0; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px; overflow: auto; overscroll-behavior: contain; }
+.vs-media__body p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--vs-text-mute); text-align: center; }
+.vs-media__picture, .vs-media__clip { display: block; max-width: 100%; max-height: 100%; border-radius: 16px; object-fit: contain; }
+.vs-media__picture { cursor: zoom-in; }
+.vs-media__clip { background: #000; }
+/* Looked at closely: its own size, moved about with a finger. */
+.vs-media__body.is-close { display: block; padding: 0; }
+.vs-media__body.is-close .vs-media__picture { max-width: none; max-height: none; min-width: 100%; border-radius: 0; cursor: zoom-out; }
+.vs-media__sound { box-sizing: border-box; width: 100%; max-width: 420px; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 28px 20px 22px; border: 1px solid var(--vs-border); border-radius: 20px; background: var(--vs-panel); }
+.vs-media__play { width: 72px; height: 72px; padding: 0; border: 0; border-radius: 50%; background: var(--vs-accent-b); color: #fff; cursor: pointer; }
+.vs-media__play svg { display: block; width: 32px; height: 32px; margin: auto; fill: currentColor; }
+.vs-media__play:focus-visible { outline: 2px solid var(--vs-accent-b); outline-offset: 3px; }
+.vs-media__where { width: 100%; height: 32px; margin: 0; accent-color: var(--vs-accent-b); }
+.vs-media__time { width: 100%; display: flex; justify-content: space-between; margin-top: -14px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--vs-text-mute); }

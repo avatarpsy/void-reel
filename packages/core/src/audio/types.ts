@@ -1,3 +1,4 @@
+import type { ClipPan } from "./clip-levels";
 import type { HeardClip } from "./heard-timeline";
 
 export interface AudioWaveformData {
@@ -29,14 +30,15 @@ export interface AudioTrackRenderInfo {
   readonly clips: AudioClipRenderInfo[];
 }
 
-export interface AudioClipRenderInfo {
+export interface AudioClipRenderInfo extends Readonly<ClipPan> {
   readonly clipId: string;
   readonly mediaId: string;
   readonly sourceTime: number;
   readonly timelineStartTime: number;
   readonly duration: number;
   readonly volume: number;
-  readonly pan: number;
+  /** The track's pan, added to the clip's own. */
+  readonly trackPan: number;
   readonly fadeIn?: number;
   readonly fadeOut?: number;
   readonly speed?: number;

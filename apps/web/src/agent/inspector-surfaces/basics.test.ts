@@ -56,6 +56,16 @@ describe("keyframes", () => {
     expect(read("keyframes").opacity).toHaveLength(2);
   });
 
+  it("moves the sound left to right, and refuses what nothing reads", async () => {
+    const pan = [{ time: 0, value: -1 }, { time: 4, value: 1 }];
+    expect((await run("keyframes", { pan })).ok).toBe(true);
+    expect(read("keyframes").pan).toEqual(pan);
+    expect((await run("keyframes", { pan: [{ time: 0, value: 2 }] })).ok).toBe(false);
+    const idle = await run("keyframes", { keyframes: [{ id: "k", time: 0, property: "anchor.x", value: 0 }] });
+    expect(idle.error).toContain('"anchor.x"');
+    expect(read("keyframes").pan).toEqual(pan);
+  });
+
   it("still takes the raw list", async () => {
     const keyframes = [{ id: "k", time: 0, property: "rotation", value: 3, easing: "linear" }];
     expect((await run("keyframes", { keyframes })).ok).toBe(true);

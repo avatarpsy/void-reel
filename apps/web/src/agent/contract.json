@@ -17,7 +17,7 @@
   "entry-exit-transitions": {"required":[],"fields":["entry","exit"]},
   "filter-preset": {"required":["preset"],"fields":["preset", "strength"]},
   "graphics": {"required":["op"],"fields":["clipId","cornerRadius","duration","emoji","entry","exit","fill","innerRadius","op","opacity","points","position","rotation","scale","shape","startTime","stroke","svg","tint"]},
-  "keyframes": {"required":[],"fields":["keyframes","opacity","position","rotation","scale"]},
+  "keyframes": {"required":[],"fields":["keyframes","opacity","pan","position","rotation","scale"]},
   "loudness": {"required":[],"fields":["targetLufs","volume"]},
   "markers": {"required":["op"],"fields":["color","label","markerId","op","time"]},
   "mask": {"required":[],"fields":["expansion","feather","height","inverted","keep","maskId","op","opacity","path","points","rotation","shape","width","x","y"]},

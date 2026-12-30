@@ -188,7 +188,7 @@ describe("FOUNDATION AUDIT — expected failures until Phase F", () => {
     // so without rollback the timeline is left partially mutated.
     const throwingEngine = {
       getTextClip: () => undefined,
-      getAllTextClips: () => [],
+      getAllTextClips: () => [{ id: "t1" }],
       loadTextClips: () => {
         throw new Error("engine boom");
       },

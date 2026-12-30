@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Clip, Effect, Project, Transition } from "../types";
 import { currentSound } from "./audio-effects-engine";
-import { clipLevels, gainAt, scheduleGain } from "./clip-levels";
+import { clipLevels, clipPan, gainAt, panAt, scheduleGain, schedulePan } from "./clip-levels";
 import { heardTimeline } from "./heard-timeline";
 
 const clip = (id: string, startTime: number, duration: number, inPoint: number, more: Partial<Clip> = {}): Clip =>
@@ -95,6 +95,30 @@ describe("what rings after a clip", () => {
     const [, ring] = heard(project([clip("a", 0, 4, 0, { audioEffects: [echo] })]));
     expect(ring.duration).toBe(10);
     expect(ring.fade?.fadeOut).toBe(5);
+  });
+});
+
+describe("a clip that moves from left to right", () => {
+  const line = [[0, -1], [4, 1]].map(([time, value]) => ({ id: `p${time}`, time, property: "pan", value, easing: "linear" as const }));
+  const place = (c: Clip, t: number) => +panAt(clipPan(c), t - c.startTime).toFixed(3);
+
+  it("keeps its place while a crossfade starts it earlier", () => {
+    const [x, y] = heard(project([clip("a", 0, 4, 2, { keyframes: line }), clip("b", 4, 4, 3, { keyframes: line })], fade()));
+    expect([0, 2, 4, 4.4].map((t) => place(x, t))).toEqual([-1, 0, 1, 1]);
+    expect([3.6, 4, 6, 8].map((t) => place(y, t))).toEqual([-1, -1, 0, 1]);
+  });
+
+  it("rings on where it ended", () => {
+    const [, ring] = heard(project([clip("a", 1, 4, 0, { audioEffects: [reverb], keyframes: line })]));
+    expect(place(ring, 6)).toBe(1);
+  });
+
+  it("is in the same place whichever piece is rendered, with the track's own place added", () => {
+    const calls: [string, number, number][] = [];
+    const param = { cancelScheduledValues() {}, setValueAtTime: (v: number, at: number) => calls.push(["set", v, at]), linearRampToValueAtTime: (v: number, at: number) => calls.push(["ramp", v, at]) };
+    const long = clipPan({ effects: [], keyframes: [{ ...line[0], time: 0 }, { ...line[1], time: 20 }] });
+    schedulePan(param as unknown as AudioParam, long, 0.1, 15, 30, 2);
+    expect(calls).toEqual([["set", 0.6, 2], ["ramp", 1.1, 7], ["ramp", 1.1, 17]]);
   });
 });
 

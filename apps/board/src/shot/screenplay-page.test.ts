@@ -113,6 +113,12 @@ describe('where the pages break', () => {
     }
   });
 
+  it('marks a first scene heading that only says the title again', () => {
+    const video = pageModel(lines('Title: The blue bowl', '', '.The Blue  Bowl', '', 'A bowl.', '', '.The blue bowl', '', 'Again.'));
+    expect(video.lines.map((l) => !!l.repeatsTitle)).toEqual([false, false, true, false, false, false, false, false, false]);
+    expect(pageModel(lines('Title: The Leak', '', 'INT. HALL - DAY', '', 'Quiet.')).lines.some((l) => l.repeatsTitle)).toBe(false);
+    expect(pageModel(lines('.', '', 'Quiet.')).lines.some((l) => l.repeatsTitle)).toBe(false);
+  });
   it('marks the title page’s end when there is one', () => {
     const model = pageModel(lines('Title: The Leak', '', 'INT. HALL - DAY', '', 'Quiet.'));
     expect(model.lines.some((l) => l.pageStart === 1)).toBe(true);

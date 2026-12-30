@@ -3,10 +3,10 @@ import {
   MasterTimelineClock,
 } from "../playback/master-timeline-clock";
 import type { Track } from "../types/timeline";
-import { scheduleGain, type ClipLevels } from "./clip-levels";
+import { scheduleGain, schedulePan, type ClipLevels, type ClipPan } from "./clip-levels";
 import { createLimiterNode } from "./master-bus";
 
-export interface AudioClipSchedule extends ClipLevels {
+export interface AudioClipSchedule extends ClipLevels, ClipPan {
   clipId: string;
   trackId: string;
   /** The media's sound with the clip's effects in it (audio-effects-engine). */
@@ -14,8 +14,6 @@ export interface AudioClipSchedule extends ClipLevels {
   startTime: number;
   endTime: number;
   mediaOffset: number;
-  /** The clip's own pan; the track's is added. */
-  pan: number;
   speed: number;
   /**
    * A streamed clip is played as consecutive pieces (one per decoded segment).
@@ -43,7 +41,8 @@ interface ScheduledSource {
   // already-playing source — scheduleClip only snapshots gain once.
   gain: GainNode;
   panner: StereoPannerNode;
-  pan: number;
+  /** As it was last scheduled: moving the track's pan places its clips again. */
+  schedule: AudioClipSchedule;
   startedAt: number;
   duration: number;
 }
@@ -235,14 +234,9 @@ export class RealtimeAudioGraph {
   }
 
   updateTrackPan(trackId: string, pan: number): void {
-    const clamped = Math.max(-1, Math.min(1, pan));
-    for (const s of this.scheduledSources.get(trackId) ?? []) {
-      s.panner.pan.setValueAtTime(Math.max(-1, Math.min(1, s.pan + clamped)), this.audioContext.currentTime);
-    }
     const config = this.trackConfigs.get(trackId);
-    if (config) {
-      config.pan = clamped;
-    }
+    if (config) config.pan = Math.max(-1, Math.min(1, pan));
+    for (const s of this.scheduledSources.get(trackId) ?? []) this.applyClipSound(s.gain.gain, s.panner.pan, s.schedule);
   }
 
   setTrackMuted(trackId: string, muted: boolean): void {
@@ -301,7 +295,6 @@ export class RealtimeAudioGraph {
 
     const clipGain = this.audioContext.createGain();
     const panner = this.audioContext.createStereoPanner();
-    panner.pan.value = Math.max(-1, Math.min(1, schedule.pan + this.trackConfigs.get(schedule.trackId)!.pan));
 
     source.connect(clipGain);
     clipGain.connect(panner);
@@ -316,7 +309,7 @@ export class RealtimeAudioGraph {
     // Static gain unless the clip has a volume rubber-band / fades — then
     // schedule a gain envelope. Gated so untouched clips behave exactly
     // as before (zero regression).
-    this.applyClipGain(clipGain.gain, schedule);
+    this.applyClipSound(clipGain.gain, panner.pan, schedule);
 
     if (contextStartTime > this.audioContext.currentTime) {
       // start()'s offset and duration count BUFFER seconds: at 2x, one
@@ -338,7 +331,7 @@ export class RealtimeAudioGraph {
       source,
       gain: clipGain,
       panner,
-      pan: schedule.pan,
+      schedule,
       startedAt: schedule.startTime,
       duration,
     };
@@ -358,19 +351,21 @@ export class RealtimeAudioGraph {
     };
   }
 
-  /** The clip's gain curve from the playhead on (clip-levels.ts). */
-  private applyClipGain(gain: AudioParam, schedule: AudioClipSchedule): void {
+  /** The clip's gain curve and pan line from the playhead on (clip-levels.ts). */
+  private applyClipSound(gain: AudioParam, pan: AudioParam, schedule: AudioClipSchedule): void {
     const now = this.audioContext.currentTime;
     const start = now + schedule.startTime - this.masterClock.currentTime;
     const played = Math.max(0, now - start);
     const offset = schedule.envelopeOffset ?? 0;
     const length = schedule.endTime - schedule.startTime;
     if (played >= length) return;
-    scheduleGain(gain, schedule, schedule.envelopeDuration ?? length, offset + played, offset + length, start + played);
+    const span = [offset + played, offset + length, start + played] as const;
+    scheduleGain(gain, schedule, schedule.envelopeDuration ?? length, ...span);
+    schedulePan(pan, schedule, this.trackConfigs.get(schedule.trackId)?.pan ?? 0, ...span);
   }
 
   /**
-   * Re-apply gain (static or envelope) to an ALREADY-SCHEDULED clip — the
+   * Re-apply gain and pan (static or a line) to an ALREADY-SCHEDULED clip — the
    * live path for editing the timeline volume line / clip volume / fades
    * DURING playback. scheduleClip snapshots gain once at schedule time;
    * without this, volume edits are inaudible until the next play.
@@ -381,7 +376,8 @@ export class RealtimeAudioGraph {
       for (const s of sources) {
         if (s.clipId !== schedule.clipId) continue;
         try {
-          this.applyClipGain(s.gain.gain, schedule);
+          this.applyClipSound(s.gain.gain, s.panner.pan, schedule);
+          s.schedule = schedule;
           updated = true;
         } catch { /* keep playing with the previous gain */ }
       }

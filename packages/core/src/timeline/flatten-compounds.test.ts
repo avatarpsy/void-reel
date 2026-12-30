@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { clipLevels, clipPan, gainAt } from "../audio/clip-levels";
+import { clipLevels, clipPan, gainAt, panAt } from "../audio/clip-levels";
 import { flattenCompoundAudio } from "./flatten-compounds";
 import type { Clip, Project, Track } from "../types";
 
@@ -168,7 +168,24 @@ describe("flattenCompoundAudio", () => {
     expect(gainAt(levels, 5, 3)).toBeCloseTo(0.08, 3);
     expect(gainAt(levels, 5, 4)).toBeCloseTo(0.02, 2);
     expect(gainAt(levels, 5, 5)).toBe(0);
-    expect(clipPan(piece!)).toBeCloseTo(0.3);
+    expect(clipPan(piece!).pan).toBeCloseTo(0.3);
+  });
+
+  it("moves left to right by the clip's line, its track's place and the sequence's own line", () => {
+    const pan = (...points: [number, number][]) => points.map(([time, value]) => ({ id: `p${time}`, time, property: "pan", value, easing: "linear" as const }));
+    const seq = { ...SEQ, content: { ...SEQ.content, tracks: [{ ...track("t1", [clip({ id: "in", startTime: 5, keyframes: pan([0, -1], [4, 0]) })]), pan: 0.2 }] } };
+    const place = (over: Partial<Clip>) => {
+      const [piece] = flattenCompoundAudio(project([track("v", [instance(over)])], [seq])).tracks[0]!.clips;
+      return (t: number) => panAt(clipPan(piece!), t);
+    };
+    const plain = place({});
+    expect([0, 2, 4, 5].map((t) => +plain(t).toFixed(3))).toEqual([-0.8, -0.3, 0.2, 0.2]);
+    const cut = place({ inPoint: 7, duration: 3 });
+    expect([0, 2].map((t) => +cut(t).toFixed(3))).toEqual([-0.3, 0.2]);
+    const both = place({ keyframes: pan([5, 0], [10, 0.5]) });
+    expect([0, 2, 4, 5].map((t) => +both(t).toFixed(3))).toEqual([-0.8, -0.1, 0.6, 0.7]);
+    const twice = place({ duration: 5, speed: 2 });
+    expect([0, 1, 2].map((t) => +twice(t).toFixed(2))).toEqual([-0.8, -0.3, 0.2]);
   });
 
   it("plays only the solo tracks of a sequence", () => {
