@@ -49,3 +49,22 @@ it('adds an area to the cutout, always from the whole picture, one undo step eac
   s().undo();
   expect(layer().sourceId).toBe('whole');
 });
+
+it('remembers the one picture a selection was drawn over, and forgets it when that is no longer clear', () => {
+  s().selectLayer(id);
+  s().deselectToDraw();
+  expect([s().selectedLayerIds, s().drawnOver]).toEqual([[], id]);
+  s().deselectToDraw();
+  expect(s().drawnOver).toBe(id);
+  s().deselectAllLayers();
+  s().deselectToDraw();
+  expect(s().drawnOver).toBeNull();
+  const other = s().addImageLayer('whole');
+  s().selectLayer(id);
+  s().deselectToDraw();
+  s().selectLayer(other);
+  expect(s().drawnOver).toBeNull();
+  s().selectLayers([id, other]);
+  s().deselectToDraw();
+  expect(s().drawnOver).toBeNull();
+});

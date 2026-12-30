@@ -142,14 +142,20 @@ function AccordionItem({ id, icon: Icon, title, children, badge }: AccordionItem
   );
 }
 
-function renderToolPanel(tool: Tool, imageLayer?: ImageLayer): JSX.Element | null {
+function renderToolPanel(tool: Tool, imageLayer?: ImageLayer, drawnOver?: Layer): JSX.Element | null {
   const SELECTION_TOOLS = ['marquee-rect', 'marquee-ellipse', 'lasso', 'lasso-polygon', 'magic-wand'];
   const TRANSFORM_TOOLS = ['free-transform', 'warp', 'perspective'];
 
   if (SELECTION_TOOLS.includes(tool)) {
+    const picture = imageLayer ?? drawnOver;
     return (
       <Suspense fallback={<SectionLoader />}>
         <SelectionToolsPanel />
+        {picture?.type === 'image' && (
+          <div className="p-3">
+            <BackgroundRemovalSection key={picture.id} layer={picture as ImageLayer} areasOnly />
+          </div>
+        )}
       </Suspense>
     );
   }
@@ -254,7 +260,7 @@ function renderToolPanel(tool: Tool, imageLayer?: ImageLayer): JSX.Element | nul
 }
 
 function InspectorContent() {
-  const { project, selectedLayerIds, selectedArtboardId } = useProjectStore();
+  const { project, selectedLayerIds, drawnOver, selectedArtboardId } = useProjectStore();
   const { activeTool } = useUIStore();
 
   const selectedLayers = selectedLayerIds
@@ -265,7 +271,7 @@ function InspectorContent() {
   const imageLayer = singleLayer?.type === 'image' ? (singleLayer as ImageLayer) : undefined;
 
   if (TOOL_FOCUSED_TOOLS.has(activeTool)) {
-    const toolPanel = renderToolPanel(activeTool, imageLayer);
+    const toolPanel = renderToolPanel(activeTool, imageLayer, drawnOver ? project?.layers[drawnOver] : undefined);
     if (toolPanel) {
       return (
         <ScrollArea className="h-full">

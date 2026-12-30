@@ -9,9 +9,11 @@ import { areaOf, removeLayerBackground } from '../../../services/background-remo
 
 interface Props {
   layer: ImageLayer;
+  /** Beside a selection tool: only what works on the selection, and only once there is a cutout. */
+  areasOnly?: boolean;
 }
 
-export function BackgroundRemovalSection({ layer }: Props) {
+export function BackgroundRemovalSection({ layer, areasOnly }: Props) {
   const { project } = useProjectStore();
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -26,11 +28,12 @@ export function BackgroundRemovalSection({ layer }: Props) {
   const asset = project?.assets[layer.sourceId];
 
   useEffect(() => { void firstUse().then(setFirst); }, [isProcessing]);
+  useEffect(() => { setError(''); }, [selection]);
 
   const changeArea = (keep: boolean) => {
     const area = project && areaOf(layer, project, selection, keep);
     if (area) void run(area);
-    else setError('Draw around the area with a selection tool, then click the picture with the arrow tool and press this again.');
+    else setError('Draw around the area with a selection tool first.');
   };
 
   const run = async (area?: CutoutArea) => {
@@ -56,6 +59,8 @@ export function BackgroundRemovalSection({ layer }: Props) {
     }
   };
 
+  if (areasOnly && !asset?.cutout) return null;
+
   return (
     <div className="space-y-3">
       <h4 className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
@@ -63,7 +68,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
       </h4>
 
       <div className="p-3 space-y-4 bg-secondary/50 rounded-lg">
-        <div className="space-y-2">
+        {!areasOnly && <div className="space-y-2">
           <label className="text-[10px] text-muted-foreground">Mode</label>
           <div className="grid grid-cols-3 gap-1">
             {(['transparent', 'color', 'blur'] as BackgroundMode[]).map((m) => (
@@ -80,7 +85,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
               </button>
             ))}
           </div>
-        </div>
+        </div>}
 
         {mode === 'color' && (
           <div className="flex items-center gap-2">
@@ -135,7 +140,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
 
         {error && <p className="text-[10px] text-destructive">{error}</p>}
 
-        <button
+        {!areasOnly && <button
           onClick={() => void run()}
           disabled={isProcessing}
           className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
@@ -151,7 +156,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
               Remove Background
             </>
           )}
-        </button>
+        </button>}
 
         {asset?.cutout && (
           <div className="grid grid-cols-2 gap-1">
@@ -160,7 +165,7 @@ export function BackgroundRemovalSection({ layer }: Props) {
                 key={String(keep)}
                 onClick={() => changeArea(keep)}
                 disabled={isProcessing}
-                title={selection ? undefined : 'Draw around the area with a selection tool, then click the picture with the arrow tool'}
+                title={selection ? undefined : 'Draw around the area with a selection tool first'}
                 className="px-2 py-1.5 text-[10px] font-medium rounded transition-colors bg-background text-muted-foreground hover:text-foreground hover:bg-accent disabled:opacity-50"
               >
                 {keep ? 'Keep selected area' : 'Remove selected area'}
@@ -171,9 +176,9 @@ export function BackgroundRemovalSection({ layer }: Props) {
 
         {found.assetId === layer.sourceId && <p className="text-[9px] text-muted-foreground">{found.text}</p>}
 
-        <p className="text-[9px] text-muted-foreground text-center">
+        {!areasOnly && <p className="text-[9px] text-muted-foreground text-center">
           {first || 'AI-powered background removal for any image'}
-        </p>
+        </p>}
       </div>
     </div>
   );
