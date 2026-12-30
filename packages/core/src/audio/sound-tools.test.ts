@@ -89,7 +89,7 @@ describe("gate", () => {
     // 80 ms of a soft "s" under the threshold, then the vowel.
     const d = tone(2, 300, 0.3).map((v, i) => (i < RATE ? 0 : i < 1.08 * RATE ? v * 0.02 : v));
     const [out] = gate([d], RATE, { threshold: -40, reduction: 30, attack: 0.005, release: 0.1 });
-    expect(rms(out, 1.001 * RATE, 1.07 * RATE)).toBeCloseTo(rms(d, 1.001 * RATE, 1.07 * RATE), 0);
+    expect(rms(out, Math.round(1.001 * RATE), Math.round(1.07 * RATE))).toBeCloseTo(rms(d, Math.round(1.001 * RATE), Math.round(1.07 * RATE)), 0);
   });
 });
 
