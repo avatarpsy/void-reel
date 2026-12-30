@@ -90,6 +90,7 @@ import {
   clipAudio,
   clipAudioNow,
   heardTimeline,
+  type HeardClip,
   clipLevels,
   clipPan,
   decodeAudio,
@@ -1338,7 +1339,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
             audioBuffer: retimed
               ? cachedRetimedAudio(sound!, {
                   clipId: clip.id, inPoint: clip.inPoint || 0, duration: clip.duration,
-                  speed: clip.speed, reversed: clip.reversed,
+                  speed: clip.speed, reversed: clip.reversed, skip: (clip as HeardClip).skip,
                 })
               : sound!,
             startTime: clip.startTime,

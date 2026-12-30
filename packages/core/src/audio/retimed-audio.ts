@@ -20,6 +20,8 @@ export interface RetimedClip {
   duration: number;
   speed?: number;
   reversed?: boolean;
+  /** A ramped clip cut by the sequence it is in: how far into its own playback this piece starts. */
+  skip?: number;
 }
 
 /** A ramp or a freeze frame: more than one speed for the whole clip. */
@@ -39,10 +41,9 @@ const speedIdOf = (clipId: string) => clipId.split("::").pop() as string;
 function sourceMap(clip: RetimedClip): (t: number) => number {
   const engine = getSpeedEngine();
   const id = speedIdOf(clip.clipId);
-  const nested = id !== clip.clipId;
   const fits = () => Math.abs(engine.getEffectiveDuration(id) - clip.duration) < 0.01;
-  if (engine.getClipSpeedData(id) && (fits() || (!nested && hasSpeedChanges(id)))) {
-    return (t) => engine.getSourceTimeAtPlaybackTime(id, t);
+  if (hasSpeedChanges(id) || (engine.getClipSpeedData(id) && fits())) {
+    return (t) => engine.getSourceTimeAtPlaybackTime(id, (clip.skip ?? 0) + t);
   }
   // No engine entry, or a copy of another length (cut shorter by its sequence,
   // longer under a crossfade): the clip's own fields.

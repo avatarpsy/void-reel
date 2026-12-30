@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getSpeedEngine } from "../video/speed-engine";
+import { flattenCompoundAudio } from "../timeline/flatten-compounds";
+import type { Project } from "../types";
+import type { HeardClip } from "./heard-timeline";
 import { isRetimed, renderRetimedAudio } from "./retimed-audio";
 
 const RATE = 1000;
@@ -57,6 +60,28 @@ describe("the sound of a retimed clip follows its picture", () => {
     e.createFreezeFrame("a", 1, 1, 1);
     const at = heard({ clipId: "a", inPoint: 0, duration: 5 });
     expect([at(0.5), at(1.5), at(2.5)]).toEqual([0.5, 0, 1.5]);
+  });
+
+  it("a ramp inside a sequence that is cut in two goes on where it was", () => {
+    const e = getSpeedEngine();
+    e.initializeClip("in", 8);
+    e.addSpeedKeyframe("in", 0, 1);
+    e.addSpeedKeyframe("in", 4, 4);
+    const whole = e.getEffectiveDuration("in"), half = whole / 2;
+    const place = { effects: [], keyframes: [], volume: 1, transitions: [] };
+    const inner = { ...place, id: "in", mediaId: "m", startTime: 0, duration: whole, inPoint: 1, outPoint: 9 };
+    const part = (id: string, inPoint: number) => ({ ...place, id, mediaId: "compound:s", startTime: inPoint, duration: half, inPoint, outPoint: inPoint + half });
+    const track = (clips: unknown[]) => ({ id: "t", type: "video", clips, transitions: [] });
+    const flat = flattenCompoundAudio({
+      timeline: { tracks: [track([part("one", 0), part("two", half)])] },
+      compoundClips: [{ id: "s", content: { tracks: [track([inner])], duration: whole } }],
+    } as unknown as Project).tracks[0].clips as HeardClip[];
+    expect(flat.map((c) => c.id)).toEqual(["one::in", "two::in"]);
+    const [one, two] = flat.map((c) => heard({ ...c, clipId: c.id }));
+    for (const t of [0.2, 0.8]) {
+      expect(one(t)).toBeCloseTo(1 + e.getSourceTimeAtPlaybackTime("in", t), 1);
+      expect(two(t)).toBeCloseTo(1 + e.getSourceTimeAtPlaybackTime("in", half + t), 1);
+    }
   });
 
   it("a ramp backwards starts at the end", () => {

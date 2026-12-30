@@ -14,7 +14,7 @@
 
 import { titleEngine, type TextClip } from "@openreel/core";
 import type { ClipKind, InspectorSurfaceClip } from "./types";
-import { POSITION_WORDS, positionProblem } from "./position";
+import { liveClip, POSITION_WORDS, restingProblem, saidPosition, sharesNote, storedPosition } from "./position";
 import {
   type ClipPropertyDescriptor,
   makeClipPropertySurface,
@@ -122,13 +122,31 @@ const ENTRIES: ClipPropertyDescriptor[] = [
       additionalProperties: false,
       examples: [{ scale: { x: 1.2, y: 1.2 }, position: { x: 0, y: -40 } }],
     },
-    refuse: (cfg, clip) => cfg.fitMode && clip.kind !== "video" && clip.kind !== "image"
-      ? `fitMode works on footage and stills, and this clip is ${clip.kind}. Change its scale instead.`
-      : positionProblem(clip.kind, cfg.position ? [cfg.position] : []),
-    toStoreArgs: (cfg) => [cfg.crop === null ? { ...cfg, crop: undefined } : cfg],
-    // The whole Transform as stored, which is exactly the shape `apply`
-    // takes — so a read can be edited and handed straight back.
-    fromClip: (clip) => (clip.raw as any).transform ?? null,
+    refuse: (cfg, clip, ctx) => {
+      if (cfg.fitMode && clip.kind !== "video" && clip.kind !== "image") {
+        return `fitMode works on footage and stills, and this clip is ${clip.kind}. Change its scale instead.`;
+      }
+      const now = liveClip(clip, ctx).transform;
+      if (!cfg.position || !now) return null;
+      const next = {
+        ...now, ...cfg, crop: cfg.crop === undefined ? now.crop : cfg.crop ?? undefined,
+        position: { ...now.position, ...storedPosition(clip.kind, cfg.position, ctx) },
+        scale: { ...now.scale, ...cfg.scale }, anchor: { ...now.anchor, ...cfg.anchor },
+      };
+      return restingProblem(clip.kind, liveClip(clip, ctx), next, ctx);
+    },
+    toStoreArgs: (cfg, clip, ctx) => [{
+      ...cfg,
+      ...(cfg.crop === null ? { crop: undefined } : {}),
+      ...(cfg.position ? { position: storedPosition(clip.kind, cfg.position, ctx) } : {}),
+    }],
+    note: (cfg, clip) => sharesNote(clip.kind, cfg.position),
+    // The whole Transform in the words `apply` takes, so a read can be edited
+    // and handed straight back.
+    fromClip: (clip, ctx) => {
+      const t = liveClip(clip, ctx).transform;
+      return t ? { ...t, ...(t.position ? { position: saidPosition(clip.kind, t.position, ctx) } : {}) } : null;
+    },
   },
 
   // ── Colour grading: MOVED OUT, because this row was a total no-op ─────────

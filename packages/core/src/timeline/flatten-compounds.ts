@@ -1,6 +1,8 @@
 import type { Project, Timeline, Track, Clip } from "../types";
 import { compoundIdOfClip } from "../types/timeline";
 import { clipPan, throughGroup, withVolume } from "../audio/clip-levels";
+import type { HeardClip } from "../audio/heard-timeline";
+import { hasSpeedChanges } from "../audio/retimed-audio";
 
 /**
  * A timeline with every nested sequence replaced by the clips inside it.
@@ -68,7 +70,7 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
    * silence the second one. What is illegal is a sequence containing ITSELF,
    * which is the same id already on the current path.
    */
-  function expand(instance: Clip, depth: number, seen: ReadonlySet<string>): Clip[] {
+  function expand(instance: Clip, depth: number, seen: ReadonlySet<string>): HeardClip[] {
     const compoundId = compoundIdOfClip(instance);
     if (!compoundId) return [instance];
 
@@ -81,7 +83,7 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
     const nextSeen = new Set(seen).add(compoundId);
     const windowStart = instance.inPoint ?? 0;
     const windowEnd = windowStart + instance.duration;
-    const out: Clip[] = [];
+    const out: HeardClip[] = [];
 
     const solo = compound.content.tracks.some((t) => t.solo && (t.type === "audio" || t.type === "video"));
     for (const track of compound.content.tracks) {
@@ -106,7 +108,10 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
 
           const speed = piece.speed || 1;
           const pan = clipPan(piece) + (track.pan ?? 0);
-          const placed: Clip = {
+          // A ramp has no one speed to move the source by: the clip keeps its
+          // whole source, and says how far into it the piece begins.
+          const ramped = hasSpeedChanges(piece.id);
+          const placed: HeardClip = {
             ...piece,
             id: `${instance.id}::${piece.id}`,
             startTime: instance.startTime + (innerStart + head - windowStart),
@@ -114,8 +119,10 @@ export function flattenCompoundAudio(project: Project, depthLimit = 8): Timeline
             // Source-crop moves with the head trim, so the audio still starts
             // at the right point in its own file. Backwards, the head is the
             // end of the source.
-            inPoint: (piece.inPoint ?? 0) + (piece.reversed ? tail : head) * speed,
-            outPoint: (piece.inPoint ?? 0) + ((piece.reversed ? tail : head) + duration) * speed,
+            ...(ramped ? { skip: (piece.skip ?? 0) + head } : {
+              inPoint: (piece.inPoint ?? 0) + (piece.reversed ? tail : head) * speed,
+              outPoint: (piece.inPoint ?? 0) + ((piece.reversed ? tail : head) + duration) * speed,
+            }),
             muted: piece.muted || instance.muted,
             effects: pan === clipPan(piece)
               ? piece.effects

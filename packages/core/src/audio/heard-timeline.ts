@@ -12,8 +12,9 @@ import { activeAudioEffects, chainKey, ringOf } from "./audio-effects-engine";
 import { clipLevels, gainAt, withLine } from "./clip-levels";
 import { hasSpeedChanges } from "./retimed-audio";
 
-/** `rings`: this is not the clip itself but what rings on after it. */
-export type HeardClip = Clip & { readonly rings?: Clip };
+/** `rings`: this is not the clip itself but what rings on after it.
+ *  `skip`: see RetimedClip. */
+export type HeardClip = Clip & { readonly rings?: Clip; readonly skip?: number };
 
 const end = (c: Clip) => c.startTime + c.duration;
 /** A cut is only a cut between neighbours; the picture uses the same distance. */

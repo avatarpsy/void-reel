@@ -354,6 +354,7 @@ export class AudioEngine {
           duration: clipInfo.clipDuration ?? clipInfo.duration,
           speed: clipInfo.speed,
           reversed: clipInfo.reversed,
+          skip: clipInfo.clip.skip,
         }, clipInfo.clipTimeOffset ?? 0, clipInfo.duration)
       : audioBuffer;
     this.play(context, heard, retimed ? 0 : clipInfo.sourceTime, clipInfo, renderStartTime);

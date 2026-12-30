@@ -113,9 +113,9 @@ describe("clip-edits", () => {
 
 describe("graphics", () => {
   it("adds, reads back, changes and removes", async () => {
-    expect((await run("graphics", { op: "add", shape: "star", points: 7, startTime: 1, duration: 2, position: { x: 0.2 } })).ok).toBe(true);
+    expect((await run("graphics", { op: "add", shape: "star", points: 7, startTime: 1, duration: 2, position: { x: -300 } })).ok).toBe(true);
     const [made] = read("graphics");
-    expect(made).toMatchObject({ kind: "shape", shape: "star", points: 7, startTime: 1, duration: 2, position: { x: 0.2, y: 0.5 } });
+    expect(made).toMatchObject({ kind: "shape", shape: "star", points: 7, startTime: 1, duration: 2, position: { x: -300, y: 0 } });
     expect((await run("graphics", { op: "update", clipId: made.clipId, duration: 3, fill: { color: "#ff0000" } })).ok).toBe(true);
     expect(read("graphics")[0]).toMatchObject({ duration: 3, points: 7, fill: { color: "#ff0000", opacity: 1 } });
     expect((await run("graphics", { op: "remove", clipId: made.clipId })).ok).toBe(true);
