@@ -120,12 +120,15 @@ export function validateSurfaceConfig(
     }
   }
 
+  const faults: string[] = [];
   for (const key of given) {
     const spec = props?.[key];
     if (config[key] === undefined || !isPlainObject(spec)) continue;
     const wrong = checkValue(spec, config[key], key);
-    if (wrong) return `${where}: ${wrong}`;
+    if (wrong) faults.push(wrong);
   }
+  // All of them at once, so one corrected call is enough.
+  if (faults.length) return `${where}: ${faults.join(" ")}`;
 
   // Last line of defence, for a surface that publishes no schema: if nothing in
   // the config is a key the surface declares, it cannot do anything with it.
@@ -145,7 +148,7 @@ const typeOf = (v: unknown): string =>
  * One value against its schema: type, allowed values, range, and the same for
  * everything inside it. The answer names the exact field and what it takes.
  */
-function checkValue(spec: Record<string, any>, value: unknown, path: string): string | null {
+export function checkValue(spec: Record<string, any>, value: unknown, path: string): string | null {
   const got = JSON.stringify(value)?.slice(0, 60) ?? String(value);
   if (Array.isArray(spec.enum) && !spec.enum.includes(value)) {
     return `${path} is ${got}. Allowed: ${spec.enum.join(", ")}.`;
@@ -185,15 +188,17 @@ function checkValue(spec: Record<string, any>, value: unknown, path: string): st
     if (groups.length && !groups.some((g) => g.every((k) => value[k] !== undefined))) {
       return `${path} needs one of: ${groups.map((g) => g.join("+")).join(", ")}.`;
     }
+    const faults: string[] = [];
     for (const [key, inner] of Object.entries(value)) {
       if (inner === undefined || !props) continue;
       if (!props[key]) {
-        if (spec.additionalProperties === false) return `${path}.${key} is not a field. Allowed: ${Object.keys(props).join(", ")}.`;
+        if (spec.additionalProperties === false) faults.push(`${path}.${key} is not a field. Allowed: ${Object.keys(props).join(", ")}.`);
         continue;
       }
       const wrong = checkValue(props[key], inner, `${path}.${key}`);
-      if (wrong) return wrong;
+      if (wrong) faults.push(wrong);
     }
+    if (faults.length) return faults.join(" ");
   }
   return null;
 }

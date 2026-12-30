@@ -40,9 +40,9 @@ describe("inspector surface registry", () => {
   /**
    * The write-only gap, as a test. Every surface that SETS state should be
    * able to report it; `auto-cut-silence` is the deliberate exception because
-   * it performs a cut rather than holding a setting.
+   * it performs a cut rather than holding a setting, as does `clip-edits`.
    */
-  const READ_EXEMPT = new Set(["auto-cut-silence"]);
+  const READ_EXEMPT = new Set(["auto-cut-silence", "clip-edits"]);
 
   it("every stateful surface is readable", () => {
     const missing = all
@@ -91,6 +91,7 @@ describe("inspector surface registry", () => {
     "background-removal": "preview only, and not saved",
     "motion-path": "no renderer reads it; `keyframes` position does the job",
     "adjustment-layer": "no renderer reads it; grade the clips with applyAll",
+    "blend-opacity": "the export never reads it; `transform` opacity works on pictures and titles",
     "transform-3d": "neither the paused preview nor the export draws it",
     "noise-reduction": "measured: raises the noise and the voice alike about 8x, cleans nothing",
   };
@@ -99,23 +100,6 @@ describe("inspector surface registry", () => {
     for (const [name, why] of Object.entries(WITHDRAWN)) {
       expect(SURFACES[name], `"${name}" is back — ${why}`).toBeUndefined();
     }
-  });
-
-  /**
-   * `blendOpacity` is a PERCENTAGE everywhere that matters: the store rejects
-   * anything outside 0–100, the Inspector slider is 0–100 with a "%" unit, and
-   * the renderer divides by 100. The surface once declared 0–1, which meant no
-   * value an agent could send produced a visible result.
-   */
-  it("states blend-opacity in the units the store actually accepts", () => {
-    const schema = SURFACES["blend-opacity"].schema as any;
-    expect(schema.properties.opacity.maximum).toBe(100);
-  });
-
-  it("keeps blend-opacity off the clip kinds that ignore it", () => {
-    // Only threejs-layer-renderer reads blendOpacity, and only for these four.
-    expect([...SURFACES["blend-opacity"].appliesTo].sort())
-      .toEqual(["shape", "sticker", "svg", "text"]);
   });
 });
 

@@ -39,7 +39,7 @@ const IntensitySlider: React.FC<{
  *
  * Parse 3D LUT data from .cube files
  */
-function parseCubeLUT(content: string): LUTData {
+export function parseCubeLUT(content: string): LUTData {
   const lines = content.split("\n").map((line) => line.trim());
   let size = 0;
   const data: number[] = [];

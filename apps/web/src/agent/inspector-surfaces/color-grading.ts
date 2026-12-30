@@ -108,6 +108,7 @@ export const surface: InspectorSurface<ColorGradingConfig> = {
       reset: { type: "boolean", description: "Remove every grading effect from the clip. Ignores all other fields." },
     },
     additionalProperties: false,
+    examples: [{ temperature: 20, contrast: 1.1 }],
   },
 
   apply: (clip: InspectorSurfaceClip, config: ColorGradingConfig, ctx: ApplyContext) => {

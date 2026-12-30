@@ -28,7 +28,7 @@ import {
   asOneUndoStep, carryOwnedCaptions, clipWindow, ownedCaptions, removeOwnedCaptions,
   timelineClipExists, type DescribedCaption,
 } from "./services/caption-cascade";
-import { allGraphicClips, applyClipEngineState, captureClipEngineState, editFingerprint } from "./services/clip-engine-state";
+import { allGraphicClips, applyClipEngineState, captureClipEngineState, editFingerprint, watchCreations } from "./services/clip-engine-state";
 import { readClipLooks, readTrackTransitions, readbackSourcesFrom } from "./agent/clip-readback";
 import { TooltipProvider } from "@openreel/ui";
 import {
@@ -3169,6 +3169,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 });
               };
               const metaBefore = timelineMeta();
+              const creations = wholeProject ? watchCreations(`Apply ${surface.name}`) : null;
               // A surface may also change clips it was not pointed at (a
               // retime takes the split-off sound with it), and the engines
               // hold part of every look. Both belong to the same undo step.
@@ -3229,6 +3230,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                   const r = await surface.apply(t, args.config, ctx);
                   results.push({ clipId: t.id, ok: r.ok, note: r.note, error: r.error });
                 }
+                if (results.every((r) => r.ok)) creations?.join();
                 const meta = timelineMeta();
                 if (JSON.stringify(meta) !== JSON.stringify(metaBefore)) {
                   const patch = (id: string, timeline: typeof meta) => ({
@@ -3255,6 +3257,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 // Failed executor-backed surfaces must not leave partial edits
                 // on the undo/redo stack after their clip state is restored.
                 if (historyBefore) hist.restore(historyBefore);
+                creations?.discard();
                 const engRb = useEngineStore.getState().getTitleEngine();
                 const timelineClipIds = new Set<string>();
                 for (const tr of project.timeline?.tracks ?? []) {
@@ -3713,7 +3716,9 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               // items that happen to carry `originalUrl`.
               try {
                 const neededIds = new Set<string>();
-                for (const t of (proj.timeline?.tracks ?? [])) {
+                // Nested sequences hold their own clips: left out, a nested film
+                // opened and exported came out silent the first time.
+                for (const t of [proj.timeline, ...(proj.compoundClips ?? []).map((n) => n.content)].flatMap((l) => l?.tracks ?? [])) {
                   for (const c of (t.clips ?? [])) {
                     if ((c as any).mediaId) neededIds.add((c as any).mediaId);
                   }

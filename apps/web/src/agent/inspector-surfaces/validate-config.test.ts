@@ -6,7 +6,8 @@
  */
 import { describe, it, expect } from "vitest";
 
-import { validateSurfaceConfig } from "./validate-config";
+import { checkValue, validateSurfaceConfig } from "./validate-config";
+import { SURFACES, getSurface } from "./index";
 import { surface as volumeAutomation } from "./volume-automation";
 
 const ok = (r: string | null) => expect(r).toBeNull();
@@ -133,5 +134,30 @@ describe("every surface rejects an empty config", () => {
       .filter((s) => validateSurfaceConfig(s, {}) === null)
       .map((s) => s.name);
     expect(leaky).toEqual([]);
+  });
+});
+
+describe("out-of-range values", () => {
+  it("states the range of every field that is wrong, in one answer", () => {
+    const answer = validateSurfaceConfig(getSurface("color-grading")!, { saturation: 5, vignette: -3 });
+    expect(answer).toContain("saturation is 5. Allowed: at least 0, at most 2.");
+    expect(answer).toContain("vignette is -3. Allowed: at least 0, at most 100.");
+  });
+
+  it("states a range for every bounded number the tools publish", () => {
+    const bounded: string[] = [];
+    const walk = (surface: string, spec: any, path: string) => {
+      if (!spec || typeof spec !== "object") return;
+      for (const edge of ["minimum", "maximum"] as const) {
+        if (typeof spec[edge] !== "number") continue;
+        const wrong = checkValue(spec, spec[edge] + (edge === "minimum" ? -1 : 1), path);
+        expect(wrong, `${surface} ${path}`).toContain(String(spec[edge]));
+        bounded.push(path);
+      }
+      for (const [k, v] of Object.entries(spec.properties ?? {})) walk(surface, v, path ? `${path}.${k}` : k);
+      if (spec.items) walk(surface, spec.items, `${path}[0]`);
+    };
+    for (const s of Object.values(SURFACES)) walk(s.name, s.schema, "");
+    expect(bounded.length).toBeGreaterThan(60);
   });
 });

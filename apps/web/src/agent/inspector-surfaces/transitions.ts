@@ -66,6 +66,7 @@ export const surface: InspectorSurface<TransitionsConfig> = {
       },
     },
     additionalProperties: false,
+    examples: [{ entry: { preset: "fade", durationSec: 0.5 } }],
   },
   apply: (clip, config, ctx) => {
     const raw = clip.raw as Record<string, unknown>;

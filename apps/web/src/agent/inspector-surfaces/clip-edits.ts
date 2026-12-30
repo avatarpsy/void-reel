@@ -1,0 +1,104 @@
+/**
+ * The clip edits a person has on the timeline and in the clip menu that no
+ * other tool does: slip, roll, ripple delete, duplicate, separate audio and
+ * paste effects. Move, trim, split, volume and plain delete have their own
+ * tools.
+ */
+import type { Clip } from "@openreel/core";
+import type { InspectorSurface } from "./types";
+import { useProjectStore } from "../../stores/project-store";
+import { surface as color } from "./color-advanced";
+import {
+  areButted, canRoll, canSlip, clampRollDelta, clampSlipIn, sourceDurationOf, sourceSpan,
+} from "../../components/editor/timeline/fine-edit";
+
+export interface ClipEditsConfig {
+  op: "slip" | "roll" | "ripple-delete" | "duplicate" | "separate-audio" | "copy-effects";
+  seconds?: number;
+  fromClipId?: string;
+}
+
+const state = () => useProjectStore.getState();
+const r2 = (n: number) => Math.round(n * 1000) / 1000;
+
+export const surface: InspectorSurface<ClipEditsConfig> = {
+  name: "clip-edits",
+  description:
+    "Timeline edits on a clip: slip (show another part of the source, same place and length), roll (move the cut to the next clip), ripple-delete (remove and close the gap), duplicate, separate-audio, copy-effects from another clip. Move, trim, split and plain delete have their own tools.",
+  appliesTo: ["video", "audio", "image"],
+  schema: {
+    type: "object",
+    required: ["op"],
+    properties: {
+      op: {
+        enum: ["slip", "roll", "ripple-delete", "duplicate", "separate-audio", "copy-effects"],
+        description: "duplicate puts the copy on a new track at the same time. Each call of slip, roll or duplicate does it again.",
+      },
+      seconds: { type: "number", description: "For slip: positive shows later source. For roll: positive moves the cut later. Refused past the end of the source." },
+      fromClipId: { type: "string", description: "For copy-effects: the clip to copy the effects and colour from. They replace this clip's." },
+    },
+    additionalProperties: false,
+    examples: [{ op: "slip", seconds: 0.5 }],
+  },
+  apply: async (target, { op, seconds, fromClipId }, ctx) => {
+    const s = state();
+    const fail = (error: string) => ({ ok: false, error });
+    const clip = s.getClip(target.id);
+    if (!clip) return fail(`no clip "${target.id}"`);
+    const track = s.project.timeline.tracks.find((t) => t.clips.some((c) => c.id === clip.id))!;
+    if (track.locked) return fail(`track ${track.id} is locked`);
+    const done = (r: { success?: boolean; error?: { message: string } }, note: string) =>
+      r?.success ? { ok: true, note } : fail(`${op}: ${r?.error?.message ?? "failed"}`);
+    const need = () => fail(`seconds: required for op ${op}, and not 0`);
+
+    switch (op) {
+      case "slip": {
+        if (!seconds) return need();
+        const media = s.getMediaItem(clip.mediaId);
+        if (!canSlip(media)) return fail("slip: only a video or sound clip has other source to show");
+        const span = sourceSpan(clip), length = sourceDurationOf(media);
+        if (Math.abs(clampSlipIn(clip.inPoint + seconds, span, length) - clip.inPoint - seconds) > 1e-6) {
+          return fail(`seconds is ${seconds}. Allowed: ${r2(clampSlipIn(-Infinity, span, length) - clip.inPoint)} to ${r2(clampSlipIn(Infinity, span, length) - clip.inPoint)}`);
+        }
+        return done(await s.slipClip(clip.id, seconds), `now shows ${r2(clip.inPoint + seconds)}s to ${r2(clip.inPoint + seconds + span)}s`);
+      }
+      case "roll": {
+        if (!seconds) return need();
+        const next = track.clips.find((c) => c.id !== clip.id && areButted(clip, c)) as Clip | undefined;
+        if (!next) return fail("roll: no clip starts where this one ends");
+        if (!canRoll(clip, next)) return fail("roll: not between clips with a changed speed");
+        const length = sourceDurationOf(s.getMediaItem(clip.mediaId));
+        const limit = (d: number) => clampRollDelta(d, clip, next, length);
+        if (Math.abs(limit(seconds) - seconds) > 1e-6) return fail(`seconds is ${seconds}. Allowed: ${r2(limit(-1e9))} to ${r2(limit(1e9))}`);
+        return done(await s.rollEdit(clip.id, next.id, seconds), `cut with ${next.id} is now at ${r2(next.startTime + seconds)}s`);
+      }
+      case "ripple-delete":
+        return done(await s.rippleDeleteClip(clip.id), `removed, ${r2(clip.duration)}s closed on ${track.id}`);
+      case "duplicate": {
+        const had = new Set(s.project.timeline.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+        const r = await s.duplicateClip(clip.id);
+        const copy = state().project.timeline.tracks.flatMap((t) => t.clips).find((c) => !had.has(c.id));
+        return done(r, `copy is ${copy?.id} on ${copy?.trackId}`);
+      }
+      case "separate-audio":
+        return done(await s.separateAudio(clip.id), "sound is on its own track, the picture clip is muted");
+      case "copy-effects": {
+        const from = fromClipId ? s.getClip(fromClipId) : undefined;
+        if (!from) return fail(`fromClipId: ${fromClipId ? `no clip "${fromClipId}"` : "required for op copy-effects"}`);
+        // Read as the colour tool reads it, so untouched wheels equal no wheels.
+        const plain = (id: string) => JSON.stringify([
+          s.getVideoEffects(id).map(({ type, params, enabled }) => ({ type, params, enabled })),
+          color.read!({ ...target, id }, ctx), s.getColorGrading(id).lut?.data]);
+        if (plain(from.id) === plain(clip.id)) return { ok: true, note: "same effects" };
+        for (const e of s.getVideoEffects(clip.id)) s.removeVideoEffect(clip.id, e.id);
+        for (const e of s.getVideoEffects(from.id)) {
+          const made = s.addVideoEffect(clip.id, e.type, structuredClone(e.params));
+          if (made && e.enabled === false) s.toggleVideoEffect(clip.id, made.id, false);
+        }
+        s.resetColorGrading(clip.id);
+        s.updateColorGrading(clip.id, structuredClone(s.getColorGrading(from.id)));
+        return { ok: true, note: `effects of ${from.id}` };
+      }
+    }
+  },
+};

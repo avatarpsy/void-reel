@@ -1,11 +1,15 @@
 /**
- * Video effects surface — add/update/remove/toggle/reorder visual effects
- * (brightness, contrast, saturation, blur, sharpen, etc.) on visual clips.
+ * Video effects: the raw chain on a clip, with ids. Wraps the store's
+ * video-effect methods, one operation per call.
  *
- * Wraps the project-store's video-effect methods. One operation per call.
+ * Only the types the renderer draws are offered, with the units it reads.
+ * The panel also lists shadow, glow, motion blur, radial blur and chromatic
+ * aberration: run through the preview and the export on 30 Dec 2026 none of
+ * them changed a pixel, so they are not here.
  */
 
 import type { InspectorSurface } from "./types";
+import { checkValue } from "./validate-config";
 
 export interface VideoEffectsConfig {
   op: "add" | "update" | "remove" | "toggle" | "reorder";
@@ -16,68 +20,93 @@ export interface VideoEffectsConfig {
   effectIds?: string[];
 }
 
+const n = (minimum: number, maximum: number, description: string) => ({ type: "number", minimum, maximum, description });
+const of = (properties: Record<string, unknown>) => ({ type: "object", properties, additionalProperties: false });
+const PERCENT = "-100..100, 0 = untouched";
+
+export const VIDEO_EFFECTS: Record<string, { properties: Record<string, unknown> }> = {
+  brightness: of({ value: n(-100, 100, PERCENT) }),
+  contrast: of({ value: n(0, 4, "1 = untouched") }),
+  saturation: of({ value: n(0, 4, "1 = untouched, 0 = black and white") }),
+  hue: of({ rotation: n(-360, 360, "degrees") }),
+  temperature: of({ value: n(-100, 100, PERCENT + ", positive = warmer") }),
+  tint: of({ value: n(-100, 100, PERCENT + ", positive = magenta") }),
+  tonal: of({ shadows: n(-1, 1, "0 = untouched"), midtones: n(-1, 1, "0 = untouched"), highlights: n(-1, 1, "0 = untouched") }),
+  blur: of({ radius: n(0, 200, "output pixels") }),
+  sharpen: of({ amount: n(1, 300, "100 = strong") }),
+  vignette: of({ amount: n(1, 100, "percent"), midpoint: n(0.05, 1, "0.5 = default"), feather: n(0.05, 1, "0.3 = default") }),
+  grain: of({ amount: n(1, 100, "percent") }),
+  chromaKey: of({
+    keyColor: { ...of({ r: n(0, 1, "red"), g: n(0, 1, "green"), b: n(0, 1, "blue") }), required: ["r", "g", "b"], description: "The colour to take out. Green screen {r:0,g:1,b:0}." },
+    tolerance: n(0.01, 1, "how far from that colour still goes. 0.3 = default"),
+    edgeSoftness: n(0.01, 1, "0.1 = default"),
+  }),
+};
+const TYPES = Object.keys(VIDEO_EFFECTS);
+const words = TYPES.map((t) => `${t} {${Object.keys(VIDEO_EFFECTS[t].properties).join(", ")}}`).join("; ");
+
 export const surface: InspectorSurface<VideoEffectsConfig> = {
   name: "video-effects",
-  description: "Visual effect chain on a clip (brightness, contrast, saturation, blur, sharpen, color-grade, etc.). One operation per call.",
+  description:
+    "The effect chain on a clip: green screen (chromaKey), blur, sharpen, vignette, grain, hue, plus the colour effects behind color-grading. One operation per call; adding a type the clip already has changes that one.",
   appliesTo: ["video", "image"],
   schema: {
     type: "object",
     required: ["op"],
     properties: {
       op: { enum: ["add", "update", "remove", "toggle", "reorder"] },
-      effectType: { type: "string", description: "Effect type for op=add (e.g. brightness, contrast, blur)." },
-      params: { type: "object", description: "Param overrides for op=add or op=update." },
-      effectId: { type: "string", description: "Effect id for op=update/remove/toggle." },
-      enabled: { type: "boolean", description: "Enabled flag for op=toggle." },
-      effectIds: { type: "array", items: { type: "string" }, description: "New ordering for op=reorder." },
+      effectType: { enum: TYPES, description: "For op=add." },
+      params: { type: "object", description: `For add and update. By type: ${words}. Units: blur in output pixels, contrast and saturation 1 = untouched, tolerance and colours 0..1, the rest percent.` },
+      effectId: { type: "string", description: "For update, remove and toggle. From a read." },
+      enabled: { type: "boolean", description: "For op=toggle." },
+      effectIds: { type: "array", items: { type: "string" }, description: "For op=reorder: every id, first applied first." },
     },
     additionalProperties: false,
+    examples: [{ op: "add", effectType: "chromaKey", params: { keyColor: { r: 0, g: 1, b: 0 }, tolerance: 0.3 } }],
   },
   apply: (clip, config, ctx) => {
     const store = ctx.store as any;
-    try {
-      switch (config.op) {
-        case "add": {
-          if (!config.effectType) return { ok: false, error: "op=add requires effectType" };
-          const r = store.addVideoEffect?.(clip.id, config.effectType, config.params);
-          return r ? { ok: true, note: `add ${config.effectType}` } : { ok: false, error: "addVideoEffect returned null" };
-        }
-        case "update": {
-          if (!config.effectId) return { ok: false, error: "op=update requires effectId" };
-          const r = store.updateVideoEffect?.(clip.id, config.effectId, config.params ?? {});
-          return r ? { ok: true, note: `update ${config.effectId}` } : { ok: false, error: "updateVideoEffect returned null" };
-        }
-        case "remove": {
-          if (!config.effectId) return { ok: false, error: "op=remove requires effectId" };
-          const ok = !!store.removeVideoEffect?.(clip.id, config.effectId);
-          return ok ? { ok: true, note: `remove ${config.effectId}` } : { ok: false, error: "removeVideoEffect failed" };
-        }
-        case "toggle": {
-          if (!config.effectId || typeof config.enabled !== "boolean")
-            return { ok: false, error: "op=toggle requires effectId + enabled" };
-          const r = store.toggleVideoEffect?.(clip.id, config.effectId, config.enabled);
-          return r ? { ok: true, note: `toggle ${config.effectId}=${config.enabled}` } : { ok: false, error: "toggleVideoEffect failed" };
-        }
-        case "reorder": {
-          if (!Array.isArray(config.effectIds)) return { ok: false, error: "op=reorder requires effectIds" };
-          const ok = !!store.reorderVideoEffects?.(clip.id, config.effectIds);
-          return ok ? { ok: true, note: "reordered" } : { ok: false, error: "reorderVideoEffects failed" };
-        }
-      }
-    } catch (e: any) {
-      return { ok: false, error: e?.message ?? String(e) };
+    const fail = (error: string) => ({ ok: false, error });
+    const chain: Array<{ id: string; type: string }> = store.getVideoEffects?.(clip.id) ?? [];
+    const badParams = (type: string) =>
+      config.params && VIDEO_EFFECTS[type] ? checkValue(VIDEO_EFFECTS[type], config.params, "params") : null;
+
+    if (config.op === "add") {
+      const type = config.effectType;
+      if (!type) return fail(`effectType: required for op add. One of: ${TYPES.join(", ")}`);
+      const wrong = badParams(type);
+      if (wrong) return fail(`${type}: ${wrong}`);
+      const there = chain.find((e) => e.type === type);
+      const r = there
+        ? store.updateVideoEffect(clip.id, there.id, config.params ?? {})
+        : store.addVideoEffect(clip.id, type, config.params);
+      return r ? { ok: true, note: `${there ? "changed" : "added"} ${type} ${there?.id ?? r.id}` } : fail(`${type} could not be added`);
     }
-    return { ok: false, error: "unhandled op" };
+    if (config.op === "reorder") {
+      const ids = config.effectIds ?? [];
+      if (ids.length !== chain.length || chain.some((e) => !ids.includes(e.id))) {
+        return fail(`effectIds: name every effect once. There are: ${chain.map((e) => e.id).join(", ") || "none"}`);
+      }
+      return store.reorderVideoEffects(clip.id, ids) ? { ok: true, note: "reordered" } : fail("reorder failed");
+    }
+    const effect = chain.find((e) => e.id === config.effectId);
+    if (!effect) {
+      return fail(`effectId: ${config.effectId ? `no effect "${config.effectId}"` : `required for op ${config.op}`}. There are: ${chain.map((e) => `${e.id} (${e.type})`).join(", ") || "none"}`);
+    }
+    if (config.op === "update") {
+      const wrong = badParams(effect.type);
+      if (wrong) return fail(`${effect.type}: ${wrong}`);
+      return store.updateVideoEffect(clip.id, effect.id, config.params ?? {}) ? { ok: true, note: `changed ${effect.type}` } : fail("update failed");
+    }
+    if (config.op === "remove") {
+      return store.removeVideoEffect(clip.id, effect.id) ? { ok: true, note: `removed ${effect.type}` } : fail("remove failed");
+    }
+    if (typeof config.enabled !== "boolean") return fail("enabled: required for op toggle, true or false");
+    return store.toggleVideoEffect(clip.id, effect.id, config.enabled) ? { ok: true, note: `${effect.type} ${config.enabled ? "on" : "off"}` } : fail("toggle failed");
   },
-  /**
-   * The full chain WITH ids and params. `op: "update" | "remove" | "toggle"`
-   * all take an `effectId` — before this there was no way to obtain one, so
-   * two thirds of this surface's own operations were unreachable.
-   */
+  /** The full chain WITH ids: update, remove and toggle need one. */
   read: (clip, ctx) => {
-    const fn = (ctx.store as any).getVideoEffects;
-    if (typeof fn !== "function") return null;
-    const fx = fn.call(ctx.store, clip.id) ?? [];
+    const fx = (ctx.store as any).getVideoEffects?.(clip.id) ?? [];
     if (fx.length === 0) return null;
     return fx.map((e: any) => ({
       id: e.id, type: e.type, enabled: e.enabled !== false, params: e.params ?? {},

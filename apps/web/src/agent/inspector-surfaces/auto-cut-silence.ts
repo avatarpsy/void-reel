@@ -47,6 +47,7 @@ export const surface: InspectorSurface<AutoCutSilenceConfig> = {
   schema: {
     type: "object",
     additionalProperties: false,
+    examples: [{ minSilenceSec: 0.6, dryRun: true }],
     properties: {
       thresholdDb: {
         type: "number",

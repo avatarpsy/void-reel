@@ -31,6 +31,7 @@ export const surface: InspectorSurface<AudioMixConfig> = {
       muted: { type: "boolean" },
     },
     additionalProperties: false,
+    examples: [{ volume: 0.4 }],
     // At least one field must be present.
     anyOf: [
       { required: ["volume"] },

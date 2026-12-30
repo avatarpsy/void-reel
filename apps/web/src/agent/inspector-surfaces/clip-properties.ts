@@ -17,11 +17,6 @@ import {
   type ClipPropertyDescriptor,
   makeClipPropertySurface,
 } from "./clip-property-surface";
-// Text/shape/svg clips do not live on `timeline.tracks` — they live in the
-// title and graphics engines, which is where `updateClipBlendOpacity` writes.
-// A readback that only consults the project snapshot cannot see them.
-import { useEngineStore } from "../../stores/engine-store";
-
 const VISUAL_KINDS: readonly ClipKind[] = [
   "video", "image", "text", "graphics", "shape", "sticker", "svg",
 ];
@@ -43,83 +38,23 @@ const ENTRIES: ClipPropertyDescriptor[] = [
   {
     name: "blending",
     description: "Compositing blend mode (multiply, screen, overlay, etc.).",
-    appliesTo: VISUAL_KINDS,
+    // Not text: the title renderer has no blend mode, so it changed nothing.
+    appliesTo: ["video", "image"],
     storeMethod: "updateClipBlendMode",
     schema: {
       type: "object",
       required: ["blendMode"],
       properties: { blendMode: { enum: [...BLEND_MODES] } },
       additionalProperties: false,
+      examples: [{ blendMode: "screen" }],
     },
     toStoreArgs: (cfg) => [cfg.blendMode],
     fromClip: (clip) => ({ blendMode: (clip.raw as any).blendMode ?? "normal" }),
   },
-  /**
-   * ── THIS WAS BROKEN IN BOTH DIRECTIONS ──────────────────────────────────────
-   * `blendOpacity` is stored as a PERCENTAGE (0–100): the store rejects
-   * anything outside that range, the Inspector's slider is 0–100 with a "%"
-   * unit, and the renderer divides by 100. This surface declared 0–1 and
-   * clamped to it, so:
-   *   • `opacity: 0.5` (obeying the schema) became 0.5% — invisible;
-   *   • `opacity: 50` (the real unit) was clamped to 1, i.e. 1% — invisible.
-   * There was no value an agent could send that produced a usable result, and
-   * every call reported success.
-   *
-   * ── AND IT CLAIMED CLIP KINDS THAT IGNORE IT ────────────────────────────────
-   * Only `threejs-layer-renderer` reads `blendOpacity`, and only for text,
-   * shape, svg and sticker clips. `canvas-renderers` does not, and
-   * `video-engine` — which writes the MP4 — does not. On a video or image clip
-   * it did nothing at all, in preview or in export.
-   *
-   * For video and image clips the working control is `transform` → `opacity`
-   * (0–1), which `video-engine` applies as `globalAlpha` in both paths.
-   */
-  {
-    name: "blend-opacity",
-    description:
-      "Overlay opacity as a PERCENTAGE (0–100) for text/shape/SVG/sticker clips, applied on top of blendMode. For video or image clips use the `transform` surface's `opacity` (0–1) instead — that is the one the export honours.",
-    appliesTo: ["text", "shape", "svg", "sticker"],
-    storeMethod: "updateClipBlendOpacity",
-    schema: {
-      type: "object",
-      required: ["opacity"],
-      properties: {
-        opacity: {
-          type: "number", minimum: 0, maximum: 100,
-          description: "Percent. 100 = fully opaque, 0 = invisible. NOT a 0–1 fraction.",
-        },
-      },
-      additionalProperties: false,
-    },
-    toStoreArgs: (cfg) => [Math.max(0, Math.min(100, Number(cfg.opacity)))],
-    /**
-     * ASK THE ENGINE THAT HOLDS THE CLIP, NOT THE PROJECT SNAPSHOT.
-     *
-     * This surface applies only to text/shape/svg/sticker, and NONE of those
-     * live on `timeline.tracks`. `updateClipBlendOpacity` knows that — it falls
-     * through to `titleEngine.updateTextClip` / `graphicsEngine.updateShapeClip`
-     * / `updateSVGClip`. The readback did not: it read `clip.raw.blendOpacity`,
-     * where `raw` is the object `resolveTargetClips` pulled out of
-     * `project.textClips` — a snapshot the title engine syncs into on save, not
-     * on every edit.
-     *
-     * So the write went to the engine and the read looked at the project, and
-     * the agent saw its own edit as un-applied. Measured live: apply 55, read
-     * back 100.
-     */
-    fromClip: (clip) => {
-      const fromRaw = (clip.raw as any)?.blendOpacity;
-      if (typeof fromRaw === "number") return { opacity: fromRaw };
-      const eng = useEngineStore.getState();
-      const live =
-        eng.getTitleEngine()?.getTextClip(clip.id) ??
-        eng.getGraphicsEngine()?.getShapeClip(clip.id) ??
-        eng.getGraphicsEngine()?.getSVGClip(clip.id) ??
-        null;
-      const v = (live as { blendOpacity?: number } | null)?.blendOpacity;
-      return { opacity: typeof v === "number" ? v : 100 };
-    },
-  },
+  // ── blend-opacity: WITHDRAWN ───────────────────────────────────────────────
+  // Only `threejs-layer-renderer` reads `blendOpacity`; the export never does,
+  // and on a title the preview did not change either. `transform` opacity (0-1)
+  // is the one that works, on pictures and on titles.
 
   // ── 3D transforms: DELIBERATELY NOT EXPOSED ────────────────────────────────
   // `perspective`, `transform-style` and `rotate3d` are honoured by the PREVIEW
@@ -213,6 +148,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
       required: ["text"],
       properties: { text: { type: "string" } },
       additionalProperties: false,
+      examples: [{ text: "Chapter one" }],
     },
     toStoreArgs: (cfg) => [String(cfg.text)],
     fromClip: (clip) => ({ text: (clip.raw as any).text ?? "" }),
@@ -241,8 +177,10 @@ const ENTRIES: ClipPropertyDescriptor[] = [
         textAlign: { enum: ["left", "center", "right"] },
         verticalAlign: { enum: ["top", "middle", "bottom"] },
         lineHeight: { type: "number", minimum: 0 },
+        letterSpacing: { type: "number" },
       },
-      additionalProperties: true,
+      additionalProperties: false,
+      examples: [{ fontSize: 96, color: "#ffffff" }],
     },
     toStoreArgs: (cfg) => [cfg],
     fromClip: (clip) => (clip.raw as any).style ?? null,

@@ -70,6 +70,7 @@ export const surface: InspectorSurface<EmphasisAnimationConfig> = {
       animationDuration: { type: "number", minimum: 0 },
     },
     additionalProperties: false,
+    examples: [{ type: "pulse", speed: 1, intensity: 0.5 }],
   },
   apply: (clip, config, ctx) => {
     const store = ctx.store as any;

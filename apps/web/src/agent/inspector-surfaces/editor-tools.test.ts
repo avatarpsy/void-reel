@@ -1,0 +1,188 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { GraphicsEngine, TitleEngine, getSpeedEngine, type Clip, type Project } from "@openreel/core";
+import { getEffectsBridge } from "../../bridges/effects-bridge";
+import { useEngineStore } from "../../stores/engine-store";
+import { useProjectStore } from "../../stores/project-store";
+import { watchCreations } from "../../services/clip-engine-state";
+import { getSurface, resolveTargetClips } from "./index";
+import { validateSurfaceConfig } from "./validate-config";
+
+const clipOf = (id: string, startTime: number): Clip => ({
+  id, mediaId: "m", trackId: "t", startTime, duration: 4, inPoint: 2, outPoint: 6, effects: [], audioEffects: [],
+  transform: { position: { x: 0, y: 0 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 },
+  volume: 1, keyframes: [],
+});
+const st = () => useProjectStore.getState();
+const clips = () => st().project.timeline.tracks.flatMap((t) => t.clips);
+const targetsOf = (name: string, id: string) => {
+  const s = getSurface(name)!;
+  return resolveTargetClips(st().project, s, s.appliesTo.includes("project") ? {} : { clipIds: [id] })[0];
+};
+async function run(name: string, config: unknown, id = "a") {
+  const s = getSurface(name)!;
+  const bad = validateSurfaceConfig(s, config);
+  if (bad) return { ok: false, error: bad } as { ok: boolean; error?: string; note?: string };
+  return s.apply(targetsOf(name, id), config, { project: st().project, store: st() as never });
+}
+const read = (name: string, id = "a") =>
+  getSurface(name)!.read!(targetsOf(name, id), { project: st().project, store: st() as never }) as any;
+
+beforeEach(() => {
+  const titles = new TitleEngine(), graphics = new GraphicsEngine();
+  useEngineStore.setState({
+    titleEngine: titles, getTitleEngine: () => titles, graphicsEngine: graphics, getGraphicsEngine: () => graphics,
+  } as never);
+  getSpeedEngine().clear();
+  // Its state is plain data; only drawing needs the GPU the test has not got.
+  Object.assign(getEffectsBridge(), { initialized: true, clipColorGrading: new Map(), clipEffects: new Map() });
+  st().createNewProject();
+  const p = st().project;
+  useProjectStore.setState({
+    clipUndoStack: [],
+    project: {
+      ...p,
+      mediaLibrary: { items: [{ id: "m", name: "m.mp4", type: "video", metadata: { duration: 10, channels: 2 } }] },
+      timeline: { ...p.timeline, duration: 8, tracks: [{ id: "t", type: "video", name: "Video 1", locked: false, hidden: false, muted: false, solo: false, transitions: [], clips: [clipOf("a", 0), clipOf("b", 4)] }] },
+    } as unknown as Project,
+  });
+});
+
+describe("clip-edits", () => {
+  it("slips inside the source and says how far it can go", async () => {
+    expect((await run("clip-edits", { op: "slip", seconds: 3 })).ok).toBe(true);
+    expect(clips()[0]).toMatchObject({ startTime: 0, duration: 4, inPoint: 5, outPoint: 9 });
+    expect((await run("clip-edits", { op: "slip", seconds: 3 })).error).toMatch(/Allowed: -5 to 1/);
+  });
+
+  it("rolls the cut and leaves the outside edges alone", async () => {
+    expect((await run("clip-edits", { op: "roll", seconds: 1 })).ok).toBe(true);
+    const [a, b] = clips();
+    expect([a.startTime, a.duration, b.startTime, b.duration, b.inPoint]).toEqual([0, 5, 5, 3, 3]);
+    expect((await run("clip-edits", { op: "roll", seconds: 1 }, "b")).error).toMatch(/no clip starts where/);
+  });
+
+  it("duplicates with trim and speed, in one undo step", async () => {
+    getSpeedEngine().setClipSpeed("a", 2, 4);
+    const depth = st().actionHistory;
+    expect((await run("clip-edits", { op: "duplicate" })).ok).toBe(true);
+    const copy = clips().find((c) => c.id !== "a" && c.id !== "b")!;
+    expect(copy).toMatchObject({ inPoint: 2, outPoint: 6, duration: 4 });
+    expect(getSpeedEngine().getClipSpeed(copy.id)).toBe(2);
+    expect(depth.canUndo()).toBe(true);
+    await st().undo();
+    expect(st().project.timeline.tracks).toHaveLength(1);
+  });
+
+  it("separate-audio keeps the trim and mutes the picture, so the sound is not doubled", async () => {
+    expect((await run("clip-edits", { op: "separate-audio" })).ok).toBe(true);
+    const sound = st().project.timeline.tracks.find((t) => t.type === "audio")!.clips[0];
+    expect(sound).toMatchObject({ inPoint: 2, outPoint: 6, duration: 4 });
+    expect(sound.muted).toBeFalsy();
+    expect(st().getClip("a")!.muted).toBe(true);
+    await st().undo();
+    expect(st().getClip("a")!.muted).toBeFalsy();
+    expect(st().project.timeline.tracks).toHaveLength(1);
+  });
+});
+
+describe("graphics", () => {
+  it("adds, reads back, changes and removes", async () => {
+    expect((await run("graphics", { op: "add", shape: "star", points: 7, startTime: 1, duration: 2, position: { x: 0.2 } })).ok).toBe(true);
+    const [made] = read("graphics");
+    expect(made).toMatchObject({ kind: "shape", shape: "star", points: 7, startTime: 1, duration: 2, position: { x: 0.2, y: 0.5 } });
+    expect((await run("graphics", { op: "update", clipId: made.clipId, duration: 3, fill: { color: "#ff0000" } })).ok).toBe(true);
+    expect(read("graphics")[0]).toMatchObject({ duration: 3, points: 7, fill: { color: "#ff0000", opacity: 1 } });
+    expect((await run("graphics", { op: "remove", clipId: made.clipId })).ok).toBe(true);
+    expect(read("graphics")).toEqual([]);
+  });
+
+  it("refuses what it cannot do, by field", async () => {
+    expect((await run("graphics", { op: "add" })).error).toMatch(/exactly one of: shape, svg, emoji/);
+    expect((await run("graphics", { op: "add", emoji: "x", fill: { color: "red" } })).error).toMatch(/^fill: only for a shape/);
+    expect((await run("graphics", { op: "remove", clipId: "nope" })).error).toMatch(/no graphic "nope"/);
+  });
+
+  it("is one step on the main history, there and back", async () => {
+    const history = st().actionHistory;
+    history.beginGroup("t");
+    const watch = watchCreations("t");
+    await run("graphics", { op: "add", shape: "circle" });
+    watch.join();
+    history.endGroup();
+    expect(st().clipUndoStack).toHaveLength(0);
+    const tracks = st().project.timeline.tracks.length;
+    await st().undo();
+    expect(read("graphics")).toEqual([]);
+    expect(st().project.timeline.tracks).toHaveLength(tracks - 1);
+    await st().redo();
+    expect(read("graphics")).toHaveLength(1);
+  });
+});
+
+describe("markers, captions file, text animation", () => {
+  it("markers add once, change, and come off", async () => {
+    await run("markers", { op: "add", time: 2, label: "Drop" });
+    await run("markers", { op: "add", time: 2, label: "Drop" });
+    const [m, ...rest] = read("markers");
+    expect(rest).toEqual([]);
+    await run("markers", { op: "update", markerId: m.markerId, time: 3 });
+    expect(read("markers")[0]).toMatchObject({ time: 3, label: "Drop" });
+    await run("markers", { op: "remove", markerId: m.markerId });
+    expect(read("markers")).toEqual([]);
+  });
+
+  it("an SRT goes in as captions, comes back out, and is not added twice", async () => {
+    const srt = "1\n00:00:00,500 --> 00:00:02,000\nHello\n\n2\n00:00:02,000 --> 00:00:03,000\nthere";
+    expect((await run("captions-file", { srt })).note).toBe("2 caption(s) added");
+    expect(read("captions-file").srt).toBe(srt);
+    expect((await run("captions-file", { srt })).note).toBe("0 caption(s) added");
+    expect((await run("captions-file", { srt: "not an srt" })).error).toMatch(/^srt: line 1/);
+  });
+});
+
+describe("effects", () => {
+  it("names the field and the allowed values", async () => {
+    expect((await run("video-effects", { op: "add", effectType: "glow" })).error).toMatch(/effectType/);
+    expect((await run("video-effects", { op: "add", effectType: "blur", params: { radius: 999 } })).error).toMatch(/params\.radius/);
+    expect((await run("audio-effects", { op: "add", effect: { type: "noiseReduction" } })).error).toMatch(/effect\.type/);
+    expect((await run("audio-effects", { op: "add", effect: { type: "eq" } })).error).toMatch(/effect\.params\.bands/);
+  });
+
+  it("adding a type twice changes the one there", async () => {
+    await run("video-effects", { op: "add", effectType: "blur", params: { radius: 4 } });
+    await run("video-effects", { op: "add", effectType: "blur", params: { radius: 9 } });
+    expect(read("video-effects")).toEqual([expect.objectContaining({ type: "blur", params: expect.objectContaining({ radius: 9 }) })]);
+    await run("audio-effects", { op: "add", effect: { type: "gain", params: { value: 2 } } });
+    await run("audio-effects", { op: "add", effect: { type: "gain", params: { value: 0.5 } } });
+    expect(read("audio-effects")).toEqual([expect.objectContaining({ type: "gain", params: { value: 0.5 } })]);
+  });
+
+  it("a preset reads back until something is changed by hand", async () => {
+    await run("filter-preset", { preset: "cinematic-noir" });
+    expect(read("filter-preset")).toEqual({ preset: "cinematic-noir" });
+    await run("video-effects", { op: "add", effectType: "blur", params: { radius: 9 } });
+    expect(read("filter-preset")).toBeNull();
+    await run("filter-preset", { preset: "none" });
+    expect(read("video-effects")).toBeNull();
+  });
+
+  it("copy-effects replaces the look, and a second time does nothing", async () => {
+    await run("video-effects", { op: "add", effectType: "blur", params: { radius: 9 } }, "b");
+    await run("color-advanced", { hsl: { reds: { hue: 90 } } }, "b");
+    await run("clip-edits", { op: "copy-effects", fromClipId: "b" });
+    expect(read("color-advanced")).toEqual(read("color-advanced", "b"));
+    expect(read("video-effects")[0]).toMatchObject({ type: "blur", params: { radius: 9 } });
+    expect((await run("clip-edits", { op: "copy-effects", fromClipId: "b" })).note).toBe("same effects");
+  });
+
+  it("colour parts are set and taken off one at a time", async () => {
+    await run("color-advanced", { hsl: { blues: { saturation: -1 } }, wheels: { gain: 1.2 } });
+    expect(read("color-advanced")).toEqual({
+      hsl: { blues: { hue: 0, saturation: -1, luminance: 0 } }, wheels: expect.objectContaining({ gain: 1.2, lift: 0 }),
+    });
+    await run("color-advanced", { hsl: null });
+    expect(read("color-advanced")).toEqual({ wheels: expect.objectContaining({ gain: 1.2 }) });
+    expect((await run("color-advanced", { lut: { cube: "nonsense" } })).error).toMatch(/^lut\.cube/);
+    expect((await run("color-advanced", { curves: { rgb: [{ x: 1, y: 1 }, { x: 0, y: 0 }] } })).error).toMatch(/^curves\.rgb/);
+  });
+});

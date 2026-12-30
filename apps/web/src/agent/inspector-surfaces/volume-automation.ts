@@ -73,6 +73,7 @@ export const surface: InspectorSurface<VolumeAutomationConfig> = {
       },
     },
     additionalProperties: false,
+    examples: [{ fadeIn: 1, fadeOut: 2 }],
     anyOf: [
       { required: ["fadeIn"] },
       { required: ["fadeOut"] },

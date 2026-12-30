@@ -96,6 +96,7 @@ export const surface: InspectorSurface<BeatSyncConfig> = {
       },
     },
     additionalProperties: false,
+    examples: [{ op: "analyze" }],
   },
 
   apply: async (clip: InspectorSurfaceClip, config: BeatSyncConfig, ctx: ApplyContext) => {

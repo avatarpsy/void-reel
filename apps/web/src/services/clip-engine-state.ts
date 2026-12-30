@@ -56,12 +56,77 @@ export function applyClipEngineState(clipId: string, state: ClipEngineState): vo
   const speed = getSpeedEngine();
   if (state.speed) speed.restoreAll({ [clipId]: structuredClone(state.speed) as never });
   else speed.removeClip(clipId);
-  if (state.graphic) {
-    const g = graphics();
-    const clip = structuredClone(state.graphic) as never;
-    const put = <T extends { id: string }>(all: T[]) => all.map((c) => (c.id === clipId ? clip : c));
-    if (g?.getShapeClip(clipId)) g.loadShapeClips(put(g.getAllShapeClips()));
-    else if (g?.getSVGClip(clipId)) g.loadSVGClips(put(g.getAllSVGClips()));
-    else g?.loadStickerClips(put(g.getAllStickerClips()));
+  const g = graphics();
+  if (state.graphic === undefined || !g) return;
+  // null: there was no such graphic, so there is none again.
+  if (state.graphic === null) {
+    g.deleteShapeClip(clipId);
+    g.deleteSVGClip(clipId);
+    g.deleteStickerClip(clipId);
+    return;
   }
+  const clip = structuredClone(state.graphic) as { type?: string };
+  const put = <T extends { id: string }>(all: T[]) =>
+    all.some((c) => c.id === clipId) ? all.map((c) => (c.id === clipId ? (clip as never) : c)) : [...all, clip as never];
+  if (clip.type === "shape") g.loadShapeClips(put(g.getAllShapeClips()));
+  else if (clip.type === "svg") g.loadSVGClips(put(g.getAllSVGClips()));
+  else g.loadStickerClips(put(g.getAllStickerClips()));
+}
+
+/**
+ * A caption, shape or SVG the store makes goes on its own undo stack, and an
+ * emoji on none. An agent's edit is ONE step, so what a project-wide tool made
+ * or removed there joins the edit's group on the main history instead. Call
+ * the returned function while that group is still open.
+ */
+export function watchCreations(label: string): { join: () => void; discard: () => void } {
+  const stackDepth = useProjectStore.getState().clipUndoStack.length;
+  const before = new Map(allGraphicClips().map((g) => [g.id, captureClipEngineState(g.id)]));
+  const none: ClipEngineState = { effects: null, speed: null, graphic: null };
+  const made = () => {
+    const { clipUndoStack } = useProjectStore.getState();
+    const entries = clipUndoStack.slice(stackDepth);
+    if (entries.length) useProjectStore.setState({ clipUndoStack: clipUndoStack.slice(0, stackDepth) });
+    return entries;
+  };
+  return {
+    join: () => {
+      const { actionHistory } = useProjectStore.getState();
+      let n = 0;
+      const push = (type: string, params: object, backType: string, back: object) => {
+        const base = { id: `agent-made-${Date.now().toString(36)}-${n++}`, timestamp: Date.now() };
+        actionHistory.push({ ...base, type, params } as never, { ...base, id: `${base.id}-inv`, type: backType, params: back } as never);
+      };
+      for (const entry of made()) {
+        if (entry.type !== "text") continue;
+        if (entry.createdTrack) {
+          const { id, type, name } = entry.createdTrack;
+          push("track/add", { trackType: type, trackId: id, name, position: 0 }, "track/remove", { trackId: id });
+        }
+        const textClip = useEngineStore.getState().getTitleEngine()?.getTextClip(entry.clipId) ?? entry.clipData;
+        push("text/add", { textClip: structuredClone(textClip) }, "text/remove", { clipId: entry.clipId });
+      }
+      const ids = new Set([...before.keys(), ...allGraphicClips().map((g) => g.id)]);
+      const engines: Array<{ clipId: string; state: ClipEngineState }> = [];
+      const back: typeof engines = [];
+      for (const id of ids) {
+        const now = graphicClip(id) ? captureClipEngineState(id) : none;
+        const was = before.get(id) ?? none;
+        if (JSON.stringify(now) === JSON.stringify(was)) continue;
+        engines.push({ clipId: id, state: now });
+        back.push({ clipId: id, state: was });
+      }
+      if (engines.length) push("clip/applyState", { label, engines }, "clip/applyState", { label, engines: back });
+    },
+    /** The edit failed: take back what it made. */
+    discard: () => {
+      for (const entry of made()) {
+        if (entry.type === "text") useEngineStore.getState().getTitleEngine()?.deleteTextClip(entry.clipId);
+      }
+      const titles = useEngineStore.getState().getTitleEngine();
+      if (titles) useProjectStore.setState((s) => ({ project: { ...s.project, textClips: titles.getAllTextClips() } }));
+      for (const { id } of allGraphicClips()) if (!before.has(id)) applyClipEngineState(id, none);
+      for (const [id, state] of before) applyClipEngineState(id, state);
+    },
+  };
 }

@@ -117,6 +117,7 @@ const schema = {
     },
   },
   additionalProperties: false,
+  examples: [{ fontSizePct: 6, captionHighlightColor: "#7FD4FF", placement: "lower-third" }],
 } as const;
 
 type Config = Partial<Record<(typeof STYLE_KEYS)[number], unknown>> & {

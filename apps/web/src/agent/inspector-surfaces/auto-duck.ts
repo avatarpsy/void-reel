@@ -433,6 +433,7 @@ export const surface: InspectorSurface<AutoDuckConfig> = {
       silenceThresholdDb: { type: "number", minimum: -90, maximum: 0, description: "Below this is a pause, not a line. Default -45." },
     },
     additionalProperties: false,
+    examples: [{ duckTo: 0.3 }],
   },
 
   apply: async (clip: InspectorSurfaceClip, config: AutoDuckConfig, ctx: ApplyContext) => {
