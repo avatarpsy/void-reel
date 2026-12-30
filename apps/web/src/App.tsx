@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useRef, lazy, Suspense, useState } from "react";
+import { clipsOf, lightUp, namedClips, touchedClips } from "./services/agent-touch";
 import { slimForSave } from "./services/project-slim";
 import { canvasSizeOf } from "./services/canvas-shape";
 import { ToastContainer } from "./components/Toast";
@@ -4243,7 +4244,13 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
         }
         };
         if (target === undefined) await run();
-        else await inSequence(target, run);
+        else {
+          const before = clipsOf(useProjectStore.getState().project);
+          await inSequence(target, run);
+          if (t !== "voidspace:set-aspect") {
+            lightUp(touchedClips(before, clipsOf(useProjectStore.getState().project), namedClips(msg)));
+          }
+        }
       } catch (err) {
         reply({ type: "voidspace:error", requestId: msg?.requestId, error: String((err as any)?.message ?? err) });
       }
