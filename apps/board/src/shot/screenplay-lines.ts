@@ -29,6 +29,8 @@ export interface PageLine {
   /** For a scene heading: how many shots cover it, or an em dash for none. */
   mark?: string;
   covered?: boolean;
+  /** A first scene heading that only says the title again (a video's script is written that way). */
+  repeatsTitle?: boolean;
   /** Character ranges in the line that are Fountain syntax, not script. */
   syntax: Array<[number, number]>;
   /** The script page that begins at this line, when one does. */
@@ -66,6 +68,12 @@ function syntaxOf(type: string, raw: string): Array<[number, number]> {
     default: return [];
   }
 }
+
+/** The same words, whatever the capitals and spaces. Nothing is not the same as nothing. */
+const sameWords = (a: string, b: string): boolean => {
+  const flat = (v: string) => v.trim().replace(/\s+/g, ' ').toLowerCase();
+  return !!flat(a) && flat(a) === flat(b);
+};
 
 export function pageModel(text: string, shots: (key: string) => number = () => 0): PageModel {
   const source = String(text ?? '');
@@ -107,6 +115,7 @@ export function pageModel(text: string, shots: (key: string) => number = () => 0
       const n = scene ? shots(scene.key) : 0;
       out.mark = n > 0 ? String(n) : '—';
       out.covered = n > 0;
+      if (scene === script.scenes[0] && sameWords(line.slice(out.syntax[0]?.[1] ?? 0), script.title)) out.repeatsTitle = true;
     }
     const page = starts.get(i);
     if (page !== undefined) out.pageStart = page;
