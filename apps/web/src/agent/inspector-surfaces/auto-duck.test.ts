@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { speechRangesFrom, duckEnvelope } from "./auto-duck";
+import { speechIn } from "@openreel/core";
+import { duckEnvelope, speechRangesFrom, voiceClipsFrom } from "./auto-duck";
 
 const CFG = {
   duckTo: 0.25, attackSec: 0.3, releaseSec: 0.5,
@@ -117,6 +118,13 @@ describe("duckEnvelope", () => {
     expect(downs).toHaveLength(2); // arrive at floor, leave floor
   });
 
+  it("stays down through a pause too short to come back up in", () => {
+    const pts = duckEnvelope([{ start: 5, end: 8 }, { start: 8.8, end: 12 }], music, CFG);
+    expect(pts.map((p) => p.value)).toEqual([1, 1, 0.25, 0.25, 1]);
+    // And never moves faster than the ramps it was given.
+    pts.slice(1).forEach((p, i) => expect(Math.abs(p.value - pts[i].value) / (p.time - pts[i].time)).toBeLessThan(2.6));
+  });
+
   it("honours a custom depth", () => {
     const pts = duckEnvelope([{ start: 10, end: 15 }], music, { ...CFG, duckTo: 0.4 });
     expect(pts.some((p) => p.value === 0.4)).toBe(true);
@@ -166,86 +174,32 @@ describe("speechRangesFrom uses the track role", () => {
   });
 });
 
-/**
- * ── THE ONE-CLIP EPISODE ────────────────────────────────────────────────────
- *
- * A generated audio drama arrives as a single voice clip covering the whole
- * episode. Ducking from clip extents then produces a flat gain — the music
- * never dips for a line — and that is what made dialogue hard to hear. These
- * pin the waveform path that fixes it.
- */
-import { speechFromSilence, voiceClipsFrom, mergeRanges } from "./auto-duck";
-
-describe("speechFromSilence", () => {
-  const clip = { startTime: 2, duration: 10, inPoint: 0 };
-
-  it("inverts silence into speech, in TIMELINE time", () => {
-    // Quiet from 3-4s and 6-7s of the media => speech 0-3, 4-6, 7-10.
-    expect(
-      speechFromSilence([{ start: 3, end: 4 }, { start: 6, end: 7 }], clip),
-    ).toEqual([
-      { start: 2, end: 5 },
-      { start: 6, end: 8 },
-      { start: 9, end: 12 },
-    ]);
-  });
-
-  it("offsets by inPoint, so a trimmed clip still lines up", () => {
-    expect(
-      speechFromSilence([{ start: 5, end: 6 }], {
-        startTime: 100,
-        duration: 4,
-        inPoint: 4,
-      }),
-    ).toEqual([
-      { start: 100, end: 101 },
-      { start: 102, end: 104 },
-    ]);
-  });
-
-  it("ignores silence outside the part of the media the clip plays", () => {
-    // Silence at 20-30s cannot matter to a clip playing 0-10s.
-    expect(speechFromSilence([{ start: 20, end: 30 }], clip)).toEqual([
-      { start: 2, end: 12 },
-    ]);
-  });
-
-  it("drops blips too short to be a line, so the music does not pump", () => {
-    // 0-0.05 is a click between two silences; it must not become a passage.
-    const r = speechFromSilence(
-      [{ start: 0.05, end: 3 }, { start: 3.05, end: 10 }],
-      clip,
-    );
-    expect(r).toEqual([]);
-  });
-
-  it("returns the whole clip when nothing is silent", () => {
-    expect(speechFromSilence([], clip)).toEqual([{ start: 2, end: 12 }]);
-  });
-
-  it("returns nothing when the clip is silent end to end", () => {
-    expect(speechFromSilence([{ start: 0, end: 10 }], clip)).toEqual([]);
-  });
-
-  it("THE REGRESSION: one long clip yields many passages, not one flat range", () => {
-    // Four lines with pauses between them, as a single 20s clip.
-    const silences = [
-      { start: 4, end: 4.8 },
-      { start: 9, end: 9.9 },
-      { start: 14, end: 14.7 },
-    ];
-    const speech = speechFromSilence(silences, {
-      startTime: 0,
-      duration: 20,
-      inPoint: 0,
+describe("speechIn", () => {
+  const rate = 16000;
+  /** Loud where `speech` says, quiet between; levels as amplitudes. */
+  const sound = (seconds: number, speech: Array<[number, number]>, loud: number, quiet: number) =>
+    Float32Array.from({ length: seconds * rate }, (_, i) => {
+      const t = i / rate;
+      return (speech.some(([s, e]) => t >= s && t < e) ? loud : quiet) * Math.sin(i * 0.7);
     });
-    expect(speech).toHaveLength(4);
+  const lines: Array<[number, number]> = [[1, 3], [5, 6.5], [9, 11]];
 
-    // And at the analysis default (0.45s) those pauses SURVIVE the merge, so
-    // the envelope can lift between lines. At the old 1.2s default they would
-    // all fold into one range — which is the flat duck this fixes.
-    expect(mergeRanges(speech, 0.45)).toHaveLength(4);
-    expect(mergeRanges(speech, 1.2)).toHaveLength(1);
+  it.each([
+    ["clean and loud", 0.5, 0.0005],
+    ["quiet", 0.02, 0.0005],
+    ["over loud noise", 0.3, 0.05],
+  ])("finds the lines by itself: %s", (_name, loud, quiet) => {
+    const found = speechIn([sound(12, lines, loud, quiet)], rate);
+    expect(found.map((r) => [Math.round(r.start * 10) / 10, Math.round(r.end * 10) / 10])).toEqual(lines);
+  });
+
+  it("takes a given threshold as it is", () => {
+    expect(speechIn([sound(12, lines, 0.02, 0.0005)], rate, { thresholdDb: -20 })).toEqual([]);
+  });
+
+  it("keeps a voice with no pauses as one passage, and silence as none", () => {
+    expect(speechIn([sound(4, [[0, 4]], 0.3, 0.3)], rate)).toEqual([{ start: 0, end: 4 }]);
+    expect(speechIn([new Float32Array(rate)], rate)).toEqual([]);
   });
 });
 

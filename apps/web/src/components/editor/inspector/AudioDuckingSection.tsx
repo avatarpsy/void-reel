@@ -11,16 +11,16 @@ import {
 } from "lucide-react";
 import { Slider } from "@openreel/ui";
 import { useProjectStore } from "../../../stores/project-store";
-import type { Track } from "@openreel/core";
+import { surface as autoDuck, type AutoDuckConfig } from "../../../agent/inspector-surfaces/auto-duck";
 
 interface AudioDuckingSectionProps {
   clipId: string;
 }
 
 interface DuckingSettings {
-  enabled: boolean;
   sourceTrackId: string | null;
-  threshold: number;
+  /** Null = worked out from the recording. */
+  threshold: number | null;
   reduction: number;
   attack: number;
   release: number;
@@ -28,9 +28,8 @@ interface DuckingSettings {
 }
 
 const DEFAULT_SETTINGS: DuckingSettings = {
-  enabled: false,
   sourceTrackId: null,
-  threshold: -30,
+  threshold: null,
   reduction: 0.7,
   attack: 0.1,
   release: 0.3,
@@ -45,23 +44,22 @@ const PRESET_CONFIGS: {
   {
     id: "subtle",
     name: "Subtle",
-    settings: { threshold: -35, reduction: 0.4, attack: 0.15, release: 0.5 },
+    settings: { reduction: 0.4, attack: 0.15, release: 0.5 },
   },
   {
     id: "moderate",
     name: "Moderate",
-    settings: { threshold: -30, reduction: 0.6, attack: 0.1, release: 0.3 },
+    settings: { reduction: 0.6, attack: 0.1, release: 0.3 },
   },
   {
     id: "aggressive",
     name: "Aggressive",
-    settings: { threshold: -25, reduction: 0.8, attack: 0.05, release: 0.2 },
+    settings: { reduction: 0.8, attack: 0.05, release: 0.2 },
   },
   {
     id: "podcast",
     name: "Podcast",
     settings: {
-      threshold: -28,
       reduction: 0.75,
       attack: 0.08,
       release: 0.4,
@@ -76,13 +74,13 @@ export const AudioDuckingSection: React.FC<AudioDuckingSectionProps> = ({
   const project = useProjectStore((state) => state.project);
   const [settings, setSettings] = useState<DuckingSettings>(DEFAULT_SETTINGS);
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [isApplied, setIsApplied] = useState(false);
-
-  const audioTracks = useMemo(() => {
-    return project.timeline.tracks.filter(
-      (track): track is Track => track.type === "audio",
-    );
-  }, [project.timeline.tracks]);
+  const [opened, setOpened] = useState(false);
+  const isApplied = useMemo(() => {
+    const raw = project.timeline.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+    const state = raw && autoDuck.read!({ id: clipId, kind: "audio", trackId: raw.trackId, raw: raw as never }, { project, store: {} });
+    return (state as { ducked?: boolean } | null)?.ducked === true;
+  }, [project, clipId]);
+  const enabled = opened || isApplied;
 
   const currentTrack = useMemo(() => {
     for (const track of project.timeline.tracks) {
@@ -96,17 +94,16 @@ export const AudioDuckingSection: React.FC<AudioDuckingSectionProps> = ({
   }, [project.timeline.tracks, clipId]);
 
   const availableSourceTracks = useMemo(() => {
-    return audioTracks.filter((track) => track.id !== currentTrack?.id);
-  }, [audioTracks, currentTrack]);
+    return project.timeline.tracks.filter(
+      (track) => (track.type === "audio" || track.type === "video") && track.id !== currentTrack?.id,
+    );
+  }, [project.timeline.tracks, currentTrack]);
 
   const updateSetting = useCallback(
     <K extends keyof DuckingSettings>(key: K, value: DuckingSettings[K]) => {
       setSettings((prev) => ({ ...prev, [key]: value }));
-      if (isApplied) {
-        setIsApplied(false);
-      }
     },
-    [isApplied],
+    [],
   );
 
   const applyPreset = useCallback((presetId: string) => {
@@ -116,79 +113,32 @@ export const AudioDuckingSection: React.FC<AudioDuckingSectionProps> = ({
     }
   }, []);
 
-  /**
-   * ── THIS BUTTON USED TO DO NOTHING ──────────────────────────────────────────
-   * "Apply" set `isApplied` and bumped `project.modifiedAt`. It wrote no
-   * automation, changed no gain and touched no clip — so the panel showed a
-   * green tick over an unchanged mix, and the setting was gone on reload
-   * because it only ever lived in React state.
-   *
-   * It now runs the SAME code as the agent's `auto-duck` surface: speech
-   * ranges are read off the timeline, an envelope with attack/release ramps is
-   * computed, and native volume keyframes are written through
-   * `updateClipKeyframes`. Those render in the preview, render in the export,
-   * show up in the Keyframes panel and on the timeline's volume overlay, are
-   * undoable, and are saved with the project.
-   *
-   * One implementation, two front doors. The alternative — a second ducking
-   * routine behind this button — is how the two paths drift until one of them
-   * is quietly wrong, which is the failure this whole section is an example of.
-   */
   const [error, setError] = useState<string | null>(null);
 
-  const handleApplyDucking = useCallback(async () => {
+  /** The agent's own `auto-duck` tool does the work. */
+  const duck = useCallback(async (config: AutoDuckConfig) => {
     setError(null);
-    const { surface: autoDuck } = await import("../../../agent/inspector-surfaces/auto-duck");
     const store = useProjectStore.getState();
-    let target: any = null;
-    let trackId = "";
-    for (const tr of store.project.timeline.tracks) {
-      const found = (tr.clips ?? []).find((c) => c.id === clipId);
-      if (found) { target = found; trackId = tr.id; break; }
-    }
-    if (!target) { setError("clip not found"); return; }
-
+    const raw = store.getClip(clipId);
+    if (!raw || !currentTrack) return;
     const res = await autoDuck.apply(
-      { id: clipId, kind: "audio", trackId, raw: target as never },
-      {
-        // The panel speaks in "reduction" (how much to take AWAY); the
-        // envelope speaks in the level it ducks TO. Converting here keeps
-        // both vocabularies honest instead of relabelling the slider.
-        duckTo: Math.max(0, Math.min(1, 1 - settings.reduction)),
-        attackSec: settings.attack,
-        releaseSec: settings.release,
-        tailSec: settings.holdTime,
-        // The picker is an explicit choice; honour it instead of
-        // auto-detecting. Omitted when they have not chosen one.
-        ...(settings.sourceTrackId ? { againstTrackId: settings.sourceTrackId } : {}),
-      },
-      { project: store.project, store: store as unknown as Record<string, unknown> },
+      { id: clipId, kind: "audio", trackId: currentTrack.id, raw: raw as never },
+      config,
+      { project: store.project, store: store as never },
     );
+    if (!res.ok) setError(res.error ?? "could not duck this clip");
+  }, [clipId, currentTrack]);
 
-    if (!res.ok) { setError(res.error ?? "could not duck this clip"); setIsApplied(false); return; }
-    setIsApplied(true);
-  }, [settings, clipId]);
+  const handleApplyDucking = () => duck({
+    duckTo: Math.max(0, Math.min(1, 1 - settings.reduction)),
+    attackSec: settings.attack,
+    releaseSec: settings.release,
+    tailSec: settings.holdTime,
+    ...(settings.threshold !== null ? { silenceThresholdDb: settings.threshold } : {}),
+    ...(settings.sourceTrackId ? { againstTrackId: settings.sourceTrackId } : {}),
+  });
 
-  const handleRemoveDucking = useCallback(async () => {
-    setError(null);
-    const { surface: autoDuck } = await import("../../../agent/inspector-surfaces/auto-duck");
-    const store = useProjectStore.getState();
-    let target: any = null;
-    let trackId = "";
-    for (const tr of store.project.timeline.tracks) {
-      const found = (tr.clips ?? []).find((c) => c.id === clipId);
-      if (found) { target = found; trackId = tr.id; break; }
-    }
-    if (target) {
-      await autoDuck.apply(
-        { id: clipId, kind: "audio", trackId, raw: target as never },
-        { clear: true },
-        { project: store.project, store: store as unknown as Record<string, unknown> },
-      );
-    }
-    setSettings(DEFAULT_SETTINGS);
-    setIsApplied(false);
-  }, [clipId]);
+  const handleRemoveDucking = () => duck({ clear: true });
 
   return (
     <div className="space-y-3">
@@ -208,28 +158,28 @@ export const AudioDuckingSection: React.FC<AudioDuckingSectionProps> = ({
         <div className="flex items-center gap-2">
           <div
             className={`w-2 h-2 rounded-full ${
-              settings.enabled ? "bg-green-400" : "bg-gray-500"
+              enabled ? "bg-green-400" : "bg-gray-500"
             }`}
           />
           <span className="text-[10px] font-medium text-text-primary">
-            {settings.enabled ? "Ducking Enabled" : "Ducking Disabled"}
+            {enabled ? "Ducking Enabled" : "Ducking Disabled"}
           </span>
         </div>
         <button
-          onClick={() => updateSetting("enabled", !settings.enabled)}
+          onClick={() => { setOpened(!enabled); if (isApplied) void handleRemoveDucking(); }}
           className={`relative w-10 h-5 rounded-full transition-colors ${
-            settings.enabled ? "bg-primary" : "bg-background-secondary"
+            enabled ? "bg-primary" : "bg-background-secondary"
           }`}
         >
           <div
             className={`absolute top-0.5 w-4 h-4 bg-white rounded-full transition-transform ${
-              settings.enabled ? "translate-x-5" : "translate-x-0.5"
+              enabled ? "translate-x-5" : "translate-x-0.5"
             }`}
           />
         </button>
       </div>
 
-      {settings.enabled && (
+      {enabled && (
         <>
           <div className="space-y-2">
             <label className="text-[10px] font-medium text-text-secondary flex items-center gap-2">
@@ -271,7 +221,7 @@ export const AudioDuckingSection: React.FC<AudioDuckingSectionProps> = ({
             )}
           </div>
 
-          {settings.sourceTrackId && (
+          {(settings.sourceTrackId || isApplied) && (
             <>
               <div className="space-y-2">
                 <label className="text-[10px] font-medium text-text-secondary flex items-center gap-2">
@@ -298,14 +248,14 @@ export const AudioDuckingSection: React.FC<AudioDuckingSectionProps> = ({
                       Detection Threshold
                     </label>
                     <span className="text-[10px] font-mono text-text-primary">
-                      {settings.threshold} dB
+                      {settings.threshold === null ? "Auto" : `${settings.threshold} dB`}
                     </span>
                   </div>
                   <Slider
                     min={-50}
                     max={-10}
                     step={1}
-                    value={[settings.threshold]}
+                    value={[settings.threshold ?? -30]}
                     onValueChange={(value) =>
                       updateSetting("threshold", value[0])
                     }

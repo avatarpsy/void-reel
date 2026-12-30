@@ -22,7 +22,7 @@ export interface AudioMixConfig {
 
 export const surface: InspectorSurface<AudioMixConfig> = {
   name: "audio-mix",
-  description: "Volume (0-4) and mute toggle for audio + video-with-embedded-audio clips. Routes through action history; undoable + snapshot-restorable.",
+  description: "Volume (0-4, 1 = as recorded) and mute for sound clips and video clips with sound. A volume line or ducking on the clip moves with the volume. Undoable.",
   appliesTo: ["audio", "video"],
   schema: {
     type: "object",
@@ -39,6 +39,10 @@ export const surface: InspectorSurface<AudioMixConfig> = {
     ],
   },
   apply: async (clip, config, ctx) => {
+    const now = surface.read!(clip, ctx) as Required<AudioMixConfig>;
+    if ((config.volume ?? now.volume) === now.volume && (config.muted ?? now.muted) === now.muted) {
+      return { ok: true, note: "nothing changed" };
+    }
     const store = ctx.store as any;
     const exec = store.actionExecutor;
     if (!exec || typeof exec.execute !== "function") {
