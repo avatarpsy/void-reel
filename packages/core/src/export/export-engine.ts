@@ -391,7 +391,7 @@ export class ExportEngine {
         bitrate: fullSettings.bitrate ? fullSettings.bitrate * 1000 : QUALITY_MEDIUM,
         keyFrameInterval:
           fullSettings.keyframeInterval / fullSettings.frameRate,
-        hardwareAcceleration: h264?.hardwareAcceleration ?? "prefer-software",
+        hardwareAcceleration: h264 ? "no-preference" : "prefer-software",
         ...(h264?.fullCodecString ? { fullCodecString: h264.fullCodecString } : {}),
       });
       const audioSource = new AudioBufferSource({

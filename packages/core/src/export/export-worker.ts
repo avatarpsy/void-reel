@@ -146,7 +146,7 @@ async function initialize(
       codec: videoCodec,
       bitrate: settings.bitrate ? settings.bitrate * 1000 : QUALITY_MEDIUM,
       keyFrameInterval: settings.keyframeInterval / settings.frameRate,
-      hardwareAcceleration: h264?.fullCodecString ? h264.hardwareAcceleration : "prefer-hardware",
+      hardwareAcceleration: h264 ? "no-preference" : "prefer-hardware",
       ...(h264?.fullCodecString ? { fullCodecString: h264.fullCodecString } : {}),
     });
 
