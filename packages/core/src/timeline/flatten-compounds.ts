@@ -260,6 +260,7 @@ export function isPlainInstance(clip: Clip): boolean {
     && (t.rotation ?? 0) === 0 && (t.opacity ?? 1) === 1
   );
   return identity
+    && !isRetimed({ clipId: clip.id, speed: clip.speed, reversed: clip.reversed })
     && !(clip.keyframes?.length)
     && !(clip.effects?.length)
     && !(clip.particles?.length)
@@ -276,9 +277,17 @@ export function expandCompoundPictures(project: Project, depthLimit = 8): Track[
 
   const byId = new Map(compounds.map((c) => [c.id, c]));
   const isPicture = (t: Track) => t.type === "video" || t.type === "image";
-  // Spread out, an adjustment layer inside a sequence would reach the film below it.
-  const adjusts = (clip: Clip, depth = 0): boolean => depth < depthLimit && !!byId.get(compoundIdOfClip(clip) ?? "")?.content.tracks
-    .some((t) => !t.hidden && t.clips.some((c) => isAdjustmentClip(c) || adjusts(c, depth + 1)));
+  // Spread out, an adjustment layer inside a sequence would reach the film below it, and a retimed clip
+  // the sequence cuts into would start over: its speed counts from its own start.
+  const staysWhole = (instance: Clip, depth = 0): boolean => {
+    const from = instance.inPoint ?? 0;
+    return depth < depthLimit && !!byId.get(compoundIdOfClip(instance) ?? "")?.content.tracks.some((t) => !t.hidden && t.clips.some((c) => {
+      const head = Math.max(0, from - c.startTime);
+      return isAdjustmentClip(c)
+        || (head > 0 && head < c.duration && isRetimed({ clipId: c.id, speed: c.speed, reversed: c.reversed }))
+        || staysWhole({ ...c, inPoint: (c.inPoint ?? 0) + head }, depth + 1);
+    }));
+  };
 
   /** Inner picture tracks of one instance, already offset/clipped, by inner track id. */
   const expand = (instance: Clip, depth: number, seen: ReadonlySet<string>, out: Map<string, { track: Track; clips: Clip[]; transitions: Track["transitions"] }>, prefix: string) => {
@@ -343,7 +352,7 @@ export function expandCompoundPictures(project: Project, depthLimit = 8): Track[
     // needs its full picture, which the engine path provides.
     const inTransition = new Set(track.transitions.flatMap((x) => [x.clipAId, x.clipBId ?? ""]));
     for (const c of track.clips) {
-      if (compoundIdOfClip(c) && byId.has(compoundIdOfClip(c)!) && isPlainInstance(c) && !inTransition.has(c.id) && !adjusts(c)) {
+      if (compoundIdOfClip(c) && byId.has(compoundIdOfClip(c)!) && isPlainInstance(c) && !inTransition.has(c.id) && !staysWhole(c)) {
         expand(c, 0, new Set(), inner, `${track.id}::`);
       } else {
         kept.push(c);

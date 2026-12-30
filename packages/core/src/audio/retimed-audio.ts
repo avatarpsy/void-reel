@@ -41,16 +41,13 @@ export interface Via {
 
 /** A ramp or a freeze frame: more than one speed for the whole clip. */
 export function hasSpeedChanges(clipId: string): boolean {
-  const data = getSpeedEngine().getClipSpeedData(speedIdOf(clipId));
+  const data = getSpeedEngine().getClipSpeedData(clipId);
   return !!data && (data.keyframes.length > 0 || data.freezeFrames.length > 0);
 }
 
 export function isRetimed(clip: Pick<RetimedClip, "clipId" | "speed" | "reversed" | "via">): boolean {
   return !!clip.via || (clip.speed || 1) !== 1 || !!clip.reversed || hasSpeedChanges(clip.clipId);
 }
-
-/** A clip inside a nested sequence is `sequence::clip`; its speed is the clip's. */
-const speedIdOf = (clipId: string) => clipId.split("::").pop() as string;
 
 /** Playback time inside the clip → seconds into the clip's source span. */
 export function sourceMap({ via, ...clip }: Omit<RetimedClip, "inPoint">): (t: number) => number {
@@ -61,7 +58,7 @@ export function sourceMap({ via, ...clip }: Omit<RetimedClip, "inPoint">): (t: n
     return (t) => own(Math.max(0, Math.min(length, outer(from + t) - start)));
   }
   const engine = getSpeedEngine();
-  const id = speedIdOf(clip.clipId);
+  const id = clip.clipId;
   const fits = () => Math.abs(engine.getEffectiveDuration(id) - clip.duration) < 0.01;
   if (hasSpeedChanges(id) || (engine.getClipSpeedData(id) && fits())) {
     return (t) => engine.getSourceTimeAtPlaybackTime(id, t);
@@ -114,7 +111,7 @@ const cache = new WeakMap<AudioBuffer, Map<string, AudioBuffer>>();
 /** The whole retimed clip, kept per media buffer; for the live scheduler, which
  *  asks again on every tick. */
 export function cachedRetimedAudio(buffer: AudioBuffer, clip: RetimedClip): AudioBuffer {
-  const key = JSON.stringify([clip, getSpeedEngine().getClipSpeedData(speedIdOf(clip.clipId)) ?? null]);
+  const key = JSON.stringify([clip, getSpeedEngine().getClipSpeedData(clip.clipId) ?? null]);
   let byKey = cache.get(buffer);
   if (!byKey) cache.set(buffer, (byKey = new Map()));
   let hit = byKey.get(key);

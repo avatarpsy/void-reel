@@ -37,6 +37,11 @@ export class SpeedEngine {
     this.animationEngine = animationEngine || new AnimationEngine();
   }
   // Speed Control (Requirement 19.1)
+  /** A clip inside a nested sequence is played as `sequence::clip`; its speed is the clip's. */
+  private dataOf(clipId: string): ClipSpeedData | undefined {
+    return this.clipSpeedData.get(clipId.split("::").pop() as string);
+  }
+
   setClipSpeed(clipId: string, speed: number, originalDuration: number): void {
     const clampedSpeed = this.clampSpeed(speed);
     const data = this.getOrCreateSpeedData(clipId, originalDuration);
@@ -45,12 +50,12 @@ export class SpeedEngine {
   }
 
   getClipSpeed(clipId: string): number {
-    const data = this.clipSpeedData.get(clipId);
+    const data = this.dataOf(clipId);
     return data?.baseSpeed ?? 1;
   }
 
   getEffectiveDuration(clipId: string): number {
-    const data = this.clipSpeedData.get(clipId);
+    const data = this.dataOf(clipId);
     if (!data) return 0;
     if (data.keyframes.length > 0) {
       return this.calculateVariableSpeedDuration(data);
@@ -140,7 +145,7 @@ export class SpeedEngine {
   }
 
   isReverse(clipId: string): boolean {
-    const data = this.clipSpeedData.get(clipId);
+    const data = this.dataOf(clipId);
     return data?.reverse ?? false;
   }
 
@@ -213,12 +218,12 @@ export class SpeedEngine {
   }
 
   getSpeedKeyframes(clipId: string): SpeedKeyframe[] {
-    const data = this.clipSpeedData.get(clipId);
+    const data = this.dataOf(clipId);
     return data?.keyframes ?? [];
   }
 
   getSpeedAtTime(clipId: string, sourceTime: number): number {
-    const data = this.clipSpeedData.get(clipId);
+    const data = this.dataOf(clipId);
     if (!data) return 1;
 
     return this.getSpeedAtSourceTime(data, sourceTime);
@@ -299,7 +304,7 @@ export class SpeedEngine {
   }
 
   getFreezeFrames(clipId: string): FreezeFrame[] {
-    const data = this.clipSpeedData.get(clipId);
+    const data = this.dataOf(clipId);
     return data?.freezeFrames ?? [];
   }
 
@@ -307,7 +312,7 @@ export class SpeedEngine {
     clipId: string,
     playbackTime: number,
   ): FreezeFrame | null {
-    const data = this.clipSpeedData.get(clipId);
+    const data = this.dataOf(clipId);
     if (!data) return null;
 
     for (const ff of data.freezeFrames) {
@@ -323,7 +328,7 @@ export class SpeedEngine {
   }
 
   getSourceTimeAtPlaybackTime(clipId: string, playbackTime: number): number {
-    const data = this.clipSpeedData.get(clipId);
+    const data = this.dataOf(clipId);
     if (!data) return playbackTime;
     const freezeFrame = this.getFreezeFrameAtTime(clipId, playbackTime);
     if (freezeFrame) {
@@ -422,7 +427,7 @@ export class SpeedEngine {
   }
 
   getClipSpeedData(clipId: string): ClipSpeedData | undefined {
-    return this.clipSpeedData.get(clipId);
+    return this.dataOf(clipId);
   }
 
   /**

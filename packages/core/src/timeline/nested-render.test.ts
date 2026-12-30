@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import type { Clip, Track } from "../types/timeline";
 import type { Project } from "../types/project";
 import { buildSequenceCompounds } from "./sequence-compounds";
+import { getSpeedEngine } from "../video/speed-engine";
 import { expandCompoundPictures, expandCompoundOverlays, flattenCompoundAudio } from "./flatten-compounds";
 
 /**
@@ -81,6 +82,25 @@ describe("nested picture in realtime playback", () => {
   it("leaves a nest that a master transition blends whole (engine renders it)", () => {
     const tracks = expandCompoundPictures(nested(true));
     expect(tracks.find((t) => t.id === "track-video")!.clips.map((c) => c.id)).toContain("inst-S");
+  });
+
+  it("leaves a nest with a speed of its own whole, and one that cuts into a retimed clip", () => {
+    const p = nested(), edit = (id: string, change: Partial<Clip>, from = p): Project => ({
+      ...from,
+      timeline: { ...from.timeline, tracks: from.timeline.tracks.map((t) => ({ ...t, clips: t.clips.map((c) => c.id === id ? { ...c, ...change } : c) })) },
+      compoundClips: from.compoundClips!.map((c) => ({ ...c, content: { ...c.content, tracks: c.content.tracks.map((t) => ({ ...t, clips: t.clips.map((x) => x.id === id ? { ...x, ...change } : x) })) } })),
+    });
+    const whole = (q: Project) => expandCompoundPictures(q).some((t) => t.clips.some((c) => c.id === "inst-S"));
+    expect([whole(p), whole(edit("inst-S", { speed: 2 })), whole(edit("inst-S", { reversed: true }))]).toEqual([false, true, true]);
+    const fast = edit("a", { speed: 2 });
+    expect([whole(fast), whole(edit("inst-S", { inPoint: 1 }, fast)), whole(edit("inst-S", { inPoint: 1 }))]).toEqual([false, true, false]);
+  });
+
+  it("knows the speed of a clip by the name it has when spread out", () => {
+    const speeds = getSpeedEngine();
+    speeds.setClipSpeed("a", 2, 8);
+    expect(speeds.getSourceTimeAtPlaybackTime("inst-S::a", 1.5)).toBe(3);
+    speeds.removeClip("a");
   });
 
   it("is memoised per edit — same object back while nothing changed", () => {
