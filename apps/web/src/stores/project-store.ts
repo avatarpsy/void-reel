@@ -2797,6 +2797,12 @@ export const useProjectStore = create<ProjectState>()(
       ) => {
         const { project } = get();
 
+        const { rotate3d, perspective } = transformUpdate;
+        const was = get().getTextClip(clipId)?.transform ?? (captureClipEngineState(clipId).graphic as { transform?: Transform } | undefined)?.transform;
+        if (was && ((rotate3d && JSON.stringify(rotate3d) !== JSON.stringify(was.rotate3d)) || (perspective ?? was.perspective) !== was.perspective)) {
+          transformUpdate = { ...transformUpdate, depth: true };
+        }
+
         // Try timeline clips first
         let found = false;
         const newTracks = project.timeline.tracks.map((track) => {

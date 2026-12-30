@@ -234,6 +234,8 @@ export interface Transform {
   readonly fitMode?: FitMode;
   readonly rotate3d?: { x: number; y: number; z: number };
   readonly perspective?: number;
+  /** A title or graphic tilted since perspective is drawn on them. Without it: squeezed only, the look it was saved with. */
+  readonly depth?: boolean;
   readonly transformStyle?: "flat" | "preserve-3d";
   readonly crop?: {
     x: number;

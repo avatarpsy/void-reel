@@ -43,9 +43,9 @@ const ANIMATED: Record<string, (t: Transform, v: number) => Partial<Transform>> 
   "iris.diamond": (_, open) => ({ iris: { shape: "diamond", open } }),
   "iris.star": (_, open) => ({ iris: { shape: "star", open } }),
   perspective: (_, perspective) => ({ perspective }),
-  "rotate3d.x": (t, x) => ({ rotate3d: { y: 0, z: 0, ...t.rotate3d, x } }),
-  "rotate3d.y": (t, y) => ({ rotate3d: { x: 0, z: 0, ...t.rotate3d, y } }),
-  "rotate3d.z": (t, z) => ({ rotate3d: { x: 0, y: 0, ...t.rotate3d, z } }),
+  "rotate3d.x": (t, x) => ({ rotate3d: { y: 0, z: 0, ...t.rotate3d, x }, depth: true }),
+  "rotate3d.y": (t, y) => ({ rotate3d: { x: 0, z: 0, ...t.rotate3d, y }, depth: true }),
+  "rotate3d.z": (t, z) => ({ rotate3d: { x: 0, y: 0, ...t.rotate3d, z }, depth: true }),
 };
 
 /** Every property of a picture that a keyframe moves. */
@@ -286,7 +286,7 @@ export function drawTurned<T extends PictureTransform>(
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate((t.rotation ?? 0) * RAD);
-  drawTilted(ctx, t, box, { x: 1, y: 1 }, (to) => {
+  drawTilted(ctx, t.depth ? t : { ...t, perspective: Infinity }, box, { x: 1, y: 1 }, (to) => {
     to.translate(-x, -y);
     paint(to, flat);
   });

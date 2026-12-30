@@ -142,7 +142,7 @@ const ENTRIES: ClipPropertyDescriptor[] = [
     fromClip: (clip, ctx) => {
       const t = liveClip(clip, ctx).transform;
       if (!t) return null;
-      const { transformStyle: _style, followPath: _follow, ...said } = t;
+      const { transformStyle: _style, followPath: _follow, depth: _depth, ...said } = t;
       return { ...said, ...(t.position ? { position: saidPosition(clip.kind, t.position, ctx) } : {}) };
     },
   },

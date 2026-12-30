@@ -160,3 +160,12 @@ it("a title's move, tilt and look are in the project's own copy too, which undo 
   expect(kept).toEqual(st().getTextClip(title));
   expect(kept.transform.rotate3d).toEqual({ x: 20, y: 0, z: 0 });
 });
+
+it("a title saved with a tilt keeps its look until the tilt itself is changed", async () => {
+  const saved = { ...st().getTextClip(title)!.transform, rotate3d: { x: 0, y: 45, z: 0 }, perspective: 800 };
+  useEngineStore.getState().getTitleEngine()!.updateTextClip(title, { transform: saved });
+  await run("transform", { position: { x: 40, y: 0 }, rotate3d: { y: 45 } }, title);
+  expect(st().getTextClip(title)!.transform.depth).toBeUndefined();
+  st().updateClipRotate3D(title, { x: 0, y: 30, z: 0 });
+  expect(st().getTextClip(title)!.transform.depth).toBe(true);
+});
