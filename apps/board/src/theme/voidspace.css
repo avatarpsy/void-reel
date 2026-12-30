@@ -1798,6 +1798,29 @@ editor-host {
 
    The host is fixed to the viewport and the SVG inside it carries the canvas
    transform, which is the same arrangement BlockSuite gives its own blocks. */
+/* What the agent just changed (ui/agent-touch.ts). 2600ms = TOUCH_MS there. */
+.vs-touches {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+}
+.vs-touch {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 2px solid var(--vs-accent-a);
+  border-radius: 12px;
+  box-shadow: 0 0 18px 2px color-mix(in srgb, var(--vs-accent-a) 55%, transparent), inset 0 0 14px color-mix(in srgb, var(--vs-accent-a) 35%, transparent);
+  background: linear-gradient(100deg, transparent 35%, color-mix(in srgb, var(--vs-accent-a) 26%, transparent) 50%, transparent 65%) 160% 0 / 250% 100% no-repeat;
+  animation: vs-touch-ring 2600ms ease-out both, vs-touch-sweep 1000ms ease-out both;
+}
+@keyframes vs-touch-ring { 0% { opacity: 0.3; } 8%, 70% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes vs-touch-sweep { from { background-position: 160% 0; } to { background-position: -60% 0; } }
+@media (prefers-reduced-motion: reduce) { .vs-touch { animation: none; background: none; } }
+
 .vs-spine {
   position: absolute;
   inset: 0;
