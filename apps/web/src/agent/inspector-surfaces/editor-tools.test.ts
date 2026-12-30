@@ -144,8 +144,18 @@ describe("effects", () => {
   it("names the field and the allowed values", async () => {
     expect((await run("video-effects", { op: "add", effectType: "glow" })).error).toMatch(/effectType/);
     expect((await run("video-effects", { op: "add", effectType: "blur", params: { radius: 999 } })).error).toMatch(/params\.radius/);
-    expect((await run("audio-effects", { op: "add", effect: { type: "noiseReduction" } })).error).toMatch(/effect\.type/);
+    expect((await run("audio-effects", { op: "add", effect: { type: "denoise" } })).error).toMatch(/effect\.type/);
     expect((await run("audio-effects", { op: "add", effect: { type: "eq" } })).error).toMatch(/effect\.params\.bands/);
+  });
+
+  it("an audio effect is one undo, and the same again changes nothing", async () => {
+    const add = { op: "add", effect: { type: "noiseReduction", params: { reduction: 0.6 } } };
+    expect((await run("audio-effects", add)).note).toMatch(/^added/);
+    expect((await run("audio-effects", add)).note).toMatch(/nothing changed/);
+    await useProjectStore.getState().undo();
+    expect(read("audio-effects")).toBeNull();
+    await useProjectStore.getState().redo();
+    expect(read("audio-effects")).toEqual([expect.objectContaining({ type: "noiseReduction", params: { reduction: 0.6 } })]);
   });
 
   it("adding a type twice changes the one there", async () => {

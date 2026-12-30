@@ -59,7 +59,6 @@ export const PANELS: Record<string, string> = {
   MultiCameraPanel: "none: no renderer reads the multicam engine",
   MusicLibraryPanel: "tool:add_library_media",
   NestedSequenceSection: "surface:sequences",
-  NoiseReductionSection: "none: measured, it makes noise and voice alike about 8x louder. Not mounted either",
   ParticleEffectsSection: "none: preview only, not in the export",
   PhotoLayersSection: NOT_MOUNTED,
   PiPSection: "surface:transform",

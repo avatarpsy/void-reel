@@ -601,6 +601,8 @@ export type AudioEffectType =
   | "reverb"
   | "delay"
   | "noiseReduction"
+  | "limiter"
+  | "gate"
   | "fadeIn"
   | "fadeOut";
 /**
@@ -744,7 +746,6 @@ export interface AudioEffectParams {
     attack: number; // 0.001 to 1 seconds
     release: number; // 0.01 to 3 seconds
     knee: number; // 0 to 40 dB
-    makeupGain: number; // 0 to 24 dB
   };
   reverb: {
     roomSize: number; // 0 to 1
@@ -757,13 +758,18 @@ export interface AudioEffectParams {
     time: number; // 0 to 2 seconds
     feedback: number; // 0 to 0.95
     wetLevel: number; // 0 to 1
-    sync: boolean; // Sync to tempo
   };
   noiseReduction: {
-    threshold: number; // -60 to 0 dB
-    reduction: number; // 0 to 1
-    attack: number; // 0 to 100 ms
-    release: number; // 0 to 500 ms
+    reduction: number; // 0 to 1, 1 = up to 24 dB
+  };
+  limiter: {
+    ceiling: number; // -24 to 0 dB
+  };
+  gate: {
+    threshold: number; // -80 to 0 dB
+    reduction: number; // 0 to 80 dB
+    attack: number; // 0.001 to 0.1 seconds
+    release: number; // 0.01 to 2 seconds
   };
   fadeIn: {
     duration: number; // In seconds

@@ -776,6 +776,38 @@ export const useProjectStore = create<ProjectState>()(
     // bypassing undo entirely (executor would silent-no-op text/*).
     const actionExecutor = new ActionExecutor(actionHistory, EXECUTOR_OPTIONS);
 
+    /** Change one clip on the timeline, as one entry in the undo history. */
+    const editClip = (clipId: string, label: string, change: (clip: Clip) => Clip): boolean => {
+      const { project, getClip, actionHistory } = get();
+      const before = getClip(clipId);
+      if (!before) return false;
+      const after = change(before);
+      const now = Date.now();
+      const entry = (state: Clip): Action => ({
+        id: `${clipId}-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`, type: "clip/applyState", timestamp: now,
+        params: { label, clips: [{ clipId, state: structuredClone(state) }], textClips: [] },
+      });
+      actionHistory.push(entry(after), entry(before));
+      set({
+        project: {
+          ...project,
+          timeline: {
+            ...project.timeline,
+            tracks: project.timeline.tracks.map((t) =>
+              t.clips.includes(before) ? { ...t, clips: t.clips.map((c) => (c === before ? after : c)) } : t),
+          },
+          modifiedAt: Date.now(),
+        },
+      });
+      return true;
+    };
+    const editAudioEffect = (clipId: string, effectId: string, label: string, change: (e: Effect) => Effect | null): boolean => {
+      const effects = get().getClip(clipId)?.audioEffects ?? [];
+      if (!effects.some((e) => e.id === effectId)) return false;
+      const next = effects.flatMap((e) => (e.id === effectId ? change(e) ?? [] : e));
+      return editClip(clipId, label, (clip) => ({ ...clip, audioEffects: next }));
+    };
+
     return {
       // Initial state - create empty project (Requirement 1.1)
       project: createEmptyProject(),
@@ -5195,166 +5227,17 @@ export const useProjectStore = create<ProjectState>()(
 
       // Audio effects actions
 
-      /**
-       * Add an audio effect to a clip
-       * Apply audio effects
-       */
-      addAudioEffect: (clipId: string, effect: Effect) => {
-        const { project } = get();
+      addAudioEffect: (clipId: string, effect: Effect) =>
+        editClip(clipId, "Add audio effect", (clip) => ({ ...clip, audioEffects: [...(clip.audioEffects ?? []), effect] })),
 
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const currentAudioEffects = clip.audioEffects || [];
-            const updatedAudioEffects = [...currentAudioEffects, effect];
-            const updatedClip = { ...clip, audioEffects: updatedAudioEffects };
-            const updatedClips = [...track.clips];
-            updatedClips[clipIndex] = updatedClip;
-            const updatedTrack = { ...track, clips: updatedClips };
-            const updatedTracks = project.timeline.tracks.map((t) =>
-              t.id === track.id ? updatedTrack : t,
-            );
-            const updatedProject = {
-              ...project,
-              timeline: { ...project.timeline, tracks: updatedTracks },
-              modifiedAt: Date.now(),
-            };
-            set({ project: updatedProject });
-            return true;
-          }
-        }
-        return false;
-      },
+      updateAudioEffect: (clipId: string, effectId: string, params: Record<string, unknown>) =>
+        editAudioEffect(clipId, effectId, "Change audio effect", (e) => ({ ...e, params: { ...e.params, ...params } })),
 
-      /**
-       * Update an audio effect on a clip
-       * Update audio effect parameters
-       */
-      updateAudioEffect: (
-        clipId: string,
-        effectId: string,
-        params: Record<string, unknown>,
-      ) => {
-        const { project } = get();
+      removeAudioEffect: (clipId: string, effectId: string) =>
+        editAudioEffect(clipId, effectId, "Remove audio effect", () => null),
 
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const audioEffects = clip.audioEffects || [];
-            const effectIndex = audioEffects.findIndex(
-              (e) => e.id === effectId,
-            );
-            if (effectIndex !== -1) {
-              const effect = audioEffects[effectIndex];
-              const updatedEffect = {
-                ...effect,
-                params: { ...effect.params, ...params },
-              };
-              const updatedAudioEffects = [...audioEffects];
-              updatedAudioEffects[effectIndex] = updatedEffect;
-              const updatedClip = {
-                ...clip,
-                audioEffects: updatedAudioEffects,
-              };
-              const updatedClips = [...track.clips];
-              updatedClips[clipIndex] = updatedClip;
-              const updatedTrack = { ...track, clips: updatedClips };
-              const updatedTracks = project.timeline.tracks.map((t) =>
-                t.id === track.id ? updatedTrack : t,
-              );
-              const updatedProject = {
-                ...project,
-                timeline: { ...project.timeline, tracks: updatedTracks },
-                modifiedAt: Date.now(),
-              };
-              set({ project: updatedProject });
-              return true;
-            }
-          }
-        }
-        return false;
-      },
-
-      /**
-       * Remove an audio effect from a clip
-       */
-      removeAudioEffect: (clipId: string, effectId: string) => {
-        const { project } = get();
-
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const audioEffects = clip.audioEffects || [];
-            const updatedAudioEffects = audioEffects.filter(
-              (e) => e.id !== effectId,
-            );
-            const updatedClip = { ...clip, audioEffects: updatedAudioEffects };
-            const updatedClips = [...track.clips];
-            updatedClips[clipIndex] = updatedClip;
-            const updatedTrack = { ...track, clips: updatedClips };
-            const updatedTracks = project.timeline.tracks.map((t) =>
-              t.id === track.id ? updatedTrack : t,
-            );
-            const updatedProject = {
-              ...project,
-              timeline: { ...project.timeline, tracks: updatedTracks },
-              modifiedAt: Date.now(),
-            };
-            set({ project: updatedProject });
-            return true;
-          }
-        }
-        return false;
-      },
-
-      /**
-       * Toggle an audio effect's enabled state
-       */
-      toggleAudioEffect: (
-        clipId: string,
-        effectId: string,
-        enabled: boolean,
-      ) => {
-        const { project } = get();
-
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const audioEffects = clip.audioEffects || [];
-            const effectIndex = audioEffects.findIndex(
-              (e) => e.id === effectId,
-            );
-            if (effectIndex !== -1) {
-              const effect = audioEffects[effectIndex];
-              const updatedEffect = { ...effect, enabled };
-              const updatedAudioEffects = [...audioEffects];
-              updatedAudioEffects[effectIndex] = updatedEffect;
-              const updatedClip = {
-                ...clip,
-                audioEffects: updatedAudioEffects,
-              };
-              const updatedClips = [...track.clips];
-              updatedClips[clipIndex] = updatedClip;
-              const updatedTrack = { ...track, clips: updatedClips };
-              const updatedTracks = project.timeline.tracks.map((t) =>
-                t.id === track.id ? updatedTrack : t,
-              );
-              const updatedProject = {
-                ...project,
-                timeline: { ...project.timeline, tracks: updatedTracks },
-                modifiedAt: Date.now(),
-              };
-              set({ project: updatedProject });
-              return true;
-            }
-          }
-        }
-        return false;
-      },
+      toggleAudioEffect: (clipId: string, effectId: string, enabled: boolean) =>
+        editAudioEffect(clipId, effectId, enabled ? "Audio effect on" : "Audio effect off", (e) => ({ ...e, enabled })),
 
       /**
        * Get all audio effects for a clip
@@ -5375,31 +5258,8 @@ export const useProjectStore = create<ProjectState>()(
        * Update keyframes for a clip
        * Keyframe animation support
        */
-      updateClipKeyframes: (clipId: string, keyframes: Keyframe[]) => {
-        const { project } = get();
-
-        for (const track of project.timeline.tracks) {
-          const clipIndex = track.clips.findIndex((c) => c.id === clipId);
-          if (clipIndex !== -1) {
-            const clip = track.clips[clipIndex];
-            const updatedClip = { ...clip, keyframes };
-            const updatedClips = [...track.clips];
-            updatedClips[clipIndex] = updatedClip;
-            const updatedTrack = { ...track, clips: updatedClips };
-            const updatedTracks = project.timeline.tracks.map((t) =>
-              t.id === track.id ? updatedTrack : t,
-            );
-            const updatedProject = {
-              ...project,
-              timeline: { ...project.timeline, tracks: updatedTracks },
-              modifiedAt: Date.now(),
-            };
-            set({ project: updatedProject });
-            return true;
-          }
-        }
-        return false;
-      },
+      updateClipKeyframes: (clipId: string, keyframes: Keyframe[]) =>
+        editClip(clipId, "Edit keyframes", (clip) => ({ ...clip, keyframes })),
     };
   }),
 );

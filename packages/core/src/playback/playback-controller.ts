@@ -22,6 +22,9 @@ import {
   initializeRealtimeAudioGraph,
   type AudioClipSchedule,
 } from "../audio/realtime-audio-graph";
+import { activeAudioEffects, playableAudio } from "../audio/audio-effects-engine";
+import { clipLevels, clipPan } from "../audio/clip-levels";
+import { masterVolumeOf } from "../audio/master-bus";
 import { getHostMediaFetcher, getHostMediaSource, rewriteToProxy } from "../utils/cors-proxy";
 import { flattenCompoundAudio } from "../timeline/flatten-compounds";
 
@@ -575,38 +578,10 @@ export class PlaybackController {
   private setupTracksInAudioGraph(): void {
     if (!this.project) return;
 
-    const hasSoloTracks = this.project.timeline.tracks.some((t) => t.solo);
-
-    for (const track of this.project.timeline.tracks) {
-      if (track.type !== "audio" && track.type !== "video") continue;
-
-      /**
-       * THE CHANNEL FADER, FROM THE PROJECT.
-       *
-       * This used to hard-code unity and centre, because `Track` had no volume
-       * or pan to read: the AudioMixer wrote to React state and straight into
-       * the live graph, so a fader move was audible in the preview, absent from
-       * the saved project and absent from the export. `Track.volume`/`Track.pan`
-       * now carry it, written through `track/volume` / `track/pan` so the move
-       * is undoable like every other edit.
-       *
-       * `?? 1` / `?? 0` is not defensive noise — every project written before
-       * those fields existed has neither, and a missing fader has to keep
-       * meaning "unity, centre" rather than "silent, hard left".
-       */
-      this.realtimeAudioGraph.createTrack({
-        trackId: track.id,
-        volume: track.volume ?? 1.0,
-        pan: track.pan ?? 0,
-        muted: track.muted,
-        solo: track.solo,
-        effects: [],
-      });
-
-      if (hasSoloTracks) {
-        this.realtimeAudioGraph.setTrackSolo(track.id, track.solo);
-      }
-    }
+    this.realtimeAudioGraph.syncMix(
+      this.project.timeline.tracks.filter((t) => t.type === "audio" || t.type === "video"),
+      masterVolumeOf(this.project),
+    );
   }
 
   private getAudioClipsAtTime(time: number): AudioClipSchedule[] {
@@ -649,41 +624,13 @@ export class PlaybackController {
         schedules.push({
           clipId: clip.id,
           trackId: track.id,
-          audioBuffer: cachedBuffer,
+          audioBuffer: playableAudio(clip.id, cachedBuffer, activeAudioEffects(clip)),
           startTime: clip.startTime,
           endTime: clipEnd,
           mediaOffset: clip.inPoint,
-          // Muted means silent, as in the export and the web preview: zero
-          // gain and no volume line (a curve would replace the gain).
-          volume: clip.muted ? 0 : clip.volume,
-          pan: (clip as { pan?: number }).pan ?? 0,
-          effects: clip.audioEffects || [],
+          pan: clipPan(clip),
           speed: clip.speed ?? 1,
-          /**
-           * ── THE PREVIEW HAS TO BE THE MIX, OR IT IS A LIE ─────────────────
-           *
-           * `AudioClipSchedule` has carried `automationVolume`, `fadeIn` and
-           * `fadeOut` all along and the realtime graph schedules a real gain
-           * envelope from them. This builder simply never filled them, so the
-           * preview played the flat `clip.volume` and nothing else: every fade
-           * the user drew, every duck the agent applied, and every volume line
-           * in the Inspector was inaudible HERE while being present in the
-           * project and applied by the export engine.
-           *
-           * That makes the preview a different mix from the file, which is the
-           * one thing a preview must never be — you cannot judge a mix you
-           * cannot hear, and you certainly cannot correct one.
-           *
-           * Same shape as `audio-engine.ts` builds for export, deliberately:
-           * native "volume" keyframes, finite values only, in time order.
-           */
-          automationVolume: clip.muted ? [] : (clip.keyframes ?? [])
-            .filter((k) => k.property === "volume"
-              && typeof k.value === "number" && Number.isFinite(k.value as number))
-            .map((k) => ({ time: k.time, value: k.value as number }))
-            .sort((a, b) => a.time - b.time),
-          fadeIn: clip.fade?.fadeIn,
-          fadeOut: clip.fade?.fadeOut,
+          ...clipLevels(clip),
         });
       }
     }

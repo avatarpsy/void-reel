@@ -30,25 +30,6 @@ export {
   type WaveformProgressCallback,
 } from "./media-bridge";
 
-export {
-  AudioBridge,
-  getAudioBridge,
-  initializeAudioBridge,
-  disposeAudioBridge,
-  clampVolume,
-  clampPan,
-  applyVolume,
-  calculatePanGains,
-  applyPan,
-  interpolateVolume,
-  interpolatePan,
-  getClipVolumeAtTime,
-  getClipPanAtTime,
-  VOLUME_MIN,
-  VOLUME_MAX,
-  PAN_MIN,
-  PAN_MAX,
-} from "./audio-bridge";
 
 export {
   EffectsBridge,
@@ -63,34 +44,6 @@ export {
   type SerializedColorGrading,
 } from "./effects-bridge";
 
-export {
-  AudioBridgeEffects,
-  getAudioBridgeEffects,
-  initializeAudioBridgeEffects,
-  disposeAudioBridgeEffects,
-  createEQEffect,
-  createCompressorEffect,
-  createReverbEffect,
-  createDelayEffect,
-  createNoiseReductionEffect,
-  validateEQBand,
-  validateCompressor,
-  validateReverb,
-  validateDelay,
-  validateNoiseReduction,
-  DEFAULT_EQ_BANDS,
-  DEFAULT_COMPRESSOR,
-  DEFAULT_REVERB,
-  DEFAULT_DELAY,
-  DEFAULT_NOISE_REDUCTION,
-  type EQBandConfig,
-  type CompressorConfig,
-  type ReverbConfig,
-  type DelayConfig,
-  type NoiseReductionConfig,
-  type NoiseProfileData,
-  type AudioEffectResult,
-} from "./audio-bridge-effects";
 
 export {
   TextBridge,

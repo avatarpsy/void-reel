@@ -18,6 +18,7 @@ import {
 } from "./types";
 import { VideoEngine, getVideoEngine } from "../video/video-engine";
 import { AudioEngine, getAudioEngine } from "../audio/audio-engine";
+import { renderMaster } from "../audio/master-bus";
 import { titleEngine } from "../text/title-engine";
 import { graphicsEngine } from "../graphics/graphics-engine";
 import { UpscalingEngine, getUpscalingEngine } from "../video/upscaling";
@@ -28,7 +29,6 @@ import { getWavEncoder } from "../wasm/wav";
 import { machineH264 } from "./h264-profile";
 
 export class ExportEngine {
-  private static readonly AUDIO_EXPORT_CHUNK_DURATION_SECONDS = 15;
   private mediabunny: typeof import("mediabunny") | null = null;
   private initialized = false;
   private videoEngine: VideoEngine | null = null;
@@ -694,7 +694,7 @@ export class ExportEngine {
 
     try {
       yield this.createProgress("preparing", 0, 1, 0, 0);
-      const audioBuffer = await this.renderTimelineAudio(project);
+      const audioBuffer = await this.renderWholeMix(project);
 
       if (!audioBuffer) {
         throw this.createError(
@@ -1158,62 +1158,30 @@ export class ExportEngine {
     }
   }
 
-  private async renderTimelineAudio(
-    project: Project,
-    startTime: number = 0,
-    duration?: number,
-  ): Promise<AudioBuffer | null> {
-    const { timeline } = project;
-
-    const hasAudio = timeline.tracks.some(
+  /** Seconds of sound to render, 0 when no track can sound. */
+  private soundDuration(project: Project): number {
+    const canSound = project.timeline.tracks.some(
       (track) =>
         (track.type === "audio" || track.type === "video") &&
         !track.muted &&
         track.clips.length > 0,
     );
+    return canSound ? this.calculateTimelineDuration(project.timeline) : 0;
+  }
 
-    if (!hasAudio) {
-      return null;
-    }
-
-    const timelineDuration = this.calculateTimelineDuration(timeline);
-    if (timelineDuration <= 0) {
-      return null;
-    }
-
-    const renderDuration = Math.max(
-      0,
-      Math.min(duration ?? timelineDuration, timelineDuration - startTime),
-    );
-    if (renderDuration <= 0) {
-      return null;
-    }
-
-    const rendered = await this.audioEngine!.renderAudio(
-      project,
-      startTime,
-      renderDuration,
-    );
-
-    return rendered.buffer;
+  /** The finished mix in one buffer, null when nothing can sound. */
+  private async renderWholeMix(project: Project): Promise<AudioBuffer | null> {
+    const duration = this.soundDuration(project);
+    for await (const whole of renderMaster(this.audioEngine!, project, duration, duration)) return whole;
+    return null;
   }
 
   private async encodeTimelineAudioToSource(
     project: Project,
     audioSource: InstanceType<typeof import("mediabunny").AudioBufferSource>,
   ): Promise<void> {
-    const timelineDuration = this.calculateTimelineDuration(project.timeline);
-    if (timelineDuration <= 0) {
-      return;
-    }
-
-    const chunkDuration = ExportEngine.AUDIO_EXPORT_CHUNK_DURATION_SECONDS;
-
-    for (
-      let startTime = 0;
-      startTime < timelineDuration;
-      startTime += chunkDuration
-    ) {
+    const duration = this.soundDuration(project);
+    for await (const piece of renderMaster(this.audioEngine!, project, duration)) {
       if (this.abortController?.signal.aborted) {
         throw this.createError(
           "CANCELLED",
@@ -1221,22 +1189,7 @@ export class ExportEngine {
           "encoding",
         );
       }
-
-      const currentChunkDuration = Math.min(
-        chunkDuration,
-        timelineDuration - startTime,
-      );
-      const audioBuffer = await this.renderTimelineAudio(
-        project,
-        startTime,
-        currentChunkDuration,
-      );
-
-      if (!audioBuffer) {
-        continue;
-      }
-
-      await audioSource.add(audioBuffer);
+      await audioSource.add(piece);
 
       // Yield between chunks so the browser can reclaim the previous buffer
       // before the next long-running render starts.
