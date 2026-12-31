@@ -21,6 +21,7 @@ export {
   initializeExportEngine,
   downloadBlob,
 } from "./export/export-engine";
+export type { FilmAnswer, FilmClip, FilmPicture, FilmPlan } from "./export/film-plan";
 
 export type {
   VideoExportSettings,

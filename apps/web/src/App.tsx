@@ -28,6 +28,7 @@ import { ensureWhisperModel } from "./services/teleprompter-asr";
 import { isRenderOnly } from "./services/render-only";
 import { isPhoneOrTablet } from "./services/device-class";
 import { exportKbps, openExportFile } from "./services/export-file";
+import { filmFor, urlOfMedia } from "./services/film-for-phone";
 import { localCopyIsNewest, shouldTakeNewerSave } from "./services/saved-cut";
 import { inSequence, sequenceOfClip } from "./services/sequence-context";
 import { SOCIAL_MEDIA_PRESETS, getSpeedEngine, getMediaEngine, captionOwnerId, reconcileFreshSequences, compoundIdOfClip, type MediaMetadata, type SocialMediaCategory } from "@openreel/core";
@@ -3807,6 +3808,18 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 quality: 85,
                 ...(msg.settings || {}),
               };
+              // A phone that can make the file by itself, also while its app is in the background, asks for the video
+              // written down (`film`). One it cannot draw is made here, like every other.
+              if (msg.film === true && settings.format === "mp4") {
+                const film = await filmFor(engine, proj, settings, urlOfMedia, postPhase).catch((err) => {
+                  console.warn("[voidspace:export] no film plan:", err);
+                  return null;
+                });
+                if (film) {
+                  reply({ type: "voidspace:export-done", requestId: msg.requestId, film, durationSec: film.plan.duration, width: settings.width, height: settings.height });
+                  break;
+                }
+              }
               const mimeType = settings.format === "webm" ? "video/webm"
                 : settings.format === "mov"  ? "video/quicktime"
                 : "video/mp4";

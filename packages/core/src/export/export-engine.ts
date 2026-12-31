@@ -1238,6 +1238,11 @@ export class ExportEngine {
     return canSound ? this.calculateTimelineDuration(project.timeline) : 0;
   }
 
+  /** Does this video have sound at all? */
+  hasSound(project: Project): boolean {
+    return this.soundDuration(project) > 0;
+  }
+
   /** The finished mix in one buffer, null when nothing can sound. */
   private async renderWholeMix(project: Project): Promise<AudioBuffer | null> {
     const duration = this.soundDuration(project);
