@@ -370,6 +370,13 @@ export class TitleEngine {
       const wide = ctx.measureText(line).width;
       const left = style.textAlign === "left" ? 0 : style.textAlign === "right" ? -wide : -wide / 2;
       ctx.fillStyle = style.backgroundColor;
+      if (style.boxRadius) {
+        const pad = style.fontSize * 0.42, tall = Math.max(lineHeight, style.fontSize * 1.46);
+        ctx.beginPath();
+        ctx.roundRect(left - pad, y - tall / 2, wide + pad * 2, tall, style.fontSize * style.boxRadius);
+        ctx.fill();
+        return;
+      }
       ctx.fillRect(left - 10, y - lineHeight / 2, wide + 20, lineHeight);
     };
 
@@ -436,6 +443,8 @@ export class TitleEngine {
         centerY: startY,
         canvasWidth: width,
         backgroundColor: style.backgroundColor,
+        boxRadius: style.boxRadius,
+        evenShadow: style.evenShadow,
         animationStyle: clip.captionAnimation,
         wrap: clip.captionWrap,
         rowsUp: clip.transform.position.y > 0.5,

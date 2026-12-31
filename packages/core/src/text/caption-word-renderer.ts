@@ -33,6 +33,10 @@ export interface CaptionWordDrawOptions {
   canvasWidth?: number;
   /** Caption background box colour; skipped when absent or "transparent". */
   backgroundColor?: string;
+  /** Round corners of that box, as a share of the font size. */
+  boxRadius?: number;
+  /** Every word over every shadow, so none darkens the word beside it. */
+  evenShadow?: boolean;
   /** Which kinetic animation to draw (default "word-highlight"). */
   animationStyle?: CaptionAnimationStyle;
   /** Too wide for one line: two lines at this size, not one smaller line. */
@@ -136,15 +140,32 @@ export function renderCaptionWordHighlight(
   try {
   if (fit !== 1) ctx.scale(fit, fit);
 
+  const middleOf = (row: number) => opts.centerY
+    + (row - (opts.rowsUp ? rows.length - 1 : (rows.length - 1) / 2)) * opts.fontSize * 1.2;
+  const boxed = !!opts.backgroundColor && opts.backgroundColor !== "transparent";
+  if (boxed && opts.boxRadius) {
+    // One shape for both lines: two see-through boxes would show a dark seam where they meet.
+    const padX = opts.fontSize * 0.42, boxH = opts.fontSize * 1.46;
+    ctx.fillStyle = opts.backgroundColor!;
+    ctx.beginPath();
+    rows.forEach(([from, to], row) => {
+      const w = widthOf(from, to) + padX * 2;
+      ctx.roundRect(-w / 2, middleOf(row) - boxH / 2, w, boxH, opts.fontSize * opts.boxRadius!);
+    });
+    ctx.fill();
+  }
+
+  // Twice when the shadows must stay under every word: all of it, then the words again without a shadow.
+  for (const again of opts.evenShadow ? [false, true] : [false]) {
+  if (again) ctx.shadowColor = "transparent";
   rows.forEach(([from, to], row) => {
   const totalWidth = widthOf(from, to);
-  const centerY = opts.centerY
-    + (row - (opts.rowsUp ? rows.length - 1 : (rows.length - 1) / 2)) * opts.fontSize * 1.2;
+  const centerY = middleOf(row);
 
-  if (opts.backgroundColor && opts.backgroundColor !== "transparent") {
+  if (boxed && !opts.boxRadius && !again) {
     const padX = opts.fontSize * 0.3;
     const boxH = opts.fontSize * 1.3;
-    ctx.fillStyle = opts.backgroundColor;
+    ctx.fillStyle = opts.backgroundColor!;
     ctx.fillRect(
       -totalWidth / 2 - padX,
       centerY - boxH / 2,
@@ -162,7 +183,7 @@ export function renderCaptionWordHighlight(
         ? null
         : segmentColor(seg, opts.color, opts.highlightColor);
 
-    if (color !== null && seg.opacity > 0) {
+    if (color !== null && (again ? seg.opacity >= 1 : seg.opacity > 0)) {
       ctx.save();
       ctx.globalAlpha = seg.opacity;
       ctx.translate(x + w / 2, centerY + seg.offsetY);
@@ -187,6 +208,7 @@ export function renderCaptionWordHighlight(
     x += w + gap;
   }
   });
+  }
 
   } finally {
     ctx.restore();

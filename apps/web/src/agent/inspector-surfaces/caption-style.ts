@@ -117,7 +117,7 @@ const schema = {
     },
   },
   additionalProperties: false,
-  examples: [{ fontSizePct: 6, captionHighlightColor: "#7FD4FF", placement: "lower-third" }],
+  examples: [{ preset: "clean" }, { fontSizePct: 6, captionHighlightColor: "#7FD4FF", placement: "lower-third" }],
 } as const;
 
 type Config = Partial<Record<(typeof STYLE_KEYS)[number], unknown>> & {
@@ -240,6 +240,7 @@ export const surface: InspectorSurface<Config> = {
     // ── Kinetic fields ──
     const fields: Record<string, unknown> = {};
     if (highlightColor) fields.captionHighlightColor = highlightColor;
+    if (preset) fields.captionHighlight = !preset.still;
     if (cfg.captionHighlightColor !== undefined) fields.captionHighlightColor = cfg.captionHighlightColor;
     if (cfg.captionHighlight !== undefined) fields.captionHighlight = cfg.captionHighlight;
     if (cfg.captionAnimation !== undefined) fields.captionAnimation = cfg.captionAnimation;

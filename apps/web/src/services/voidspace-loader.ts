@@ -2359,6 +2359,7 @@ export async function loadSceneListAsProject(
         ? {
             captionWords: words,
             captionHighlight: true,
+            ...(captionLook.id === "older" ? {} : { captionWrap: true }),
             captionHighlightColor: captionLook.highlight,
             captionAnimation: "word-highlight" as const,
           }

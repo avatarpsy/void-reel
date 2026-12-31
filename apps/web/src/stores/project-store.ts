@@ -1,3 +1,5 @@
+import { DEFAULT_CAPTION_LOOK } from "../components/editor/inspector/caption-presets";
+import { captionLookOf } from "../services/caption-look";
 import { create } from "zustand";
 import { canvasBlob } from "@openreel/core";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -3769,31 +3771,18 @@ export const useProjectStore = create<ProjectState>()(
 
         const duration = subtitle.endTime - subtitle.startTime;
 
-        // Produce the SAME viral caption look the avatar pipeline
-        // (voidspace-loader) makes: large (proportional to comp height), bold
-        // Anton, outlined + shadowed, with kinetic word-pop.
-        const compHeight = get().project.settings?.height || 1080;
-        const fontSize = Math.round(compHeight * 0.072);
-        const viralStyle: Partial<TextStyle> = {
-          fontFamily: "Anton",
-          fontSize,
-          fontWeight: "bold",
-          color: "#FFFFFF",
-          textAlign: "center",
-          strokeColor: "#000000",
-          strokeWidth: Math.max(4, Math.round(fontSize * 0.09)),
-          shadowColor: "rgba(0,0,0,0.9)",
-          shadowBlur: Math.round(fontSize * 0.18),
-          shadowOffsetX: 0,
-          shadowOffsetY: Math.round(fontSize * 0.06),
-        };
+        // Like the captions this video already has, else the look a new video gets.
+        const titles = useEngineStore.getState().getTitleEngine();
+        const beside = titles?.getAllTextClips().find((c) => c.trackId === captionsTrack!.id);
+        const look = captionLookOf({ video_route: { caption_style: { look: DEFAULT_CAPTION_LOOK } } }, get().project.settings?.height || 1080);
+        const captionStyle: Partial<TextStyle> = beside?.style ?? look.style;
 
         const created = createTextClip(
           captionsTrack.id,
           subtitle.startTime,
           subtitle.text,
           duration,
-          viralStyle,
+          captionStyle,
         );
 
         if (created && createdTrack) {
@@ -3813,12 +3802,13 @@ export const useProjectStore = create<ProjectState>()(
             }));
           const titleEngine = useEngineStore.getState().getTitleEngine();
           titleEngine?.updateTextClip(created.id, {
-            transform: { position: { x: 0.5, y: 0.85 } },
+            transform: { position: beside?.transform.position ?? { x: 0.5, y: look.y } },
+            ...(beside ? { captionWrap: beside.captionWrap } : { captionWrap: true }),
             ...(clipWords.length > 0
               ? {
                   captionWords: clipWords,
                   captionHighlight: subtitle.animationStyle !== "none",
-                  captionHighlightColor: "#FFE600",
+                  captionHighlightColor: beside?.captionHighlightColor ?? look.highlight,
                   captionAnimation: subtitle.animationStyle ?? "word-highlight",
                 }
               : {}),

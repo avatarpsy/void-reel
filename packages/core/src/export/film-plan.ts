@@ -55,6 +55,8 @@ export type FilmAnswer =
   | { ok: false; why: string };
 
 export interface FilmHelp {
+  /** How long the export makes it, seconds. */
+  duration: number;
   /** The clip as the export draws it at a moment. */
   poseOf: (clip: Clip, time: number, settings: Project["settings"]) => { pose: Transform; sourceTime: number };
   /** The upright size of a file's picture. */
@@ -181,7 +183,7 @@ async function write(project: Project, help: FilmHelp, bitrate?: number): Promis
   const { settings } = project;
   const W = settings.width, H = settings.height, fps = settings.frameRate || 30;
   if (W % 2 || H % 2) refuse("an odd size");
-  const total = Math.ceil(timeline.duration * fps - NEAR);
+  const total = Math.ceil(help.duration * fps);
   if (!(total > 0)) refuse("an empty video");
   const seen = timeline.tracks.filter((t) => !t.hidden);
   const over = new Set(seen.filter(isOverlay).map((t) => t.id));

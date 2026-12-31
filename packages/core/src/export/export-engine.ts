@@ -28,6 +28,7 @@ import { rewriteToProxy } from "../utils/cors-proxy";
 import { yieldToEventLoop } from "../utils/yield";
 import { getWavEncoder } from "../wasm/wav";
 import { machineH264 } from "./h264-profile";
+import { filmPlanOf, type FilmAnswer } from "./film-plan";
 import { labelRange } from "./h264-range";
 
 export class ExportEngine {
@@ -694,6 +695,34 @@ export class ExportEngine {
       this.exportWorker.terminate();
       this.exportWorker = null;
     }
+  }
+
+  /** The video written down for a phone to make by itself, or what in it a phone cannot draw. Its sound is `exportAudio`. */
+  async planFilm(project: Project, help: { graded?: (clipId: string) => boolean; stopped?: () => boolean; bitrate?: number } = {}): Promise<FilmAnswer> {
+    if (!this.initialized) await this.initialize();
+    const engine = this.videoEngine!;
+    const sizeOf = async (item: Project["mediaLibrary"]["items"][number]) => {
+      if (!item.blob) return null;
+      if (item.type === "image") {
+        const picture = await createImageBitmap(item.blob).catch(() => null);
+        const size = picture && { width: picture.width, height: picture.height };
+        picture?.close();
+        return size;
+      }
+      const { Input, ALL_FORMATS, BlobSource } = this.mediabunny!;
+      const input = new Input({ source: new BlobSource(item.blob), formats: ALL_FORMATS });
+      try {
+        const track = await input.getPrimaryVideoTrack();
+        return track && { width: track.displayWidth, height: track.displayHeight };
+      } finally {
+        input[Symbol.dispose]?.();
+      }
+    };
+    return filmPlanOf(project, {
+      ...help, sizeOf, duration: this.calculateTimelineDuration(project.timeline), overlays: engine.overlaysOf(project),
+      poseOf: (clip, time, settings) => engine.poseOf(clip, time, settings),
+      overlayAt: (p, time) => engine.overlayAt(p, time),
+    }, help.bitrate);
   }
 
   async *exportAudio(

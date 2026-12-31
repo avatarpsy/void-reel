@@ -33,7 +33,12 @@ const SOFT = {
   shadowBlur: 24,
   shadowOffsetX: 0,
   shadowOffsetY: 3,
+  evenShadow: true,
+  boxRadius: 0,
 } as const;
+
+/** The older looks are drawn as they always were, also on a caption that had a newer one. */
+const AS_BEFORE = { evenShadow: false, boxRadius: 0 } as const;
 
 /** What a video gets when nobody has said otherwise. */
 export const DEFAULT_CAPTION_LOOK = "clean";
@@ -53,7 +58,7 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
   },
   {
     id: "boxed", name: "Boxed", heightRatio: 0.042, positionY: 0.72, strokeRatio: 0, highlightColor: "#FFD84D",
-    style: { ...SOFT, fontFamily: "DM Sans", fontWeight: 600, backgroundColor: "rgba(12,14,18,0.78)", shadowColor: "transparent", shadowBlur: 0, shadowOffsetY: 0 },
+    style: { ...SOFT, fontFamily: "DM Sans", fontWeight: 600, backgroundColor: "rgba(12,14,18,0.78)", boxRadius: 0.32, shadowColor: "transparent", shadowBlur: 0, shadowOffsetY: 0 },
   },
   {
     id: "quiet", name: "Quiet", heightRatio: 0.034, positionY: 0.76, strokeRatio: 0, highlightColor: "#FFFFFF", still: true,
@@ -68,6 +73,7 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     strokeRatio: 0.09,
     highlightColor: "#FFE600",
     style: {
+      ...AS_BEFORE,
       fontFamily: "Anton",
       fontWeight: "normal" as FontWeight,
       color: "#FFFFFF",
@@ -89,6 +95,7 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     strokeRatio: 0,
     highlightColor: "#FFE600",
     style: {
+      ...AS_BEFORE,
       fontFamily: "Archivo Black",
       fontWeight: "bold" as FontWeight,
       color: "#FFFFFF",
@@ -112,6 +119,7 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     // A red light enough to read on dark footage; the outline holds it on bright.
     highlightColor: "#FF7A66",
     style: {
+      ...AS_BEFORE,
       fontFamily: "Bebas Neue",
       fontWeight: "normal" as FontWeight,
       color: "#FFFFFF",
@@ -134,6 +142,7 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     strokeRatio: 0.1,
     highlightColor: "#FFE600",
     style: {
+      ...AS_BEFORE,
       fontFamily: "Inter",
       fontWeight: "bold" as FontWeight,
       color: "#FFFFFF",

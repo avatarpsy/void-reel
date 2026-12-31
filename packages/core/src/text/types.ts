@@ -61,6 +61,10 @@ export interface TextStyle {
   readonly fontStyle: "normal" | "italic";
   readonly color: string;
   readonly backgroundColor?: string;
+  /** Round corners of the box, as a share of the font size. */
+  readonly boxRadius?: number;
+  /** A caption's words are drawn over every shadow, so none darkens the word beside it. */
+  readonly evenShadow?: boolean;
   readonly strokeColor?: string;
   readonly strokeWidth?: number;
   readonly shadowColor?: string;
