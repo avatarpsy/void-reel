@@ -587,6 +587,7 @@ export class VideoEngine {
     time: number,
     targetWidth?: number,
     targetHeight?: number,
+    ground: string | null = "#000000",
   ): Promise<RenderedFrame> {
     this.ensureInitialized();
 
@@ -616,8 +617,10 @@ export class VideoEngine {
     const ctx = this.compositeCtx!;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(0, 0, width, height);
+    if (ground) {
+      ctx.fillStyle = ground;
+      ctx.fillRect(0, 0, width, height);
+    } else ctx.clearRect(0, 0, width, height);
 
     const blended = new Set<string>();
     for (const { track, subject } of paintOrder(timeline.tracks, time)) {
@@ -815,6 +818,43 @@ export class VideoEngine {
       };
     }
     return { ...t, opacity: t.opacity * blendOpacityOf(clip) };
+  }
+
+  /** Where a clip is and which moment of its file it shows, as the export draws it, for a film plan. */
+  poseOf(clip: Clip, time: number, settings: Project["settings"]): { pose: Transform; sourceTime: number } {
+    const info = this.createClipRenderInfo(clip, time);
+    return { pose: this.poseAt(clip, info, time, settings), sourceTime: info.sourceTime };
+  }
+
+  /** The titles and graphics that are not in a project of their own, as the export reads them. */
+  overlaysOf(project: Project): { text: readonly TextClip[]; other: readonly (ShapeClip | import("../graphics/types").SVGClip | import("../graphics/types").StickerClip)[] } {
+    const own = ownOverlays(project);
+    return own
+      ? { text: own.textClips ?? [], other: [...(own.shapeClips ?? []), ...(own.svgClips ?? []), ...(own.stickerClips ?? [])] }
+      : { text: titleEngine.getAllTextClips(), other: [...graphicsEngine.getAllShapeClips(), ...graphicsEngine.getAllSVGClips(), ...graphicsEngine.getAllStickerClips()] };
+  }
+
+  /** The titles and graphics alone at a moment, on nothing, cut to what is painted. */
+  async overlayAt(project: Project, time: number): Promise<{ blob: Blob; x: number; y: number; width: number; height: number } | null> {
+    const tracks = project.timeline.tracks.filter((t) => t.type === "text" || t.type === "graphics");
+    const { width, height } = project.settings;
+    const { image } = await this.renderFrame({ ...project, timeline: { ...project.timeline, tracks } }, time, width, height, null);
+    const whole = new OffscreenCanvas(width, height), ctx = whole.getContext("2d", { willReadFrequently: true })!;
+    ctx.drawImage(image, 0, 0);
+    image.close();
+    const px = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
+    let top = -1, bottom = -1, left = width, right = -1;
+    for (let y = 0, i = 0; y < height; y++) for (let x = 0; x < width; x++, i++) if (px[i] >>> 24) {
+      if (top < 0) top = y;
+      bottom = y;
+      if (x < left) left = x;
+      if (x > right) right = x;
+    }
+    if (right < 0) return null;
+    const box = { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
+    const cut = new OffscreenCanvas(box.width, box.height);
+    cut.getContext("2d")!.drawImage(whole, -box.x, -box.y);
+    return { ...box, blob: await cut.convertToBlob({ type: "image/png" }) };
   }
 
   /** The clip's picture as it stands on the frame, for a transition to blend.
