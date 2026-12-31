@@ -35,6 +35,8 @@ export interface TextClip {
   readonly captionHighlightColor?: string;
   /** Which kinetic animation to draw (default "word-highlight"). */
   readonly captionAnimation?: CaptionAnimationStyle;
+  /** A phrase too long for its size takes two lines instead of being drawn smaller. Set when a size is asked for. */
+  readonly captionWrap?: boolean;
   /**
    * The media clip this caption belongs to (its narration or scene clip).
    * Removing that clip removes this caption; moving or trimming it carries the

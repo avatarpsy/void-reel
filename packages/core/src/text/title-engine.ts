@@ -46,6 +46,7 @@ export interface UpdateTextClipOptions {
   captionHighlight?: boolean;
   captionHighlightColor?: string;
   captionAnimation?: CaptionAnimationStyle;
+  captionWrap?: boolean;
 }
 
 export class TitleEngine {
@@ -143,6 +144,7 @@ export class TitleEngine {
       captionHighlightColor:
         updates.captionHighlightColor ?? existing.captionHighlightColor,
       captionAnimation: updates.captionAnimation ?? existing.captionAnimation,
+      captionWrap: updates.captionWrap ?? existing.captionWrap,
       linkedClipId:
         updates.linkedClipId === undefined
           ? existing.linkedClipId
@@ -435,6 +437,8 @@ export class TitleEngine {
         canvasWidth: width,
         backgroundColor: style.backgroundColor,
         animationStyle: clip.captionAnimation,
+        wrap: clip.captionWrap,
+        rowsUp: clip.transform.position.y > 0.5,
       });
     } else {
       for (let i = 0; i < lines.length; i++) {

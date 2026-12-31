@@ -243,6 +243,8 @@ export const surface: InspectorSurface<Config> = {
     if (cfg.captionHighlightColor !== undefined) fields.captionHighlightColor = cfg.captionHighlightColor;
     if (cfg.captionHighlight !== undefined) fields.captionHighlight = cfg.captionHighlight;
     if (cfg.captionAnimation !== undefined) fields.captionAnimation = cfg.captionAnimation;
+    // A size that was asked for is the size drawn: a long phrase takes two lines, it is not shrunk back to one.
+    if (style.fontSize !== undefined) fields.captionWrap = true;
 
     if (!Object.keys(style).length && y === undefined && x === undefined && !Object.keys(fields).length) {
       return { ok: false, error: "config changes nothing (only read-only `info`?)" };

@@ -28,6 +28,7 @@ import { rewriteToProxy } from "../utils/cors-proxy";
 import { yieldToEventLoop } from "../utils/yield";
 import { getWavEncoder } from "../wasm/wav";
 import { machineH264 } from "./h264-profile";
+import { labelRange } from "./h264-range";
 
 export class ExportEngine {
   private mediabunny: typeof import("mediabunny") | null = null;
@@ -418,6 +419,7 @@ export class ExportEngine {
         hardwareAcceleration: h264 && !software ? "no-preference" : "prefer-software",
         // The browser swapped encoders under us: the file's one header no longer fits what follows.
         onEncodedPacket: (_packet, meta) => {
+          labelRange(meta?.decoderConfig);
           const setup = meta?.decoderConfig?.description;
           if (!setup || software || !h264) return;
           const now = new Uint8Array(ArrayBuffer.isView(setup) ? setup.buffer : setup).join();

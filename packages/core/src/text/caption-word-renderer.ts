@@ -35,6 +35,10 @@ export interface CaptionWordDrawOptions {
   backgroundColor?: string;
   /** Which kinetic animation to draw (default "word-highlight"). */
   animationStyle?: CaptionAnimationStyle;
+  /** Too wide for one line: two lines at this size, not one smaller line. */
+  wrap?: boolean;
+  /** With `wrap`: the last line keeps `centerY` and the first sits above it (a caption low in the frame). */
+  rowsUp?: boolean;
 }
 
 /** Resolve a word segment's draw colour (mirrors the subtitle renderer). */
@@ -53,9 +57,8 @@ function segmentColor(
 }
 
 /**
- * Draw `words` as a single centred line, animated per `opts.animationStyle`.
- * Assumes the phrase fits on one line (caption chunks are short). The caller's
- * ctx font is used for measurement and drawing.
+ * Draw `words` as a single centred line, animated per `opts.animationStyle`; two lines with `opts.wrap` when one is
+ * too wide. The caller's ctx font is used for measurement and drawing.
  */
 export function renderCaptionWordHighlight(
   ctx: DrawingContext,
@@ -107,13 +110,23 @@ export function renderCaptionWordHighlight(
   // Measure every returned segment (hidden ones reserve their slot, e.g. bounce
   // before a word starts) so the line stays centred and stable.
   const widths = segs.map((s) => ctx.measureText(s.text).width);
-  const totalWidth =
-    widths.reduce((a, b) => a + b, 0) + gap * Math.max(0, segs.length - 1);
+  const widthOf = (from: number, to: number) =>
+    widths.slice(from, to).reduce((a, b) => a + b, 0) + gap * Math.max(0, to - from - 1);
 
   // Fit-to-width: viral captions are sized large (~7% of comp height), so a long
   // phrase can exceed the frame on a 9:16 comp. Scale the whole line down to fit.
   const maxWidth = opts.canvasWidth ? opts.canvasWidth * 0.9 : Infinity;
-  const needed = totalWidth * 1.04; // headroom for active-word pop
+  const pop = 1.04; // headroom for active-word pop
+  let rows: Array<[number, number]> = [[0, segs.length]];
+  if (opts.wrap && segs.length > 1 && widthOf(0, segs.length) * pop > maxWidth) {
+    // Broken where the two lines come out most even.
+    let at = 1;
+    for (let i = 2; i < segs.length; i++) {
+      if (Math.max(widthOf(0, i), widthOf(i, segs.length)) < Math.max(widthOf(0, at), widthOf(at, segs.length))) at = i;
+    }
+    rows = [[0, at], [at, segs.length]];
+  }
+  const needed = Math.max(...rows.map(([from, to]) => widthOf(from, to))) * pop;
   const fit = needed > maxWidth && needed > 0 ? maxWidth / needed : 1;
 
   ctx.save();
@@ -123,20 +136,25 @@ export function renderCaptionWordHighlight(
   try {
   if (fit !== 1) ctx.scale(fit, fit);
 
+  rows.forEach(([from, to], row) => {
+  const totalWidth = widthOf(from, to);
+  const centerY = opts.centerY
+    + (row - (opts.rowsUp ? rows.length - 1 : (rows.length - 1) / 2)) * opts.fontSize * 1.2;
+
   if (opts.backgroundColor && opts.backgroundColor !== "transparent") {
     const padX = opts.fontSize * 0.3;
     const boxH = opts.fontSize * 1.3;
     ctx.fillStyle = opts.backgroundColor;
     ctx.fillRect(
       -totalWidth / 2 - padX,
-      opts.centerY - boxH / 2,
+      centerY - boxH / 2,
       totalWidth + padX * 2,
       boxH,
     );
   }
 
   let x = -totalWidth / 2;
-  for (let i = 0; i < segs.length; i++) {
+  for (let i = from; i < to; i++) {
     const seg = segs[i];
     const w = widths[i];
     const color =
@@ -147,7 +165,7 @@ export function renderCaptionWordHighlight(
     if (color !== null && seg.opacity > 0) {
       ctx.save();
       ctx.globalAlpha = seg.opacity;
-      ctx.translate(x + w / 2, opts.centerY + seg.offsetY);
+      ctx.translate(x + w / 2, centerY + seg.offsetY);
       // A popped word grows into the gaps on both sides of it. Keep that growth
       // inside 40% of each gap so the space between words never closes, however
       // long the word is (a 1.1x pop on a long word used to touch its neighbour).
@@ -168,6 +186,7 @@ export function renderCaptionWordHighlight(
     }
     x += w + gap;
   }
+  });
 
   } finally {
     ctx.restore();

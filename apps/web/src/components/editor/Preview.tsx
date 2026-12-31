@@ -619,7 +619,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       `${t.id}:${t.clips.map(c => `${c.id}|${c.startTime}|${c.duration}|${c.inPoint ?? ''}|${c.outPoint ?? ''}|${(c as any).blendMode ?? ''}|${(c as any).blendOpacity ?? ''}|${JSON.stringify(c.transform)}|${JSON.stringify(c.keyframes || [])}|${JSON.stringify(c.effects || [])}|${JSON.stringify((c as any).emphasisAnimation ?? null)}|${JSON.stringify(c.particles ?? null)}`).join(',')}|${JSON.stringify(t.transitions ?? [])}|${t.hidden ? 1 : 0}`
     ).join('|') + `#eb${bridgeVersion}`;
     const textHash = allTextClips.map((tc: any) =>
-      `${tc.id}|${tc.text}|${tc.style?.color || ''}|${tc.style?.fontSize || ''}|${tc.style?.fontFamily || ''}|${tc.style?.fontWeight || ''}|${tc.style?.strokeColor || ''}|${tc.style?.strokeWidth ?? ''}|${tc.captionHighlight ? 1 : 0}|${tc.captionHighlightColor || ''}|${tc.captionAnimation || ''}|${tc.transform?.position?.x ?? ''}|${tc.transform?.position?.y ?? ''}`
+      `${tc.id}|${tc.text}|${tc.style?.color || ''}|${tc.style?.fontSize || ''}|${tc.style?.fontFamily || ''}|${tc.style?.fontWeight || ''}|${tc.style?.strokeColor || ''}|${tc.style?.strokeWidth ?? ''}|${tc.captionHighlight ? 1 : 0}|${tc.captionHighlightColor || ''}|${tc.captionAnimation || ''}|${tc.captionWrap ? 1 : 0}|${tc.transform?.position?.x ?? ''}|${tc.transform?.position?.y ?? ''}`
     ).join('~');
     // Titles and graphics whole: their timing, animation and blend count too.
     const overlayHash = JSON.stringify([allTextClips, allShapeClips]);

@@ -315,6 +315,7 @@ export interface ProjectState {
       captionHighlight?: boolean;
       captionHighlightColor?: string;
       captionAnimation?: CaptionAnimationStyle;
+      captionWrap?: boolean;
     },
   ) => TextClip | null;
   getTextClip: (clipId: string) => TextClip | undefined;
@@ -3599,6 +3600,7 @@ export const useProjectStore = create<ProjectState>()(
           captionHighlight?: boolean;
           captionHighlightColor?: string;
           captionAnimation?: CaptionAnimationStyle;
+          captionWrap?: boolean;
         },
       ) => {
         const titleEngine = useEngineStore.getState().getTitleEngine();

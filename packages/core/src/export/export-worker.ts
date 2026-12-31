@@ -1,5 +1,6 @@
 import type { VideoExportSettings } from "./types";
 import { machineH264 } from "./h264-profile";
+import { labelRange } from "./h264-range";
 
 interface WorkerMessage {
   type:
@@ -147,6 +148,7 @@ async function initialize(
       bitrate: settings.bitrate ? settings.bitrate * 1000 : QUALITY_MEDIUM,
       keyFrameInterval: settings.keyframeInterval / settings.frameRate,
       hardwareAcceleration: h264 ? "no-preference" : "prefer-hardware",
+      onEncodedPacket: (_packet, meta) => labelRange(meta?.decoderConfig),
       ...(h264?.fullCodecString ? { fullCodecString: h264.fullCodecString } : {}),
     });
 
