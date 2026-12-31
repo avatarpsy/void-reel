@@ -1367,10 +1367,11 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               // is a local blob: URL that's useless to remote models (Kie),
               // so callers that need a fetchable reference use this instead.
               originalUrl: m.originalUrl ?? null,
-              duration: m.duration ?? null,
-              width: m.width ?? null,
-              height: m.height ?? null,
-              hasAudio: m.hasAudio ?? null,
+              // Measured on import; 0 or absent until then.
+              duration: m.metadata?.duration || null,
+              width: m.metadata?.width || null,
+              height: m.metadata?.height || null,
+              hasAudio: typeof m.metadata?.audioTrackCount === "number" ? m.metadata.audioTrackCount > 0 : m.metadata?.channels ? true : null,
               category: m.category ?? null,
               ...(typeof m.addedAt === "number" ? { addedAt: m.addedAt } : {}),
             }));

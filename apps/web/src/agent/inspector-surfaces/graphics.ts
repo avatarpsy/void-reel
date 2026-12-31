@@ -94,7 +94,7 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       scale: obj({ x: num(0.01, 50), y: num(0.01, 50) }, "Times its own size. size is plainer."),
       rotation: num(-3600, 3600, "Degrees."),
       opacity: num(0, 1),
-      fill: obj({ color, opacity: num(0, 1) }, "Shapes only."),
+      fill: obj({ color, opacity: num(0, 1) }, "Shapes only. Default black with coverFrame, else blue."),
       stroke: obj({ color, width: num(0, 200, "Pixels in a 1080 frame. A new shape has none."), opacity: num(0, 1) }, "Shapes only."),
       cornerRadius: num(0, 500, "Rectangles only, pixels."),
       points: { type: "integer", minimum: 3, maximum: 50, description: "Star points or polygon sides." },
@@ -195,8 +195,9 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       // Drawn at its own size and then scaled: what is asked in pixels is stored before that.
       const grown = grownBy({ ...g!.transform.scale, ...scale });
       const noOutline = config.op === "add" && config.shape !== "line" ? { width: 0 } : undefined;
+      const fill = config.op === "add" && config.coverFrame ? { color: "#000000", ...config.fill } : config.fill;
       const style: Partial<ShapeStyle> = JSON.parse(JSON.stringify({
-        fill: config.fill && { ...was.fill, ...(was.fill.type === "none" ? { type: "solid" } : {}), ...config.fill },
+        fill: fill && { ...was.fill, ...(was.fill.type === "none" ? { type: "solid" } : {}), ...fill },
         stroke: (config.stroke || noOutline) && { ...was.stroke, ...noOutline, ...config.stroke, ...(config.stroke?.width === undefined ? {} : { width: config.stroke.width / grown }) },
         cornerRadius: config.cornerRadius === undefined ? undefined : config.cornerRadius / grown, points: config.points, innerRadius: config.innerRadius,
       }));

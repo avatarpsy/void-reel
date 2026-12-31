@@ -155,6 +155,9 @@ describe("graphics", () => {
     const order = st().project.timeline.tracks.map((t) => t.id);
     expect(order.indexOf(card.trackId)).toBe(order.indexOf("t") - 1);
     expect(order.indexOf(card.trackId)).toBeGreaterThan(order.indexOf(read("graphics").find((g: any) => g.shape === "star").trackId));
+    // No colour asked for: black, never the bright blue of a new shape.
+    expect((await run("graphics", { op: "add", shape: "rectangle", coverFrame: true, startTime: 4, duration: 1 })).ok).toBe(true);
+    expect(read("graphics").find((g: any) => g.startTime === 4).fill.color).toBe("#000000");
     expect((await run("graphics", { op: "add", shape: "rectangle", coverFrame: true, scale: { x: 3 } })).error).toMatch(/^coverFrame/);
   });
 
