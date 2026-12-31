@@ -6,6 +6,7 @@
 import type { Project } from "../types/project";
 import type { AudioEngine } from "./audio-engine";
 import { createLimiter } from "./dynamics";
+import { gatedLoudness, loudnessBlocks } from "./loudness";
 
 /** The highest the finished sound may peak, dB. The usual delivery limit is
  *  -1; the rest is room for what AAC encoding adds. */
@@ -16,6 +17,25 @@ const PIECE_SEC = 15;
 /** Saved master fader, 1 = unchanged. */
 export const masterVolumeOf = (project: Pick<Project, "settings">): number => project.settings.masterVolume ?? 1;
 
+/** The most a quiet video is raised, dB: past this its hiss is raised more than its voice is helped. */
+const MOST_RAISE_DB = 12;
+
+/** What brings the mix to the loudness the video asks for: 1 when it asks for none, or is silent. A master fader somebody
+ *  moved is their answer about how loud it is, so it is left alone. */
+async function loudnessGain(
+  engine: Pick<AudioEngine, "renderAudio">, project: Project, duration: number, pieceSec: number,
+): Promise<number> {
+  const target = project.settings.loudness;
+  if (typeof target !== "number" || !Number.isFinite(target) || masterVolumeOf(project) !== 1) return 1;
+  const blocks: number[] = [];
+  for (let start = 0; start < duration; start += pieceSec) {
+    const { buffer } = await engine.renderAudio(project, start, Math.min(pieceSec, duration - start));
+    if (buffer) for (const z of loudnessBlocks(channelsOf(buffer), buffer.sampleRate)) blocks.push(z);
+  }
+  const now = gatedLoudness(blocks);
+  return Number.isFinite(now) ? 10 ** (Math.min(MOST_RAISE_DB, target - now) / 20) : 1;
+}
+
 const channelsOf = (b: AudioBuffer) => Array.from({ length: b.numberOfChannels }, (_, c) => b.getChannelData(c));
 
 /** The finished mix, piece after piece, gapless and in time. */
@@ -25,7 +45,8 @@ export async function* renderMaster(
   duration: number,
   pieceSec = PIECE_SEC,
 ): AsyncGenerator<AudioBuffer> {
-  const volume = masterVolumeOf(project);
+  // The preview plays the mix as it is; only the finished file is brought to its loudness.
+  const volume = masterVolumeOf(project) * await loudnessGain(engine, project, duration, Math.min(pieceSec, PIECE_SEC));
   let limiter: ReturnType<typeof createLimiter> | null = null;
   let waiting: AudioBuffer | null = null;
 

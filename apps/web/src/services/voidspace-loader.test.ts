@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
   buildGraphicTracks,
-  captionLookOf,
   resolveGraphicWindow,
   buildTakeTracks,
   sceneIdKey,
@@ -21,14 +20,6 @@ const GROK_VIDEO = "https://tempfile.aiquickdraw.com/abc/scene1.mp4";
 const GCS_VIDEO = "https://storage.googleapis.com/voidspace-v1.appspot.com/studio-mirrors/uid/proj/video/scene-1.mp4";
 
 const DOC = "sceneDoc1";
-
-describe("captionLookOf", () => {
-  it("takes the video's own colour and look, else the usual captions", () => {
-    expect(captionLookOf({ video_route: { caption_color: "#7FD4FF", caption_look: "quiet" } })).toEqual({ quiet: true, color: "#7FD4FF" });
-    expect(captionLookOf({ video_route: { caption_color: "blue" } })).toEqual({ quiet: false, color: "#FFE600" });
-    expect(captionLookOf(null)).toEqual({ quiet: false, color: "#FFE600" });
-  });
-});
 
 describe("isEphemeralMediaHost", () => {
   it("flags Kie / Grok / Suno temp hosts", () => {

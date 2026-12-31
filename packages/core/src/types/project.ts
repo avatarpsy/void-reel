@@ -14,6 +14,8 @@ export interface ProjectSettings {
   readonly channels: number;
   /** Master fader, linear, 1 = unchanged. */
   readonly masterVolume?: number | null;
+  /** Loudness the finished file is brought to, LUFS. Absent: left as mixed. */
+  readonly loudness?: number | null;
 }
 
 export interface Project {

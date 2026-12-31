@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { measureLoudnessOf } from "./loudness";
 import { createLimiter, gate, limit } from "./dynamics";
 import { reduceNoise } from "./noise-reduction";
 import { clipLevels, gainAt, scheduleGain, withVolume, type ClipLevels } from "./clip-levels";
@@ -133,9 +134,9 @@ describe("the finished mix", () => {
       return { buffer: { numberOfChannels: 1, length: data.length, sampleRate: RATE, duration: seconds, getChannelData: () => data } as unknown as AudioBuffer } as never;
     },
   });
-  const run = async (mix: Float32Array, masterVolume?: number) => {
+  const run = async (mix: Float32Array, masterVolume?: number, loudness?: number) => {
     const out: number[] = [];
-    const project = { settings: { masterVolume } } as Project;
+    const project = { settings: { masterVolume, loudness } } as Project;
     for await (const piece of renderMaster(engineFor(mix), project, mix.length / RATE, 1)) out.push(...piece.getChannelData(0));
     return Float32Array.from(out);
   };
@@ -143,6 +144,18 @@ describe("the finished mix", () => {
   it("is untouched, sample for sample, while it stays under the ceiling", async () => {
     const mix = tone(3.5, 440, 0.5);
     expect(await run(mix)).toEqual(mix);
+  });
+
+  it("brings a quiet or a loud video to the loudness it asks for, and leaves silence alone", async () => {
+    const lufs = (d: Float32Array) => measureLoudnessOf([d], RATE).integrated;
+    expect(lufs(await run(tone(6, 440, 0.1), undefined, -14))).toBeCloseTo(-14, 0);
+    expect(lufs(await run(tone(6, 440, 0.8), undefined, -14))).toBeCloseTo(-14, 0);
+    // A fader somebody moved is heard as they set it.
+    expect(rms(await run(tone(2, 440, 0.2), 0.5, -14))).toBeCloseTo(rms(tone(2, 440, 0.1)), 2);
+    // Hiss is never raised more than 12 dB.
+    const hiss = tone(6, 440, 0.002);
+    expect(lufs(await run(hiss, undefined, -14)) - lufs(hiss)).toBeCloseTo(12, 0);
+    expect((await run(new Float32Array(RATE * 2), undefined, -14)).every((v) => v === 0)).toBe(true);
   });
 
   it("obeys the saved master fader and never passes the ceiling", async () => {

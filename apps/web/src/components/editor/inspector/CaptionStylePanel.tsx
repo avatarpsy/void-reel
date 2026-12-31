@@ -142,7 +142,7 @@ export const CaptionStylePanel: React.FC<CaptionStylePanelProps> = ({
       const strokeWidth = Math.round(fontSize * preset.strokeRatio);
       applyStyle({ ...preset.style, fontSize, strokeWidth });
       applyVerticalPosition(preset.positionY);
-      applyCaptionFields({ captionHighlightColor: preset.highlightColor });
+      applyCaptionFields({ captionHighlightColor: preset.highlightColor, captionHighlight: !preset.still });
     },
     [compHeight, applyStyle, applyVerticalPosition, applyCaptionFields],
   );
@@ -187,7 +187,7 @@ export const CaptionStylePanel: React.FC<CaptionStylePanelProps> = ({
           Style
         </span>
         <div className="grid grid-cols-3 gap-1.5">
-          {CAPTION_PRESETS.map((preset) => (
+          {CAPTION_PRESETS.filter((p) => !p.older).map((preset) => (
             <button
               key={preset.id}
               onClick={() => applyPreset(preset)}

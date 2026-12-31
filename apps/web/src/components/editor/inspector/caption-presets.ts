@@ -17,11 +17,51 @@ export interface CaptionPreset {
   /** active-word colour for the kinetic word highlight. */
   highlightColor: string;
   style: Partial<TextStyle>;
+  /** Shown whole, with no word moving. */
+  still?: true;
+  /** An older look: videos and saved methods that name it keep it, the panel no longer offers it. */
+  older?: true;
 }
+
+/** White words that hold on bright and dark footage by a soft, wide shadow, with no outline. */
+const SOFT = {
+  color: "#FFFFFF",
+  backgroundColor: "transparent",
+  strokeColor: "#000000",
+  textAlign: "center",
+  shadowColor: "rgba(0,0,0,0.95)",
+  shadowBlur: 24,
+  shadowOffsetX: 0,
+  shadowOffsetY: 3,
+} as const;
+
+/** What a video gets when nobody has said otherwise. */
+export const DEFAULT_CAPTION_LOOK = "clean";
 
 export const CAPTION_PRESETS: CaptionPreset[] = [
   {
+    id: "clean", name: "Clean", heightRatio: 0.052, positionY: 0.72, strokeRatio: 0, highlightColor: "#FFFFFF",
+    style: { ...SOFT, fontFamily: "DM Sans", fontWeight: 700 },
+  },
+  {
+    id: "bold", name: "Bold", heightRatio: 0.0625, positionY: 0.72, strokeRatio: 0, highlightColor: "#FFD84D",
+    style: { ...SOFT, fontFamily: "Outfit", fontWeight: 800 },
+  },
+  {
+    id: "story", name: "Story", heightRatio: 0.06, positionY: 0.72, strokeRatio: 0, highlightColor: "#FFF6E6",
+    style: { ...SOFT, fontFamily: "DM Serif Display", fontWeight: "normal", color: "#FFF6E6" },
+  },
+  {
+    id: "boxed", name: "Boxed", heightRatio: 0.042, positionY: 0.72, strokeRatio: 0, highlightColor: "#FFD84D",
+    style: { ...SOFT, fontFamily: "DM Sans", fontWeight: 600, backgroundColor: "rgba(12,14,18,0.78)", shadowColor: "transparent", shadowBlur: 0, shadowOffsetY: 0 },
+  },
+  {
+    id: "quiet", name: "Quiet", heightRatio: 0.034, positionY: 0.76, strokeRatio: 0, highlightColor: "#FFFFFF", still: true,
+    style: { ...SOFT, fontFamily: "DM Sans", fontWeight: 600, shadowBlur: 16, shadowOffsetY: 2 },
+  },
+  {
     id: "kinetic",
+    older: true,
     name: "Kinetic",
     heightRatio: 0.072,
     positionY: 0.8,
@@ -42,6 +82,7 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
   },
   {
     id: "boldbox",
+    older: true,
     name: "Bold Box",
     heightRatio: 0.055,
     positionY: 0.85,
@@ -61,28 +102,8 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
     },
   },
   {
-    id: "clean",
-    name: "Clean",
-    heightRatio: 0.05,
-    positionY: 0.85,
-    // White words on a white page need an edge.
-    strokeRatio: 0.09,
-    highlightColor: "#FFE600",
-    style: {
-      fontFamily: "Poppins",
-      fontWeight: "bold" as FontWeight,
-      color: "#FFFFFF",
-      backgroundColor: "transparent",
-      strokeColor: "#000000",
-      textAlign: "center",
-      shadowColor: "rgba(0,0,0,0.85)",
-      shadowBlur: 10,
-      shadowOffsetX: 0,
-      shadowOffsetY: 3,
-    },
-  },
-  {
     id: "pop",
+    older: true,
     name: "Pop",
     heightRatio: 0.08,
     // Clear of a face and of a phone app's buttons.
@@ -105,6 +126,7 @@ export const CAPTION_PRESETS: CaptionPreset[] = [
   },
   {
     id: "minimal",
+    older: true,
     name: "Minimal",
     heightRatio: 0.042,
     positionY: 0.88,

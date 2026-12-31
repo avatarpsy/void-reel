@@ -897,6 +897,7 @@ async function resolveMediaUrl(rawUrl?: string | null): Promise<string | null> {
 import { rewriteToProxy } from "@openreel/core";
 
 import { isAuthedMediaUrl } from "./authed-media";
+import { captionLookOf, loudnessOf } from "./caption-look";
 
 /**
  * Stamp a Firebase ID token onto same-origin authenticated media urls (the
@@ -1450,43 +1451,10 @@ export function playingTakeKeepsItsSound(scene: { take_list?: unknown }): boolea
   return OWN_SOUND_TAKE_SOURCES.has(String(primary?.source ?? ""));
 }
 
-// TextClip style for caption phrases. The title-engine uses these
-// fields for rendering; standard openreel Inspector edits (font size,
-// color, alignment, transform) bind directly into this style and the
-// clip's transform.
-const CAPTION_TEXT_STYLE = {
-  fontFamily: "Anton",
-  fontSize: 72,
-  fontWeight: "bold" as const,
-  fontStyle: "normal" as const,
-  color: "#FFFFFF",
-  backgroundColor: "transparent",
-  textAlign: "center" as const,
-  verticalAlign: "middle" as const,
-  lineHeight: 1.2,
-  letterSpacing: 0,
-  // Drop shadow + outline for legibility over busy backgrounds —
-  // mirrors the look the subtitle-canvas-renderer produced for
-  // Anton-family captions.
-  strokeColor: "#000000",
-  strokeWidth: 5,
-};
-
 // Bottom-center transform expressed in NORMALIZED canvas coords (0..1)
 // so it scales correctly across 16:9 / 9:16 / 1:1 / etc. The Inspector
 // Transform section edits these directly, so users can drag captions
 // anywhere on the canvas after the initial placement.
-/**
- * How this video's captions look, kept with the video (`video_route`, written by the website when it is agreed): the
- * avatar's own highlight colour, and "quiet" when its method asks for small, plain ones. Read here so the file a phone
- * makes, the one a computer makes and the open editor all show the same.
- */
-export function captionLookOf(sceneList: Record<string, unknown> | null | undefined): { quiet: boolean; color: string } {
-  const route = (sceneList?.video_route ?? {}) as Record<string, unknown>;
-  const color = String(route.caption_color ?? "");
-  return { quiet: route.caption_look === "quiet", color: /^#[0-9A-Fa-f]{6}$/.test(color) ? color : "#FFE600" };
-}
-
 const CAPTION_DEFAULT_TRANSFORM = {
   position: { x: 0.5, y: 0.85 },
   scale: { x: 1, y: 1 },
@@ -2357,23 +2325,7 @@ export async function loadSceneListAsProject(
   // rendering on top of the TextClips.
   const subtitles: Subtitle[] = [];
   const captionTextClips: TextClip[] = [];
-  // Caption sizing is proportional to the composition HEIGHT so captions are
-  // viral-sized (~7.2%) and stay consistent across aspect ratios / resolutions.
-  // The old fixed 72px looked tiny on a 1080x1920 vertical comp. Outline +
-  // shadow scale with the font so legibility holds at any size. This ratio
-  // matches the "Kinetic" preset in CaptionStylePanel.
-  const captionLook = captionLookOf(slData);
-  const captionFontSize = Math.round(dim.height * (captionLook.quiet ? 0.032 : 0.072));
-  const captionStyle = {
-    ...CAPTION_TEXT_STYLE,
-    ...(captionLook.quiet ? { fontFamily: "Inter" } : {}),
-    fontSize: captionFontSize,
-    strokeWidth: captionLook.quiet ? 0 : Math.max(4, Math.round(captionFontSize * 0.09)),
-    shadowColor: "rgba(0,0,0,0.9)",
-    shadowBlur: Math.round(captionFontSize * (captionLook.quiet ? 0.3 : 0.18)),
-    shadowOffsetX: 0,
-    shadowOffsetY: Math.round(captionFontSize * 0.06),
-  };
+  const captionLook = captionLookOf(slData, dim.height);
   const pushCaption = (
     text: string,
     startTime: number,
@@ -2397,17 +2349,17 @@ export async function loadSceneListAsProject(
       startTime,
       duration,
       text,
-      style: { ...captionStyle },
-      transform: { ...CAPTION_DEFAULT_TRANSFORM },
+      style: { ...captionLook.style },
+      transform: { ...CAPTION_DEFAULT_TRANSFORM, position: { x: 0.5, y: captionLook.y } },
       keyframes: [],
       // Kinetic word-pop: per-word timing (clip-relative) so the spoken word
       // is highlighted in sync. Present for dialogue/narration captions; lyrics
       // segments (no per-word data) stay static.
-      ...(words && words.length > 0 && !captionLook.quiet
+      ...(words && words.length > 0 && captionLook.words
         ? {
             captionWords: words,
             captionHighlight: true,
-            captionHighlightColor: captionLook.color,
+            captionHighlightColor: captionLook.highlight,
             captionAnimation: "word-highlight" as const,
           }
         : {}),
@@ -3286,13 +3238,13 @@ export async function loadSceneListAsProject(
         }));
 
       // Group words into phrase segments synced to narration timing.
-      const WORDS_PER_CHUNK = captionLook.quiet ? 6 : 4;
+      const WORDS_PER_CHUNK = captionLook.wordsEach;
       let chunkIdx = 0;
       for (let i = 0; i < wordTs.length; i += WORDS_PER_CHUNK) {
         const chunk = wordTs
           .slice(i, i + WORDS_PER_CHUNK)
           .map((w) => ({
-            text: captionLook.quiet ? w.word.trim() : w.word.trim().toUpperCase(),
+            text: captionLook.capitals ? w.word.trim().toUpperCase() : w.word.trim(),
             startTime: w.start + currentTime,
             endTime: w.end + currentTime,
           }));
@@ -3341,7 +3293,7 @@ export async function loadSceneListAsProject(
           const clampedEnd = Math.min(rebasedEnd, sceneDuration);
 
           pushCaption(
-            segment.text.toUpperCase(),
+            captionLook.capitals ? segment.text.toUpperCase() : segment.text,
             currentTime + rebasedStart,
             currentTime + clampedEnd,
             idKey,
@@ -3379,7 +3331,7 @@ export async function loadSceneListAsProject(
                 lrcSegments[i + j + 1]?.start ??
                 w.start + 0.5;
               const end = Math.max(w.start + 0.15, Math.min(nextAbs, w.start + 0.6));
-              return { text: w.text.trim().toUpperCase(), absStart: w.start, absEnd: end };
+              return { text: captionLook.capitals ? w.text.trim().toUpperCase() : w.text.trim(), absStart: w.start, absEnd: end };
             });
             const phraseAbsStart = words[0].absStart;
             const phraseAbsEnd = words[words.length - 1].absEnd;
@@ -3427,7 +3379,7 @@ export async function loadSceneListAsProject(
             const clampedEnd = Math.min(fallbackEnd, sceneDuration);
 
             pushCaption(
-              segment.text.toUpperCase(),
+              captionLook.capitals ? segment.text.toUpperCase() : segment.text,
               currentTime + rebasedStart,
               currentTime + clampedEnd,
               idKey,
@@ -3727,6 +3679,7 @@ export async function loadSceneListAsProject(
     frameRate: DEFAULT_FPS,
     sampleRate: 44100,
     channels: 2,
+    ...loudnessOf(slData),
   };
 
   const now = Date.now();

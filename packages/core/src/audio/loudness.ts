@@ -120,6 +120,46 @@ const loudnessOf = (blocks: number[]): number => {
   return mean > 0 ? -0.691 + 10 * Math.log10(mean) : -Infinity;
 };
 
+/** K-weighted mean squares of every 400 ms block, 100 ms apart. Empty when the sound is shorter than one block. */
+export function loudnessBlocks(channels: Float32Array[], sampleRate: number): number[] {
+  // ── K-weight every channel ────────────────────────────────────────────────
+  const [shelf, hp] = kWeightingFilters(sampleRate);
+  const weighted = channels.map((ch) => applyBiquad(applyBiquad(ch, shelf), hp));
+
+  /**
+   * Channel weights G. L/R/C are 1.0; surrounds would be 1.41. Everything this
+   * editor produces is mono or stereo, so 1.0 across is correct — and stated
+   * rather than assumed, because a silent 1.41 would inflate every reading.
+   */
+  const G = weighted.map(() => 1.0);
+
+  // ── 400 ms blocks, 100 ms hop ─────────────────────────────────────────────
+  const blockLen = Math.round(0.4 * sampleRate);
+  const hop = Math.round(0.1 * sampleRate);
+  const blockZ: number[] = [];
+  for (let start = 0; start + blockLen <= weighted[0].length; start += hop) {
+    let z = 0;
+    for (let c = 0; c < weighted.length; c++) {
+      const ch = weighted[c];
+      let sum = 0;
+      for (let i = start; i < start + blockLen; i++) sum += ch[i] * ch[i];
+      z += G[c] * (sum / blockLen);
+    }
+    blockZ.push(z);
+  }
+  return blockZ;
+}
+
+/** Integrated loudness of those blocks, LUFS: gated at -70, then 10 LU under what is left. A long mix can be measured in
+ *  pieces and its blocks joined. */
+export function gatedLoudness(blockZ: number[]): number {
+  const above = blockZ.filter((z) => z > 0 && -0.691 + 10 * Math.log10(z) > -70);
+  if (above.length === 0) return -Infinity;
+  const gate = loudnessOf(above) - 10;
+  const kept = above.filter((z) => -0.691 + 10 * Math.log10(z) > gate);
+  return loudnessOf(kept.length > 0 ? kept : above);
+}
+
 /**
  * Measure a decoded buffer.
  *
@@ -160,52 +200,18 @@ export function measureLoudnessOf(
   }
   truePeak = Math.max(truePeak, samplePeak);
 
-  // ── K-weight every channel ────────────────────────────────────────────────
-  const [shelf, hp] = kWeightingFilters(sampleRate);
-  const weighted = channels.map((ch) => applyBiquad(applyBiquad(ch, shelf), hp));
-
-  /**
-   * Channel weights G. L/R/C are 1.0; surrounds would be 1.41. Everything this
-   * editor produces is mono or stereo, so 1.0 across is correct — and stated
-   * rather than assumed, because a silent 1.41 would inflate every reading.
-   */
-  const G = weighted.map(() => 1.0);
-
-  // ── 400 ms blocks, 100 ms hop ─────────────────────────────────────────────
-  const blockLen = Math.round(0.4 * sampleRate);
-  const hop = Math.round(0.1 * sampleRate);
-  if (weighted[0].length < blockLen) {
+  const blockZ = loudnessBlocks(channels, sampleRate);
+  if (blockZ.length === 0) {
     // Too short for even one gating block: report peaks, no loudness. Saying
     // "-70 LUFS" here would be a measurement nobody made.
     return { ...SILENT, truePeak: db(truePeak), samplePeak: db(samplePeak) };
-  }
-
-  const blockZ: number[] = [];
-  for (let start = 0; start + blockLen <= weighted[0].length; start += hop) {
-    let z = 0;
-    for (let c = 0; c < weighted.length; c++) {
-      const ch = weighted[c];
-      let sum = 0;
-      for (let i = start; i < start + blockLen; i++) sum += ch[i] * ch[i];
-      z += G[c] * (sum / blockLen);
-    }
-    blockZ.push(z);
   }
 
   const blockLoudness = blockZ.map((z) =>
     z > 0 ? -0.691 + 10 * Math.log10(z) : -Infinity,
   );
 
-  // ── gating: absolute -70 LUFS, then relative -10 LU ───────────────────────
-  const aboveAbsolute = blockZ.filter((_, i) => blockLoudness[i] > -70);
-  let integrated = -Infinity;
-  if (aboveAbsolute.length > 0) {
-    const relativeGate = loudnessOf(aboveAbsolute) - 10;
-    const aboveRelative = blockZ.filter(
-      (_, i) => blockLoudness[i] > -70 && blockLoudness[i] > relativeGate,
-    );
-    integrated = loudnessOf(aboveRelative.length > 0 ? aboveRelative : aboveAbsolute);
-  }
+  const integrated = gatedLoudness(blockZ);
 
   const momentary = blockLoudness.reduce((m, l) => (l > m ? l : m), -Infinity);
 
