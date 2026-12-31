@@ -467,6 +467,15 @@ export class AudioEngine {
     };
   }
 
+  /** An export never goes back: sound no clip after [time] uses is let go, or a long video holds all of it decoded. */
+  releasePlayed(project: Project, time: number): void {
+    if (project.compoundClips?.length) return; // times inside a nested sequence are its own
+    const ahead = new Set(project.timeline.tracks.flatMap((t) =>
+      t.clips.filter((c) => c.startTime + c.duration > time).map((c) => c.mediaId)));
+    for (const key of [...this.mediaBuffers.keys()]) if (!ahead.has(key) && !ahead.has(key.replace(/:\d+$/, ""))) this.mediaBuffers.delete(key);
+    for (const [key, opened] of [...this.openTracks]) if (!ahead.has(key.replace(/:\d+$/, ""))) { opened.close(); this.openTracks.delete(key); }
+  }
+
   clearCache(): void {
     this.mediaBuffers.clear();
     this.silentMedia.clear();

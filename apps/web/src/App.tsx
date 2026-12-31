@@ -27,6 +27,7 @@ import { useKieAIPoller } from "./hooks/useKieAIPoller";
 import { ensureWhisperModel } from "./services/teleprompter-asr";
 import { isRenderOnly } from "./services/render-only";
 import { isPhoneOrTablet } from "./services/device-class";
+import { exportKbps, openExportFile } from "./services/export-file";
 import { localCopyIsNewest, shouldTakeNewerSave } from "./services/saved-cut";
 import { inSequence, sequenceOfClip } from "./services/sequence-context";
 import { SOCIAL_MEDIA_PRESETS, getSpeedEngine, getMediaEngine, captionOwnerId, reconcileFreshSequences, compoundIdOfClip, type MediaMetadata, type SocialMediaCategory } from "@openreel/core";
@@ -3801,7 +3802,8 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 // floor. A flat 12 Mbps made a 480p render ~5x larger than it
                 // needed to be, so a long cut passed the 300 MB storage limit at
                 // ~3 min and could not be saved or published (2026-10-01).
-                bitrate: Math.max(2500, Math.min(12000, Math.round((w * h) / (1920 * 1080) * 12000))),
+                // A long one made on a phone is lower still (exportKbps).
+                bitrate: exportKbps(w, h, proj.timeline?.duration ?? 0, isPhoneOrTablet()),
                 quality: 85,
                 ...(msg.settings || {}),
               };
@@ -3809,30 +3811,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 : settings.format === "mov"  ? "video/quicktime"
                 : "video/mp4";
 
-              // FileSystemWritableFileStream-shaped in-memory shim.
-              // Mirrors `createMemoryWritable` from Toolbar.tsx — must
-              // implement seek/write/close/abort/truncate so the
-              // mediabunny mux can patch headers near the end.
-              let buffer = new Uint8Array(16 * 1024 * 1024);
-              let length = 0;
               let cursor = 0;
-              // Use `unknown` so the close() handler's narrowing path
-              // doesn't compile down to `never` for the callsite below.
-              let closedBlob: Blob | null = null as Blob | null;
-              const ensureCapacity = (needed: number) => {
-                if (needed <= buffer.length) return;
-                let nextSize = buffer.length;
-                while (nextSize < needed) nextSize *= 2;
-                const next = new Uint8Array(nextSize);
-                next.set(buffer.subarray(0, length));
-                buffer = next;
-              };
-              const writeBytes = (bytes: Uint8Array, position: number) => {
-                const end = position + bytes.byteLength;
-                ensureCapacity(end);
-                buffer.set(bytes, position);
-                if (end > length) length = end;
-              };
               const toBytes = (data: unknown): Uint8Array | null => {
                 if (data instanceof ArrayBuffer) return new Uint8Array(data);
                 if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
@@ -3841,10 +3820,8 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               /**
                * STREAM THE FILE OUT INSTEAD OF HOLDING IT (`sink`).
                *
-               * The memory shim below keeps the whole MP4 in one growable
-               * buffer that doubles as it fills — fine for a short cut, but a
-               * 25-minute 1080p master is ~2 GB, which doubles past 4 GB and
-               * takes the tab down. A background export (tools/headless-export)
+               * Otherwise the finished file is kept here (export-file.ts), too
+               * much for a 25-minute 1080p master of ~2 GB. A background export (tools/headless-export)
                * passes `sink: { url }`, a SAME-ORIGIN path that accepts
                * `PUT ?pos=<byte offset>` (the muxer seeks back to patch headers,
                * so writes carry their offset) and `POST ?done=1` at the end.
@@ -3889,38 +3866,8 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 truncate(size: number) { sinkBytes = Math.min(sinkBytes, size); return Promise.resolve(); },
               } as unknown as FileSystemWritableFileStream) : null;
 
-              const writable = sinkWritable ?? {
-                seek(position: number) { cursor = position; return Promise.resolve(); },
-                write(data: unknown) {
-                  // Some writers pass `{ type: 'write', data, position }`;
-                  // others pass raw ArrayBuffer / TypedArray. Handle both.
-                  if (data && typeof data === "object" && (data as any).type === "write") {
-                    const d = data as any;
-                    if (typeof d.position === "number") cursor = d.position;
-                    const bytes = toBytes(d.data);
-                    if (bytes) {
-                      writeBytes(bytes, cursor);
-                      cursor += bytes.byteLength;
-                    }
-                  } else {
-                    const bytes = toBytes(data);
-                    if (bytes) {
-                      writeBytes(bytes, cursor);
-                      cursor += bytes.byteLength;
-                    }
-                  }
-                  return Promise.resolve();
-                },
-                close() {
-                  closedBlob = new Blob([buffer.slice(0, length) as BlobPart], { type: mimeType });
-                  return Promise.resolve();
-                },
-                abort() { return Promise.resolve(); },
-                truncate(size: number) {
-                  if (size < length) length = size;
-                  return Promise.resolve();
-                },
-              } as unknown as FileSystemWritableFileStream;
+              const kept = sinkWritable ? null : await openExportFile(mimeType, isPhoneOrTablet());
+              const writable = sinkWritable ?? kept!.writable;
 
               const progress = (frac: number, phase: string) => {
                 try {
@@ -3957,18 +3904,21 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
                 });
                 break;
               }
-              if (!closedBlob) {
+              const made = await kept!.file();
+              if (!made) {
                 throw new Error("Export finished but no MP4 bytes were captured.");
               }
-              const url = URL.createObjectURL(closedBlob);
+              const url = URL.createObjectURL(made);
               reply({
                 type: "voidspace:export-done",
                 requestId: msg.requestId,
                 blobUrl: url,
+                // The file itself: on a phone it is on the device, and reading the address would load all of it.
+                file: made,
                 durationSec: proj.timeline?.duration ?? 0,
                 width: settings.width,
                 height: settings.height,
-                bytes: closedBlob.size,
+                bytes: made.size,
                 mimeType,
               });
             } catch (err) {

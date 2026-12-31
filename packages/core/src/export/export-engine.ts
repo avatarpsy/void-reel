@@ -1221,6 +1221,7 @@ export class ExportEngine {
     audioSource: InstanceType<typeof import("mediabunny").AudioBufferSource>,
   ): Promise<void> {
     const duration = this.soundDuration(project);
+    let written = 0;
     for await (const piece of renderMaster(this.audioEngine!, project, duration)) {
       if (this.abortController?.signal.aborted) {
         throw this.createError(
@@ -1230,6 +1231,8 @@ export class ExportEngine {
         );
       }
       await audioSource.add(piece);
+      written += piece.duration;
+      this.audioEngine?.releasePlayed?.(project, written);
 
       // Yield between chunks so the browser can reclaim the previous buffer
       // before the next long-running render starts.
