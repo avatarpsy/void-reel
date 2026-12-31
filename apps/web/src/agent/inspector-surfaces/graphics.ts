@@ -216,6 +216,7 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       if (kind === "shape") engine()!.updateShapeClip(id, when);
       else if (kind === "svg") engine()!.updateSVGClip(id, when);
       else engine()!.updateStickerClip(id, when);
+      useProjectStore.setState((s) => ({ project: { ...s.project, modifiedAt: Date.now() } }));
     }
     const over = coverOf(id), shares = sharesNote("graphics", config.position);
     const track = useProjectStore.getState().project.timeline.tracks.find((x) => x.id === g!.trackId);

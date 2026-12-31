@@ -1110,20 +1110,20 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             // must be able to READ everything it can EDIT (the inspector
             // surfaces already target these), so expose them as synthetic
             // tracks alongside media + captions.
-            const graphicClips = [
-              ...((proj as any).shapeClips ?? []),
-              ...((proj as any).svgClips ?? []),
-              ...((proj as any).stickerClips ?? []),
-            ].map((g: any) => ({
+            // From the engine: the project's own lists are only written by a save.
+            const graphicClips = allGraphicClips().map((g: any) => ({
               id: g.id,
+              trackId: g.trackId,
               kind: String(g.type || 'graphic'),
               startTime: g.startTime ?? 0,
               duration: g.duration ?? 0,
               endTime: (g.startTime ?? 0) + (g.duration ?? 0),
             }));
-            const graphicsTracks = graphicClips.length > 0
-              ? [{ id: 'track-graphics', name: 'Graphics', kind: 'graphics' as const, clips: graphicClips }]
-              : [];
+            // Each on its own row, in the order the person sees them.
+            for (const tr of mediaTracks as any[]) {
+              const on = graphicClips.filter((g) => g.trackId === tr.id);
+              if (on.length) Object.assign(tr, tr.clips.length ? { clips: [...tr.clips, ...on] } : { kind: 'graphics', clips: on });
+            }
             const subtitleClips = ((proj as any).subtitles ?? []).map((s: any) => ({
               id: s.id,
               kind: 'subtitle' as const,
@@ -1136,7 +1136,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               ? [{ id: 'track-subtitles', name: 'Subtitles', kind: 'subtitles' as const, clips: subtitleClips }]
               : [];
             const allTracksForState = [
-              ...mediaTracks, ...captionTracks, ...graphicsTracks, ...subtitleTracks,
+              ...mediaTracks, ...captionTracks, ...subtitleTracks,
             ];
             /**
              * THE DURATION IS DERIVED, NOT REPORTED.
