@@ -65,6 +65,8 @@ const scaleFor = (want: Size | undefined, own: { width: number; height: number }
   if (covers) x = y = Math.max(x!, y!);
   return { x: x ?? (y! * now.x) / now.y, y: y ?? (x! * now.y) / now.x };
 };
+const grownBy = (s: { x: number; y: number }) => Math.min(Math.abs(s.x), Math.abs(s.y)) || 1;
+const round = (n: number) => Math.round(n * 100) / 100;
 const sizeOf = (g: Graphic, ctx: ApplyContext) => {
   const box = boxOf("graphics", g, g.transform, ctx);
   return { width: Math.round(box.width * g.transform.scale.x), height: Math.round(box.height * g.transform.scale.y) };
@@ -93,7 +95,7 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       rotation: num(-3600, 3600, "Degrees."),
       opacity: num(0, 1),
       fill: obj({ color, opacity: num(0, 1) }, "Shapes only."),
-      stroke: obj({ color, width: num(0, 200, "Pixels in a 1080 frame. 0 = no outline."), opacity: num(0, 1) }, "Shapes only."),
+      stroke: obj({ color, width: num(0, 200, "Pixels in a 1080 frame. A new shape has none."), opacity: num(0, 1) }, "Shapes only."),
       cornerRadius: num(0, 500, "Rectangles only, pixels."),
       points: { type: "integer", minimum: 3, maximum: 50, description: "Star points or polygon sides." },
       innerRadius: num(0.05, 1, "Stars only. Inner over outer."),
@@ -190,10 +192,13 @@ export const surface: InspectorSurface<GraphicsConfig> = {
     if (Object.keys(t).length) store.updateShapeTransform(id, t);
     if (kind === "shape") {
       const was = (g as ShapeClip).style;
+      // Drawn at its own size and then scaled: what is asked in pixels is stored before that.
+      const grown = grownBy({ ...g!.transform.scale, ...scale });
+      const noOutline = config.op === "add" && config.shape !== "line" ? { width: 0 } : undefined;
       const style: Partial<ShapeStyle> = JSON.parse(JSON.stringify({
         fill: config.fill && { ...was.fill, ...(was.fill.type === "none" ? { type: "solid" } : {}), ...config.fill },
-        stroke: config.stroke && { ...was.stroke, ...config.stroke },
-        cornerRadius: config.cornerRadius, points: config.points, innerRadius: config.innerRadius,
+        stroke: (config.stroke || noOutline) && { ...was.stroke, ...noOutline, ...config.stroke, ...(config.stroke?.width === undefined ? {} : { width: config.stroke.width / grown }) },
+        cornerRadius: config.cornerRadius === undefined ? undefined : config.cornerRadius / grown, points: config.points, innerRadius: config.innerRadius,
       }));
       if (Object.keys(style).length) store.updateShapeStyle(id, style);
     }
@@ -225,8 +230,8 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       position: saidPosition("graphics", position, ctx), size: sizeOf(g, ctx), scale: { x: scale.x, y: scale.y }, rotation, opacity,
       ...(g.type === "shape" ? {
         shape: g.shapeType, fill: { color: g.style.fill.color, opacity: g.style.fill.opacity },
-        stroke: { color: g.style.stroke.color, width: g.style.stroke.width, opacity: g.style.stroke.opacity },
-        cornerRadius: g.style.cornerRadius, points: g.style.points, innerRadius: g.style.innerRadius,
+        stroke: { color: g.style.stroke.color, width: round(g.style.stroke.width * grownBy(scale)), opacity: g.style.stroke.opacity },
+        cornerRadius: g.style.cornerRadius === undefined ? undefined : round(g.style.cornerRadius * grownBy(scale)), points: g.style.points, innerRadius: g.style.innerRadius,
       } : g.type === "svg" ? {
         tint: g.colorStyle && g.colorStyle.colorMode !== "none" ? { color: g.colorStyle.tintColor, opacity: g.colorStyle.tintOpacity } : undefined,
         entry: back(g.entryAnimation), exit: back(g.exitAnimation),

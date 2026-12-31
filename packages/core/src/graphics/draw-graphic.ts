@@ -92,6 +92,8 @@ function drawShape(ctx: Ctx, clip: ShapeClip, transform: Transform, canvasWidth:
   const baseSize = Math.min(canvasWidth, canvasHeight);
   const shapeSize = baseSize * 0.15;
   const halfSize = shapeSize / 2;
+  // Corners and outlines keep one thickness when a shape is wider than it is tall.
+  const sx = Math.abs(transform.scale.x) || 1, sy = Math.abs(transform.scale.y) || 1, even = Math.min(sx, sy);
 
   ctx.save();
   ctx.translate(transform.position.x * canvasWidth, transform.position.y * canvasHeight);
@@ -115,7 +117,7 @@ function drawShape(ctx: Ctx, clip: ShapeClip, transform: Transform, canvasWidth:
           -halfSize,
           shapeSize,
           shapeSize,
-          Math.min(radius, halfSize),
+          { x: (Math.min(radius, halfSize) * even) / sx, y: (Math.min(radius, halfSize) * even) / sy },
         );
       } else {
         ctx.rect(-halfSize, -halfSize, shapeSize, shapeSize);
@@ -192,6 +194,7 @@ function drawShape(ctx: Ctx, clip: ShapeClip, transform: Transform, canvasWidth:
     ctx.globalAlpha = transform.opacity * (style.stroke.opacity ?? 1);
     ctx.strokeStyle = style.stroke.color || "#1d4ed8";
     ctx.lineWidth = style.stroke.width * (baseSize / 1080);
+    ctx.scale(even / sx, even / sy);
     ctx.lineCap = style.stroke.lineCap || "butt";
     ctx.lineJoin = style.stroke.lineJoin || "miter";
     ctx.setLineDash(style.stroke.dashArray ?? []);

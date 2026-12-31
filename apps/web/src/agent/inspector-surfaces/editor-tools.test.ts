@@ -134,8 +134,9 @@ describe("graphics", () => {
   });
 
   it("takes a size in pixels and says it back", async () => {
-    await run("graphics", { op: "add", shape: "rectangle", size: { width: 600, height: 90 } });
+    await run("graphics", { op: "add", shape: "rectangle", size: { width: 600, height: 90 }, cornerRadius: 20 });
     const [made] = read("graphics");
+    expect(made).toMatchObject({ cornerRadius: 20, stroke: { width: 0 } });
     expect(made.size).toEqual({ width: 600, height: 90 });
     await run("graphics", { op: "update", clipId: made.clipId, size: { width: 300 } });
     expect(read("graphics")[0].size).toEqual({ width: 300, height: 45 });
