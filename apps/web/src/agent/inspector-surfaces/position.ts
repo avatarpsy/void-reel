@@ -56,7 +56,7 @@ export const sharesNote = (kind: string, p: XY | undefined): string | undefined 
 interface Box { left: number; top: number; width: number; height: number }
 
 /** The clip's own box around its position, at scale 1. */
-function boxOf(kind: string, clip: any, t: Transform, ctx: ApplyContext): Box {
+export function boxOf(kind: string, clip: any, t: Transform, ctx: ApplyContext): Box {
   const frame = frameOf(ctx);
   const around = (width: number, height: number, ax = 0.5, ay = 0.5) => ({ left: -width * ax, top: -height * ay, width, height });
   if (kind === "video" || kind === "image") {

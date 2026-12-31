@@ -121,6 +121,7 @@ export const SCREENS: Record<string, string> = {
   "settings/GeneralPanel": "view",
   "settings/MasterPasswordDialog": "none: the person's password is theirs to enter",
   "settings/SettingsDialog": "view",
+  "timeline/AgentTouchGlow": "view",
   "timeline/BeatMarkerOverlay": "surface:beat-sync",
   "timeline/ClipComponent": "tool:edit_clip",
   "timeline/ClipContextMenu": "surface:clip-edits + surface:sequences + tool:split_clip + tool:remove_clip",

@@ -133,6 +133,30 @@ describe("graphics", () => {
     expect(read("graphics")).toEqual([]);
   });
 
+  it("takes a size in pixels and says it back", async () => {
+    await run("graphics", { op: "add", shape: "rectangle", size: { width: 600, height: 90 } });
+    const [made] = read("graphics");
+    expect(made.size).toEqual({ width: 600, height: 90 });
+    await run("graphics", { op: "update", clipId: made.clipId, size: { width: 300 } });
+    expect(read("graphics")[0].size).toEqual({ width: 300, height: 45 });
+    expect((await run("graphics", { op: "update", clipId: made.clipId, size: { width: 1 }, scale: { x: 2 } })).error).toMatch(/^size and scale/);
+  });
+
+  // 31 Dec 2026: an agent spent ten minutes on the plain colour behind an end card.
+  it("covers the whole frame, over the footage and under the title that was there", async () => {
+    await run("graphics", { op: "add", shape: "star", startTime: 0, duration: 4 });
+    const { width, height } = st().project.settings;
+    const r = await run("graphics", { op: "add", shape: "rectangle", coverFrame: true, startTime: 1, duration: 2, fill: { color: "#ffffff" } });
+    expect(r.ok, r.error).toBe(true);
+    const card = read("graphics").find((g: any) => g.shape === "rectangle");
+    expect(card).toMatchObject({ size: { width, height }, position: { x: 0, y: 0 } });
+    expect(r.note).toMatch(/under /);
+    const order = st().project.timeline.tracks.map((t) => t.id);
+    expect(order.indexOf(card.trackId)).toBe(order.indexOf("t") - 1);
+    expect(order.indexOf(card.trackId)).toBeGreaterThan(order.indexOf(read("graphics").find((g: any) => g.shape === "star").trackId));
+    expect((await run("graphics", { op: "add", shape: "rectangle", coverFrame: true, scale: { x: 3 } })).error).toMatch(/^coverFrame/);
+  });
+
   it("refuses what it cannot do, by field", async () => {
     expect((await run("graphics", { op: "add" })).error).toMatch(/exactly one of: shape, svg, emoji/);
     expect((await run("graphics", { op: "add", emoji: "x", fill: { color: "red" } })).error).toMatch(/^fill: only for a shape/);

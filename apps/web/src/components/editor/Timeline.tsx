@@ -1,6 +1,7 @@
 import './TimelineToolbar.css';
 import { dropProjectPayload } from "../../services/project-sequence";
 import { SequenceTabs } from "./timeline/SequenceTabs";
+import { AgentTouchGlow } from "./timeline/AgentTouchGlow";
 import React, {
   useRef,
   useCallback,
@@ -1664,6 +1665,7 @@ export const Timeline: React.FC = () => {
             </div>
           </div>
 
+          <AgentTouchGlow scroller={tracksRef} />
           <div
             ref={tracksRef}
             className="flex-1 bg-background relative overflow-auto custom-scrollbar"

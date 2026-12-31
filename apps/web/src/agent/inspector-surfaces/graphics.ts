@@ -4,12 +4,12 @@
  * changes, lists and removes them.
  */
 import { stickerLibrary, type ShapeStyle, type SVGClip, type ShapeClip, type StickerClip, type Transform } from "@openreel/core";
-import type { InspectorSurface } from "./types";
+import type { ApplyContext, InspectorSurface } from "./types";
 import { useProjectStore } from "../../stores/project-store";
 import { useEngineStore } from "../../stores/engine-store";
 import { allGraphicClips } from "../../services/clip-engine-state";
 import { coverOf } from "../../services/seen-track";
-import { POSITION_WORDS, restingProblem, saidPosition, sharesNote, storedPosition } from "./position";
+import { POSITION_WORDS, boxOf, restingProblem, saidPosition, sharesNote, storedPosition } from "./position";
 
 const SHAPES = ["rectangle", "circle", "ellipse", "triangle", "arrow", "line", "polygon", "star"] as const;
 const MOVES = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down", "scale", "rotate", "bounce", "pop",
@@ -25,6 +25,8 @@ export interface GraphicsConfig {
   startTime?: number;
   duration?: number;
   position?: { x?: number; y?: number };
+  size?: { width?: number; height?: number };
+  coverFrame?: boolean;
   scale?: { x?: number; y?: number };
   rotation?: number;
   opacity?: number;
@@ -53,6 +55,21 @@ const ONLY: Record<string, Array<keyof GraphicsConfig>> = {
   emoji: [],
 };
 
+const restingAt: Transform = { position: { x: 0.5, y: 0.5 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 };
+type Size = { width?: number; height?: number };
+/** The scale that makes a graphic [want] big. A drawing or an emoji [covers] without being stretched. */
+const scaleFor = (want: Size | undefined, own: { width: number; height: number }, now = restingAt.scale, covers = false) => {
+  if (!want) return undefined;
+  let x = want.width === undefined ? undefined : want.width / own.width, y = want.height === undefined ? undefined : want.height / own.height;
+  if (x === undefined && y === undefined) return undefined;
+  if (covers) x = y = Math.max(x!, y!);
+  return { x: x ?? (y! * now.x) / now.y, y: y ?? (x! * now.y) / now.x };
+};
+const sizeOf = (g: Graphic, ctx: ApplyContext) => {
+  const box = boxOf("graphics", g, g.transform, ctx);
+  return { width: Math.round(box.width * g.transform.scale.x), height: Math.round(box.height * g.transform.scale.y) };
+};
+
 export const surface: InspectorSurface<GraphicsConfig> = {
   name: "graphics",
   description:
@@ -70,7 +87,9 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       startTime: { type: "number", minimum: 0, description: "Timeline seconds. Default 0." },
       duration: { type: "number", minimum: 0.05, description: "Seconds. Default 5." },
       position: obj({ x: { type: "number" }, y: { type: "number" } }, POSITION_WORDS),
-      scale: obj({ x: num(0.01, 50), y: num(0.01, 50) }, "1 = its own size."),
+      size: obj({ width: num(1, 20000), height: num(1, 20000) }, "In pixels of the project frame. One of the two alone keeps its proportions."),
+      coverFrame: { type: "boolean", description: "true: fills the whole frame, over the footage and under the titles, pictures and graphics. For the plain colour behind an end card." },
+      scale: obj({ x: num(0.01, 50), y: num(0.01, 50) }, "Times its own size. size is plainer."),
       rotation: num(-3600, 3600, "Degrees."),
       opacity: num(0, 1),
       fill: obj({ color, opacity: num(0, 1) }, "Shapes only."),
@@ -83,7 +102,8 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       exit: move("SVG only: how it leaves."),
     },
     additionalProperties: false,
-    examples: [{ op: "add", shape: "circle", startTime: 1, duration: 3, position: { x: 400, y: -200 }, fill: { color: "#ff3366" } }],
+    examples: [{ op: "add", shape: "circle", startTime: 1, duration: 3, position: { x: 400, y: -200 }, fill: { color: "#ff3366" } },
+      { op: "add", shape: "rectangle", coverFrame: true, startTime: 42, duration: 5, fill: { color: "#FFF3E2" } }],
   },
 
   apply: async (_target, config, ctx) => {
@@ -117,11 +137,16 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       const doc = new DOMParser().parseFromString(config.svg!, "image/svg+xml");
       if (doc.documentElement?.tagName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) return fail("svg: not a readable SVG");
     }
-    const place = config.position && storedPosition("graphics", config.position, ctx);
-    if (place) {
-      const now = g?.transform ?? { position: { x: 0.5, y: 0.5 }, scale: { x: 1, y: 1 }, rotation: 0, anchor: { x: 0.5, y: 0.5 }, opacity: 1 };
-      const off = restingProblem("graphics", g ?? (kind === "svg" ? { viewBox: engine()!.parseSVG(config.svg!).viewBox } : { shapeType: config.shape }), {
-        ...now, position: { ...now.position, ...place }, scale: { ...now.scale, ...config.scale }, rotation: config.rotation ?? now.rotation,
+    if (config.coverFrame && (config.size || config.scale || config.position || config.rotation)) return fail("coverFrame: sets the size and the place itself, leave out size, scale, position and rotation");
+    if (config.size && config.scale) return fail("size and scale: give one of them");
+    const { width, height } = ctx.project.settings;
+    const own = g ?? (kind === "svg" ? { viewBox: engine()!.parseSVG(config.svg!).viewBox } : kind === "shape" ? { shapeType: config.shape } : {});
+    const scale = scaleFor(config.coverFrame ? { width, height } : config.size, boxOf("graphics", own, restingAt, ctx), g?.transform.scale, !!config.coverFrame && kind !== "shape") ?? config.scale;
+    const place = storedPosition("graphics", config.coverFrame ? { x: 0, y: 0 } : config.position ?? {}, ctx);
+    if (config.position) {
+      const now = g?.transform ?? restingAt;
+      const off = restingProblem("graphics", own, {
+        ...now, position: { ...now.position, ...place }, scale: { ...now.scale, ...scale }, rotation: config.rotation ?? now.rotation,
       }, ctx);
       if (off) return fail(off);
     }
@@ -131,14 +156,20 @@ export const surface: InspectorSurface<GraphicsConfig> = {
       const taken = new Set([...allGraphicClips().map((x) => find(x.id)!), ...store.getAllTextClips()]
         .filter((x) => x.startTime < from + length && x.startTime + x.duration > from).map((x) => x.trackId));
       // Above the titles and graphics that are on then.
+      const overFootage = () => useProjectStore.getState().project.timeline.tracks.map((t) => t.type).lastIndexOf("video");
       const free = () => {
         const rows = useProjectStore.getState().project.timeline.tracks;
+        if (config.coverFrame) {
+          const at = rows[(overFootage() < 0 ? rows.length : overFootage()) - 1];
+          return at?.type === "graphics" && !at.locked && !at.hidden && !taken.has(at.id) ? at : undefined;
+        }
         const top = rows.findIndex((t) => !t.hidden && taken.has(t.id));
         return rows.find((t, i) => t.type === "graphics" && !t.locked && !t.hidden && !taken.has(t.id) && (top < 0 || i < top));
       };
       let track = free();
       if (!track) {
-        const r = await store.addTrack("graphics", 0);
+        const under = overFootage() < 0 ? useProjectStore.getState().project.timeline.tracks.length : overFootage();
+        const r = await store.addTrack("graphics", config.coverFrame ? under : 0);
         if (!r.success) return fail(`could not add a track: ${r.error?.message}`);
         track = free()!;
       }
@@ -152,9 +183,9 @@ export const surface: InspectorSurface<GraphicsConfig> = {
 
     const id = g!.id;
     const t: Partial<Transform> = JSON.parse(JSON.stringify({
-      position: place && { ...g!.transform.position, ...place },
-      scale: config.scale && { ...g!.transform.scale, ...config.scale },
-      rotation: config.rotation, opacity: config.opacity,
+      position: (config.coverFrame || config.position) && { ...g!.transform.position, ...place },
+      scale: scale && { ...g!.transform.scale, ...scale },
+      rotation: config.coverFrame ? 0 : config.rotation, opacity: config.opacity,
     }));
     if (Object.keys(t).length) store.updateShapeTransform(id, t);
     if (kind === "shape") {
@@ -191,7 +222,7 @@ export const surface: InspectorSurface<GraphicsConfig> = {
     const back = (a?: { type: string; duration: number }) => (a && a.type !== "none" ? { type: a.type, durationSec: a.duration } : undefined);
     return JSON.parse(JSON.stringify({
       clipId: g.id, kind: kindOf(g), trackId: g.trackId, startTime: g.startTime, duration: g.duration,
-      position: saidPosition("graphics", position, ctx), scale: { x: scale.x, y: scale.y }, rotation, opacity,
+      position: saidPosition("graphics", position, ctx), size: sizeOf(g, ctx), scale: { x: scale.x, y: scale.y }, rotation, opacity,
       ...(g.type === "shape" ? {
         shape: g.shapeType, fill: { color: g.style.fill.color, opacity: g.style.fill.opacity },
         stroke: { color: g.style.stroke.color, width: g.style.stroke.width, opacity: g.style.stroke.opacity },
