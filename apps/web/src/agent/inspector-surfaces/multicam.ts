@@ -87,6 +87,7 @@ export const surface: InspectorSurface<MulticamConfig> = {
       const track = s().project.timeline.tracks.find((t) => t.id === clip.trackId);
       if (media.get(clip.mediaId)?.type === "audio" || track?.type === "audio") return fail(`angles[${i}]: a sound clip is no camera`);
       if (track?.locked) return fail(`angles[${i}]: its track ${track.id} is locked`);
+      if (track?.hidden) return fail(`angles[${i}]: its track ${track.id} is hidden, so its shots would be black. Show the track first (tracks, op update, hidden false)`);
       if (clips.findIndex((c) => c?.trackId === clip.trackId) !== i) return fail(`angles[${i}]: shares track ${clip.trackId} with another angle. Each camera needs its own track`);
     }
     if (!angles.includes(soundFrom)) return fail(`soundFrom: "${soundFrom}" is not one of the angles`);

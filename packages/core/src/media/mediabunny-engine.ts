@@ -1,4 +1,5 @@
 import { followScreenColours } from "./source-colour";
+import { canvasBlob } from "./canvas-blob";
 import { decodeSize } from "../video/picture-draw";
 import type {
   MediaTrackInfo,
@@ -747,10 +748,7 @@ export class MediaBunnyEngine {
           }
           let dataUrl: string | undefined;
           try {
-            const blob = await clone.convertToBlob({
-              type: "image/jpeg",
-              quality: 0.7,
-            });
+            const blob = await canvasBlob(clone, "image/jpeg", 0.7);
             dataUrl = URL.createObjectURL(blob);
           } catch {}
 
@@ -820,10 +818,7 @@ export class MediaBunnyEngine {
           }
           let dataUrl: string | undefined;
           try {
-            const blob = await clone.convertToBlob({
-              type: "image/jpeg",
-              quality: 0.6,
-            });
+            const blob = await canvasBlob(clone, "image/jpeg", 0.6);
             dataUrl = URL.createObjectURL(blob);
           } catch {}
 
@@ -1324,17 +1319,15 @@ export class MediaBunnyEngine {
     let blob: Blob | null = null;
 
     if (canvas instanceof OffscreenCanvas) {
-      blob = await canvas.convertToBlob({ type: format, quality });
+      blob = await canvasBlob(canvas, format, quality);
     } else if (canvas instanceof HTMLCanvasElement) {
-      blob = await new Promise<Blob | null>((resolve) =>
-        canvas.toBlob(resolve, format, quality),
-      );
+      blob = await canvasBlob(canvas, format, quality);
     } else if (canvas instanceof ImageBitmap) {
       const offscreen = new OffscreenCanvas(canvas.width, canvas.height);
       const ctx = offscreen.getContext("2d");
       if (ctx) {
         ctx.drawImage(canvas, 0, 0);
-        blob = await offscreen.convertToBlob({ type: format, quality });
+        blob = await canvasBlob(offscreen, format, quality);
       }
     }
 
@@ -1411,7 +1404,7 @@ export class MediaBunnyEngine {
           const { canvas } = result;
           let blob: Blob | null = null;
           if (canvas instanceof OffscreenCanvas) {
-            blob = await canvas.convertToBlob({ type: format, quality });
+            blob = await canvasBlob(canvas, format, quality);
           }
 
           if (blob) {

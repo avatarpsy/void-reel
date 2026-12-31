@@ -279,6 +279,15 @@ describe("multicam", () => {
     expect(seen).toEqual([[[0, 2, 0, true], [5, 8, 5, true]], [[2, 5, 3, true]], [[0, 8, 0, false]]]);
   });
 
+  it("says a camera on a hidden track would be black instead of cutting to it", async () => {
+    twoCameras();
+    const { project } = st();
+    const tracks = project.timeline.tracks.map((t) => (t.id === "t2" ? { ...t, hidden: true } : t));
+    useProjectStore.setState({ project: { ...project, timeline: { ...project.timeline, tracks } } });
+    const r = await run("multicam", { angles: ["wide", "close"], cuts: [{ time: 2, angle: "close" }] });
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining("t2 is hidden") });
+  });
+
   describe("syncBySound", () => {
     let sounds: Record<string, Float32Array>;
     beforeEach(() => {

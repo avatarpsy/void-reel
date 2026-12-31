@@ -1,3 +1,4 @@
+import { canvasBlob } from "@openreel/core";
 export interface BackgroundPreset {
   id: string;
   name: string;
@@ -507,16 +508,7 @@ export async function generateBackgroundBlob(
   height: number = 1080,
 ): Promise<Blob> {
   const canvas = preset.generate(width, height);
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => {
-        if (blob) resolve(blob);
-        else reject(new Error("Failed to generate background blob"));
-      },
-      "image/png",
-      1.0,
-    );
-  });
+  return canvasBlob(canvas, "image/png");
 }
 
 export function generateThumbnail(

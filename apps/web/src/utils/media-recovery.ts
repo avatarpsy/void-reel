@@ -1,4 +1,4 @@
-import type { MediaItem } from "@openreel/core";
+import { canvasBlob, type MediaItem } from "@openreel/core";
 
 export async function generateThumbnailFromBlob(
   blob: Blob,
@@ -39,18 +39,9 @@ export async function generateThumbnailFromBlob(
         const ctx = canvas.getContext("2d");
         if (ctx) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          canvas.toBlob(
-            (thumbBlob) => {
-              cleanup();
-              if (thumbBlob) {
-                resolve(URL.createObjectURL(thumbBlob));
-              } else {
-                resolve(null);
-              }
-            },
-            "image/jpeg",
-            0.7,
-          );
+          void canvasBlob(canvas, "image/jpeg", 0.7)
+            .then((thumb) => resolve(URL.createObjectURL(thumb)), () => resolve(null))
+            .finally(cleanup);
         } else {
           cleanup();
           resolve(null);

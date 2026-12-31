@@ -1,4 +1,5 @@
 import type { ExportProgress } from "../export/types";
+import { canvasBlob } from "./canvas-blob";
 import { yieldToEventLoop } from "../utils/yield";
 
 type FFmpegInstance = {
@@ -638,7 +639,7 @@ export class FFmpegFallback {
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(image, 0, 0, width, height);
 
-        const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.95 });
+        const blob = await canvasBlob(canvas, "image/jpeg", 0.95);
         const arrayBuffer = await blob.arrayBuffer();
         const data = new Uint8Array(arrayBuffer);
 

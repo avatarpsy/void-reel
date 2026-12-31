@@ -14,6 +14,7 @@
  *   3. leaves overlays (particles/alpha sequences) and tutorials
  *      library-only for the user/agent to place deliberately.
  */
+import { canvasBlob } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
 import { useVoidspaceStore } from "../stores/voidspace-store";
 import { fetchMediaBlob } from "./voidspace-loader";
@@ -112,7 +113,7 @@ async function makePhotoPlaceholderBlob(w: number, h: number): Promise<Blob | nu
     ctx.fillStyle = "rgba(255,255,255,0.55)";
     ctx.font = `400 ${Math.round(ch * 0.05)}px sans-serif`;
     ctx.fillText("drop an image here or ask the agent", cw / 2, ch * 0.57);
-    return await new Promise<Blob | null>((res) => canvas.toBlob((b) => res(b), "image/png"));
+    return await canvasBlob(canvas, "image/png");
   } catch {
     return null;
   }

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { canvasBlob } from "@openreel/core";
 import { subscribeWithSelector } from "zustand/middleware";
 import type {
   ClipEngineState,
@@ -1335,10 +1336,7 @@ export const useProjectStore = create<ProjectState>()(
                 // survives reloads with no re-hydration needed.
                 try {
                   if (thumb.canvas instanceof OffscreenCanvas) {
-                    const blob = await thumb.canvas.convertToBlob({
-                      type: "image/jpeg",
-                      quality: 0.7,
-                    });
+                    const blob = await canvasBlob(thumb.canvas, "image/jpeg", 0.7);
                     thumbUrl = await new Promise<string>((resolve, reject) => {
                       const fr = new FileReader();
                       fr.onload = () => resolve(fr.result as string);
@@ -1536,10 +1534,7 @@ export const useProjectStore = create<ProjectState>()(
               } else if (thumb.canvas) {
                 try {
                   if (thumb.canvas instanceof OffscreenCanvas) {
-                    const blob = await thumb.canvas.convertToBlob({
-                      type: "image/jpeg",
-                      quality: 0.7,
-                    });
+                    const blob = await canvasBlob(thumb.canvas, "image/jpeg", 0.7);
                     thumbUrl = URL.createObjectURL(blob);
                   } else if (thumb.canvas instanceof HTMLCanvasElement) {
                     thumbUrl = thumb.canvas.toDataURL("image/jpeg", 0.7);
@@ -1873,7 +1868,7 @@ export const useProjectStore = create<ProjectState>()(
             ctx.drawImage(bitmap, 0, 0, tw, th);
             bitmap.close();
 
-            const thumbBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.75 });
+            const thumbBlob = await canvasBlob(canvas, "image/jpeg", 0.75);
             thumbnailUrl = await new Promise<string>((resolve, reject) => {
               const reader = new FileReader();
               reader.onload = () => resolve(reader.result as string);

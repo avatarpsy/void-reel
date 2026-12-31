@@ -1,4 +1,5 @@
 import type { Project } from "../types/project";
+import { canvasBlob } from "../media/canvas-blob";
 import type {
   VideoExportSettings,
   AudioExportSettings,
@@ -836,10 +837,7 @@ export class ExportEngine {
         renderedFrame.image.close();
       }
       const mimeType = this.getImageMimeType(fullSettings.format);
-      const blob = await canvas.convertToBlob({
-        type: mimeType,
-        quality: fullSettings.quality / 100,
-      });
+      const blob = await canvasBlob(canvas, mimeType, fullSettings.quality / 100);
 
       return {
         success: true,

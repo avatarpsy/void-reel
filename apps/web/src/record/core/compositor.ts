@@ -13,6 +13,7 @@
  * Framework-free: the Studio recorder uses the same file
  * (openreel-video apps/web/src/record/core/compositor.ts); keep the two identical.
  */
+import { canvasBlob } from "@openreel/core";
 import { planRecording, type DrawItem, type RecSource } from './recordingLayout'
 
 export interface LiveSource extends RecSource {
@@ -240,8 +241,7 @@ export class Compositor {
     c.width = Math.round(this.width * scale)
     c.height = Math.round(this.height * scale)
     c.getContext('2d')!.drawImage(this.canvas, 0, 0, c.width, c.height)
-    const blob = await new Promise<Blob | null>(r => c.toBlob(r, 'image/jpeg', 0.75))
-    if (!blob) return ''
+    const blob = await canvasBlob(c, 'image/jpeg', 0.75)
     const buf = new Uint8Array(await blob.arrayBuffer())
     let s = ''
     for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000))

@@ -79,3 +79,4 @@ export {
   isAnimatedGif,
 } from "./gif-decoder";
 export type { GifFrame, DecodedGif, GifFrameCache } from "./gif-decoder";
+export { canvasBlob } from "./canvas-blob";

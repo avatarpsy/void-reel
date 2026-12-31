@@ -1,3 +1,4 @@
+import { canvasBlob } from "./canvas-blob";
 import type { WaveformData } from "./types";
 import type { MultiResolutionWaveform } from "./waveform-generator";
 import {
@@ -383,23 +384,7 @@ export class WaveformRenderer {
       throw new Error("Canvas not set");
     }
 
-    if (this.canvas instanceof OffscreenCanvas) {
-      return this.canvas.convertToBlob({ type, quality });
-    }
-
-    return new Promise((resolve, reject) => {
-      (this.canvas as HTMLCanvasElement).toBlob(
-        (blob) => {
-          if (blob) {
-            resolve(blob);
-          } else {
-            reject(new Error("Failed to create blob"));
-          }
-        },
-        type,
-        quality,
-      );
-    });
+    return canvasBlob(this.canvas, type, quality);
   }
 
   static getOptimalResolution(pixelsPerSecond: number): number {

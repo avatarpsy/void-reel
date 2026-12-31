@@ -1,4 +1,5 @@
 import { useEffect, useCallback, useRef, lazy, Suspense, useState } from "react";
+import { canvasBlob } from "@openreel/core";
 import { clipsOf, lightUp, namedClips, touchedClips } from "./services/agent-touch";
 import { slimForSave } from "./services/project-slim";
 import { canvasSizeOf } from "./services/canvas-shape";
@@ -3528,7 +3529,7 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               const cctx = canvas.getContext("2d") as OffscreenCanvasRenderingContext2D;
               cctx.drawImage(rendered.image, 0, 0);
               try { rendered.image.close(); } catch { /* already closed */ }
-              const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.82 });
+              const blob = await canvasBlob(canvas, "image/jpeg", 0.82);
               const dataUrl = await new Promise<string>((resolve, reject) => {
                 const fr = new FileReader();
                 fr.onload = () => resolve(String(fr.result));
