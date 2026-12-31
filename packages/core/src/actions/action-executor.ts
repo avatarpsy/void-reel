@@ -759,13 +759,28 @@ export class ActionExecutor {
         const params = action.params as {
           trackId: string;
           newPosition: number;
+          overGraphics?: string[];
         };
         const trackIndex = timeline.tracks.findIndex(
           (t: MutableTrack) => t.id === params.trackId,
         );
         if (trackIndex !== -1) {
+          const graphicsUnder = (at: number): string[] =>
+            timeline.tracks.slice(at + 1).filter((t: MutableTrack) => t.type === "graphics").map((t: MutableTrack) => t.id);
+          const before = new Map<string, string[]>(timeline.tracks.map((t: MutableTrack, i: number) => [t.id, graphicsUnder(i)]));
           const [track] = timeline.tracks.splice(trackIndex, 1);
           timeline.tracks.splice(params.newPosition, 0, track);
+          // Moving a picture above graphics, or graphics under a picture, says which
+          // covers which. So does asking for the place it already has.
+          const stays = params.newPosition === trackIndex;
+          timeline.tracks = timeline.tracks.map((t: MutableTrack, i: number) => {
+            if (t.type !== "video" && t.type !== "image") return t;
+            const under = graphicsUnder(i);
+            const over = params.overGraphics
+              ? params.overGraphics.includes(t.id)
+              : !!t.overGraphics || (stays ? t === track && under.length > 0 : under.some((id) => !before.get(t.id)!.includes(id)));
+            return !!t.overGraphics === over ? t : { ...t, overGraphics: over };
+          });
         }
         break;
       }

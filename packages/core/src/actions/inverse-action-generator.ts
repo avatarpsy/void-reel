@@ -229,6 +229,7 @@ export class InverseActionGenerator {
         return this.createInverseAction(action, "track/reorder", {
           trackId: action.params.trackId,
           newPosition: currentPosition,
+          overGraphics: timeline.tracks.filter((t) => t.overGraphics).map((t) => t.id),
         });
       }
 

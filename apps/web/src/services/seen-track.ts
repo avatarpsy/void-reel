@@ -2,7 +2,7 @@
  * Where a picture has to go to be seen. A higher row covers a lower one, and an
  * image added over a video used to land on a new row under it.
  */
-import type { Track } from "@openreel/core";
+import { paintOrder, type Track } from "@openreel/core";
 import { useProjectStore } from "../stores/project-store";
 import { allGraphicClips } from "./clip-engine-state";
 
@@ -37,8 +37,10 @@ export function coverOf(clipId: string): Cover[] {
   const row = rows.findIndex((r) => r.some((c) => c.id === clipId));
   if (row < 0) return [];
   const own = rows[row].find((c) => c.id === clipId)!;
-  // Titles and graphics are drawn over every picture; among their own kind the higher row wins.
-  return tracks().flatMap((t, i) => (i < row && !t.hidden && isPicture(t) === isPicture(tracks()[row]) ? rows[i] : [])
+  // What is painted later covers it. Words over a picture are meant to be there and do not count.
+  const painted = paintOrder(tracks(), own.startTime).map((s) => s.track.id);
+  const at = painted.lastIndexOf(tracks()[row].id);
+  return tracks().flatMap((t, i) => (painted.lastIndexOf(t.id) > at && !(t.type === "text" && isPicture(tracks()[row])) ? rows[i] : [])
     .map((c) => ({ clipId: c.id, trackId: t.id, trackName: t.name, from: Math.max(c.startTime, own.startTime), to: Math.min(c.startTime + c.duration, own.startTime + own.duration) }))
     .filter((c) => c.to - c.from > 1e-3));
 }

@@ -49,4 +49,24 @@ describe("a picture that is added is seen", () => {
     expect(coverOf("a")).toEqual([{ clipId: "l", trackId: "logo", trackName: "logo", from: 2, to: 4 }]);
     expect(coverOf("l")).toEqual([]);
   });
+
+  const over = () => Object.fromEntries(st().project.timeline.tracks.map((t) => [t.id, !!t.overGraphics]));
+  it("puts a picture over a graphic when its row is moved above it, and undo puts it back", async () => {
+    set(track("card", "graphics"), track("art", "image", [["l", 0, 5]]), track("v", "video", [["a", 0, 5]]));
+    await st().reorderTrack("art", 0);
+    expect([order(), over()]).toEqual([["art", "card", "v"], { art: true, card: false, v: false }]);
+    await st().undo();
+    expect([order(), over()]).toEqual([["card", "art", "v"], { art: false, card: false, v: false }]);
+  });
+
+  it("does the same when the graphic is moved under it, or when it is asked for the row it has", async () => {
+    set(track("card", "graphics"), track("art", "image", [["l", 0, 5]]), track("v", "video", [["a", 0, 5]]));
+    await st().reorderTrack("card", 1);
+    expect(over()).toEqual({ art: true, card: false, v: false });
+    set(track("art", "image", [["l", 0, 5]]), track("card", "graphics"), track("v", "video", [["a", 0, 5]]));
+    await st().reorderTrack("v", 2);
+    expect(over()).toEqual({ art: false, card: false, v: false });
+    await st().reorderTrack("art", 0);
+    expect(over()).toEqual({ art: true, card: false, v: false });
+  });
 });

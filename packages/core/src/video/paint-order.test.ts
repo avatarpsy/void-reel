@@ -11,6 +11,14 @@ it("paints titles over footage wherever their track is", () => {
   expect(names([base, text])).toEqual(["footage", "title"]);
   expect(names([track("cut", "video", [clip(false)]), text, base])).toEqual(["footage", "cut", "title"]);
 });
+it("lets a picture that was put above a graphic cover it, and only what is under it", () => {
+  const card = track("card", "graphics"), art = { ...track("art", "image"), overGraphics: true }, two = { ...track("two", "image"), overGraphics: true };
+  expect(names([art, card, base])).toEqual(["footage", "card", "art"]);
+  expect(names([logo, art, card, base, text])).toEqual(["footage", "title", "card", "art", "logo"]);
+  expect(names([two, art, card, base])).toEqual(["footage", "card", "art", "two"]);
+  expect(names([card, art, base])).toEqual(["footage", "art", "card"]);
+  expect(names([track("art", "image"), card, base])).toEqual(["footage", "art", "card"]);
+});
 it("puts a cut out subject in front of every title, or of the one it names", () => {
   const cut = (...c: Parameters<typeof clip>) => track("cut", "video", [clip(...c)]);
   for (const tracks of [[logo, text, cut(true), base], [cut(true), logo, text, base]]) expect(names(tracks)).toEqual(["footage", "title", "logo", "cut"]);

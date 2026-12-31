@@ -6,6 +6,7 @@
 import type { Track } from "@openreel/core";
 import type { InspectorSurface } from "./types";
 import { useProjectStore } from "../../stores/project-store";
+import { coverOf } from "../../services/seen-track";
 
 const TYPES = ["video", "audio", "image", "text", "graphics"] as const;
 
@@ -44,7 +45,7 @@ export const surface: InspectorSurface<TracksConfig> = {
       name: { type: "string", minLength: 1 },
       position: {
         type: "integer", minimum: 0,
-        description: "Row in the list, 0 = top. For pictures a higher row covers a lower one; text and graphics always sit over video.",
+        description: "Row in the list, 0 = top. A higher row covers a lower one. Text and graphics start out over every picture, wherever their row is: move a picture's track above a graphics track and it covers that graphic. For a logo on a coloured card: the shape, then the logo's track moved above the shape's.",
       },
       hidden: { type: "boolean", description: "Leave the track out of the picture and the film." },
       muted: { type: "boolean" },
@@ -83,7 +84,7 @@ export const surface: InspectorSurface<TracksConfig> = {
       }
       if (config.name && config.name !== tracks()[at].name) store.renameTrack(id, config.name);
       const to = config.position === undefined ? at : row(config.position, tracks().length - 1);
-      if (to !== at) {
+      if (config.position !== undefined) {
         const r = await store.reorderTrack(id, to);
         if (!r?.success) return failed(r, "position");
       }
@@ -94,7 +95,8 @@ export const surface: InspectorSurface<TracksConfig> = {
       const r = await store[method](id, config[field]);
       if (!r?.success) return failed(r, field);
     }
-    return { ok: true, note: `${config.op === "add" ? "added" : "updated"} ${id}` };
+    const over = [...new Set((tracks().find((t) => t.id === id)?.clips ?? []).flatMap((c) => coverOf(c.id)).map((c) => c.clipId))];
+    return { ok: true, note: `${config.op === "add" ? "added" : "updated"} ${id}${over.length ? `, still under ${over.join(", ")}` : ""}` };
   },
 
   read: (_target, ctx) => describe(ctx.project.timeline.tracks),

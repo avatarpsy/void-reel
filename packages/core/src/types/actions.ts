@@ -89,7 +89,8 @@ export type TrackAction =
       };
     }
   | { type: "track/remove"; params: { trackId: string } }
-  | { type: "track/reorder"; params: { trackId: string; newPosition: number } }
+  /** `overGraphics` is for undo: the picture tracks that covered graphics before the move. */
+  | { type: "track/reorder"; params: { trackId: string; newPosition: number; overGraphics?: string[] } }
   | { type: "track/lock"; params: { trackId: string; locked: boolean } }
   | { type: "track/hide"; params: { trackId: string; hidden: boolean } }
   | { type: "track/mute"; params: { trackId: string; muted: boolean } }

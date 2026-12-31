@@ -1853,7 +1853,7 @@ export const Preview: React.FC<{ readOnly?: boolean }> = ({ readOnly = false }) 
       const videoTracks = tracks.filter((t) => t.type === "video" && !t.hidden);
       // A nested sequence has no file for a <video> element to play: anything
       // nested still ahead of the playhead goes through the compositor.
-      if (tracks.some((t) => !t.hidden && t.clips.some((c) => needsFullRender(c) && c.startTime + c.duration > startPosition))) {
+      if (tracks.some((t) => !t.hidden && (t.overGraphics || t.clips.some((c) => needsFullRender(c) && c.startTime + c.duration > startPosition)))) {
         return { canUse: false, clips: [] };
       }
 

@@ -85,6 +85,8 @@ export interface Track {
   readonly hidden: boolean;
   readonly muted: boolean;
   readonly solo: boolean;
+  /** Pictures only: somebody put this row above a graphics row, so it covers the graphics under it. See `paintOrder`. */
+  readonly overGraphics?: boolean;
 }
 
 /**
