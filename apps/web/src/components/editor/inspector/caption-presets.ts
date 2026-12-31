@@ -19,7 +19,8 @@ export interface CaptionPreset {
   style: Partial<TextStyle>;
   /** Shown whole, with no word moving. */
   still?: true;
-  /** An older look: videos and saved methods that name it keep it, the panel no longer offers it. */
+  /** An older look: a saved method that names it keeps it, the panel no longer offers it. ("Clean" was drawn anew under
+   *  its own name. Captions already in a video keep their full style, whatever their look was called.) */
   older?: true;
 }
 
