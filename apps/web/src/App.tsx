@@ -26,6 +26,7 @@ import { useRouter } from "./hooks/use-router";
 import { useKieAIPoller } from "./hooks/useKieAIPoller";
 import { ensureWhisperModel } from "./services/teleprompter-asr";
 import { isRenderOnly } from "./services/render-only";
+import { isPhoneOrTablet } from "./services/device-class";
 import { localCopyIsNewest, shouldTakeNewerSave } from "./services/saved-cut";
 import { inSequence, sequenceOfClip } from "./services/sequence-context";
 import { SOCIAL_MEDIA_PRESETS, getSpeedEngine, getMediaEngine, captionOwnerId, reconcileFreshSequences, compoundIdOfClip, type MediaMetadata, type SocialMediaCategory } from "@openreel/core";
@@ -4277,7 +4278,9 @@ function LocalApp() {
   // page already fetched it this is a no-op; it never re-downloads.
   useEffect(() => {
     // Not in a render-only copy: nobody records there (services/render-only.ts).
-    if (isRenderOnly()) return;
+    // Nor on a phone or tablet: the model and its runtime take more memory than an iPhone gives a page, and iOS closed
+    // the editor in the middle of an edit (31 Dec 2026). The recorder still loads it when a teleprompter is used.
+    if (isRenderOnly() || isPhoneOrTablet()) return;
     ensureWhisperModel();
   }, []);
   const createNewProject = useProjectStore((state) => state.createNewProject);
