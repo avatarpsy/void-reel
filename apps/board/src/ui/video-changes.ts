@@ -13,7 +13,7 @@ export interface VideoChanges { bar(): unknown; changed(): void; start(): void; 
 export function videoChanges(draw: () => void, saveAll: () => void): VideoChanges {
   const boardId = new URLSearchParams(location.search).get('board') ?? '';
   const projectId = boardId.startsWith('bv_') ? boardId.slice(3) : '';
-  let now: { finished?: boolean; changes?: string; note?: string; credits?: number; in_editor?: string } = {};
+  let now: { finished?: boolean; changes?: string; note?: string; credits?: number; /** Done by the agent in the chat, not by this button alone. */ in_chat?: boolean } = {};
   let state: '' | 'sending' | 'sent' = '';
   let said = '';
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -41,10 +41,10 @@ export function videoChanges(draw: () => void, saveAll: () => void): VideoChange
     bar() {
       if (!projectId || (!said && !(now.finished && (now.changes || now.note)))) return nothing;
       const free = !(now.credits! > 0);
-      return html`<div class="vs-video-bar" role="status"><span>${said || [now.changes, now.note, now.in_editor].filter(Boolean).join(' ')}</span>${
-        state === 'sent' || now.in_editor || !now.changes ? nothing : html`<button type="button" ?disabled=${state === 'sending'} @click=${() => {
+      return html`<div class="vs-video-bar" role="status"><span>${said || [now.changes, now.note].filter(Boolean).join(' ')}</span>${
+        state === 'sent' || !now.changes ? nothing : html`<button type="button" ?disabled=${state === 'sending'} @click=${() => {
           saveAll(); state = 'sending'; said = ''; draw(); tell('voidspace:video-update');
-        }}>${state === 'sending' ? 'Updating…' : 'Update the video'}<small>${free ? 'free' : `about ${now.credits} credit${now.credits === 1 ? '' : 's'}`}</small></button>`}</div>`;
+        }}>${state === 'sending' ? 'Updating…' : 'Update the video'}<small>${now.in_chat ? 'in the chat' : free ? 'free' : `about ${now.credits} credit${now.credits === 1 ? '' : 's'}`}</small></button>`}</div>`;
     },
   };
 }

@@ -38,6 +38,7 @@ import { normSwapUrl } from "./live-swap-authority";
 import {
   asOneUndoStep, carryOwnedCaptions, clipWindow, ownedCaptions, removeOwnedCaptions,
 } from "./caption-cascade";
+import { applyCutPlan, cutItems, planPutIn, planTakeOut, type CutPlan } from "./cut-time";
 
 export type BoardUpdateKind = "take" | "first_frame" | "retime" | "remove" | "reorder";
 
@@ -58,6 +59,11 @@ export interface BoardUpdate {
   newShot?: boolean;
   /** `reorder`: every shot id in board order. */
   order?: string[];
+  /**
+   * `remove`, `retime`, `take`: the rest of the video follows. Nobody is at the editor to close the gap (the person
+   * changed it on their phone), so the time goes out of, or into, every track at once (cut-time.ts).
+   */
+  follow?: boolean;
   /** The shot's title, for names and messages. */
   title?: string;
 }
@@ -356,6 +362,55 @@ function mediaOf(mediaId: string): MediaItem | undefined {
   return store().getMediaItem(mediaId);
 }
 
+/** The shot's pictures in order of time, as the cut plays them: a split shot is several. */
+const playedPieces = (shotId: string): Clip[] => {
+  const main = findShotClip(project(), shotId);
+  return !main ? [] : shotPieces(project(), shotId, main.clip.id)
+    .flatMap((id) => { const at = clipNow(id); return at && at.track.type !== "audio" ? [at.clip] : []; })
+    .sort((a, b) => a.startTime - b.startTime);
+};
+
+/** Take these stretches out of the whole cut, the last one first. Nothing is changed when one cannot go. */
+async function takeOut(windows: Array<[number, number]>, without: ReadonlySet<string>, before?: () => Promise<void>): Promise<string> {
+  const late = [...windows].filter(([a, b]) => b - a > 0.02).sort((a, b) => b[0] - a[0]);
+  const plan = ([a, b]: [number, number], skip?: ReadonlySet<string>): CutPlan => planTakeOut(cutItems(skip), a, b);
+  for (const w of late) { const p = plan(w, without); if ("refused" in p) return p.refused; }
+  await before?.();
+  for (const w of late) { const p = plan(w); if (!("refused" in p)) await applyCutPlan("Close the time", p); }
+  return "";
+}
+
+/** `retime` with `follow`: the shot plays `target` seconds in all, and what comes after it starts when it ends. */
+async function retimeAll(u: BoardUpdate, pieces: Clip[], target: number): Promise<BoardUpdateResult> {
+  const base = { kind: u.kind, shotId: u.shotId, clipId: pieces[0].id, startTime: round(pieces[0].startTime) };
+  const now = pieces.reduce((t, c) => t + c.duration, 0);
+  let over = now - target;
+  if (Math.abs(over) < 0.02) return { ...base, status: "unchanged", detail: `${label(u)} is already ${round(now)}s.` };
+  let refused = "";
+  await asOneUndoStep("Retime from board", async () => {
+    if (over > 0) {
+      const windows: Array<[number, number]> = [];
+      for (const c of [...pieces].reverse()) {
+        const gone = Math.min(over, c === pieces[0] ? c.duration - 0.05 : c.duration);
+        if (gone > 0) { windows.push([c.startTime + c.duration - gone, c.startTime + c.duration]); over -= gone; }
+      }
+      refused = await takeOut(windows, new Set());
+      return;
+    }
+    const last = pieces[pieces.length - 1];
+    const media = mediaOf(last.mediaId);
+    const plan = planRetime(last, media && media.type !== "image" ? Number(media.metadata?.duration) || 0 : 0, last.duration - over, Infinity);
+    const more = plan.duration - last.duration;
+    if (more < 0.02) { over = 0; return; }
+    await applyCutPlan("Make room", planPutIn(cutItems(), last.startTime + last.duration, more));
+    const r = await store().trimClip(last.id, plan.inPoint, plan.outPoint);
+    if (!r.success) refused = r.error?.message ?? "trim failed";
+  });
+  if (refused) return { ...base, status: "failed", detail: `${label(u)} could not get its new length by itself: ${refused}.` };
+  const plays = playedPieces(String(u.shotId)).reduce((t, c) => t + c.duration, 0);
+  return { ...base, status: Math.abs(plays - now) < 0.02 ? "unchanged" : "applied", duration: round(plays), detail: `${label(u)} now plays ${round(plays)}s, and the rest of the video follows it.` };
+}
+
 const label = (u: BoardUpdate) => (u.title ? `"${u.title}"` : `shot ${u.shotId}`);
 
 async function applyPicture(u: BoardUpdate, mediaType: "video" | "image"): Promise<BoardUpdateResult> {
@@ -394,6 +449,7 @@ async function applyPicture(u: BoardUpdate, mediaType: "video" | "image"): Promi
     // clips carrying its shotId (split keeps it); each takes the new take and
     // keeps its OWN start and trim, so every piece shows the same moment of it.
     const pieces = shotPieces(project(), shotId, found.clip.id);
+    const was = new Map(pieces.map((id) => [id, clipWindow(id)]));
     let done = 0;
     let lastReason = "";
     for (const piece of pieces) {
@@ -402,6 +458,15 @@ async function applyPicture(u: BoardUpdate, mediaType: "video" | "image"): Promi
       else lastReason = r.reason;
     }
     if (!done) return { ...base, status: "failed", clipId: found.clip.id, detail: lastReason || "The take could not be placed." };
+    // A shorter take would leave nothing to see until the next shot.
+    if (u.follow) {
+      const short = pieces.flatMap((id): Array<[number, number]> => {
+        const a = was.get(id), b = clipWindow(id);
+        return a && b && b.duration < a.duration ? [[b.startTime + b.duration, a.startTime + a.duration]] : [];
+      });
+      const refused = short.length ? await takeOut(short, new Set()) : "";
+      if (refused) return { ...base, status: "failed", clipId: found.clip.id, detail: `The new take of ${label(u)} is shorter, and the time after it could not be closed by itself: ${refused}.` };
+    }
     const after = clipNow(found.clip.id)?.clip ?? found.clip;
     return {
       ...base, status: "applied", clipId: after.id, startTime: round(after.startTime), duration: round(after.duration),
@@ -457,6 +522,7 @@ async function applyRetime(u: BoardUpdate): Promise<BoardUpdateResult> {
   if (!shotId || !(target > 0)) return { ...base, status: "failed", detail: "A retime needs a shotId and durationSec > 0." };
   const found = findShotClip(project(), shotId);
   if (!found) return { ...base, status: "skipped", detail: `${label(u)} has no clip on the timeline to retime.` };
+  if (u.follow) return retimeAll(u, playedPieces(shotId), target);
   const media = mediaOf(found.clip.mediaId);
   const md = media && media.type !== "image" ? Number(media.metadata?.duration) || 0 : 0;
   const nextStart = found.track.clips
@@ -491,7 +557,7 @@ async function applyRemove(u: BoardUpdate): Promise<BoardUpdateResult> {
   if (!family.length) return { ...base, status: "unchanged", detail: `${label(u)} has nothing on the timeline.` };
   let removed = 0;
   const errors: string[] = [];
-  await asOneUndoStep("Remove shot from board", async () => {
+  const takeClips = async () => {
     for (const { clip } of family) {
       const owned = ownedCaptions(clip.id);
       const r = await store().removeClip(clip.id);
@@ -499,7 +565,14 @@ async function applyRemove(u: BoardUpdate): Promise<BoardUpdateResult> {
       removed++;
       if (owned.length) await removeOwnedCaptions(owned);
     }
-  });
+  };
+  if (u.follow) {
+    const windows = playedPieces(shotId).map((c): [number, number] => [c.startTime, c.startTime + c.duration]);
+    const refused = await asOneUndoStep("Remove shot from board", () => takeOut(windows, new Set(family.map((l) => l.clip.id)), takeClips));
+    if (refused) return { ...base, status: "failed", detail: `${label(u)} could not be taken out by itself: ${refused}.` };
+    return { ...base, status: "applied", detail: `${label(u)} is out, and the rest of the video follows.` };
+  }
+  await asOneUndoStep("Remove shot from board", takeClips);
   if (!removed) return { ...base, status: "failed", detail: errors.join("; ") || "Nothing could be removed." };
   return {
     ...base, status: "applied",
@@ -560,6 +633,7 @@ function sequenceOfShot(shotId: string): string | null | undefined {
 export async function applyBoardUpdate(u: BoardUpdate): Promise<BoardUpdateResult> {
   // Reorder is a master-timeline operation; everything else follows its shot.
   const where = u?.kind && u.kind !== "reorder" ? sequenceOfShot(u.shotId ?? "") : undefined;
+  if (where && u.follow && u.kind !== "take") return { kind: u.kind, shotId: u.shotId, status: "failed", detail: `${label(u)} sits inside a sequence of its own, so its time cannot be closed by itself.` };
   if (where !== undefined) return inSequence(where, () => applyBoardUpdateHere(u));
   return applyBoardUpdateHere(u);
 }
@@ -590,4 +664,14 @@ export async function applyBoardUpdates(updates: ReadonlyArray<BoardUpdate>): Pr
 export async function applyBoardUpdatesFor(projectId: string, updates: ReadonlyArray<BoardUpdate>): Promise<BoardUpdateResult[]> {
   await whenBoardProjectReady(projectId);
   return applyBoardUpdates(updates);
+}
+
+/**
+ * For a copy that only makes the video: what the person changed has to be in it, or no video is made. A shot that was
+ * taken out needs nothing else done to it. Answers what could not be done, '' when everything is in.
+ */
+export async function applyForRender(updates: ReadonlyArray<BoardUpdate>): Promise<string> {
+  const out = new Set(updates.filter((u) => u.kind === "remove").map((u) => u.shotId));
+  const bad = (await applyBoardUpdates(updates)).find((r) => r.status === "failed" || (r.status === "skipped" && r.kind !== "first_frame" && !out.has(r.shotId)));
+  return bad?.detail ?? "";
 }

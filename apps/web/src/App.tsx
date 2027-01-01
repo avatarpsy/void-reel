@@ -17,7 +17,7 @@ import { useEngineStore } from "./stores/engine-store";
 import { liveSwapAuthority, LIVE_SWAP_AUTHORITY_TTL_MS, normSwapUrl, recordLiveSwap } from "./services/live-swap-authority";
 import { planTakeWindow } from "./services/replace-clip-take";
 import { ensureUrlMedia } from "./services/url-media";
-import { applyBoardUpdatesFor, isBoardLinkedClip, linkClipToShot, markBoardProjectReady, whenBoardProjectReady, type BoardUpdate } from "./services/board-updates";
+import { applyBoardUpdatesFor, applyForRender, isBoardLinkedClip, linkClipToShot, markBoardProjectReady, whenBoardProjectReady, type BoardUpdate } from "./services/board-updates";
 import { RECORDINGS_CATEGORY, recentImports, recentRecordings } from "./services/media-sections";
 const SharedVideo = lazy(() => import('./SharedVideo'));
 import { sharedProjectId, installSharePreparation } from '@openreel/asset-browser';
@@ -2451,6 +2451,14 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
               break;
             }
             try {
+              // A hidden copy that only makes the video: all of it goes in, or it says what could not.
+              if ((msg as any).strict === true) {
+                await whenBoardProjectReady(projectId);
+                const missing = await applyForRender(updates);
+                if (missing) throw new Error(`${missing} Ask for it in the chat.`);
+                reply({ type: "voidspace:board-update-applied", requestId: msg.requestId, ok: true, results: [] });
+                break;
+              }
               const results = await applyBoardUpdatesFor(projectId, updates);
               reply({ type: "voidspace:board-update-applied", requestId: msg.requestId, ok: true, results });
             } catch (err: any) {
@@ -3591,6 +3599,13 @@ export function useVideoRpc(sourceBoardIdRef?: { current: string }) {
             const healed = loader.migrateLegacyFallbackMediaIds(loader.healGraphicBlends(raw));
             if (typeof msg.name === "string" && msg.name) (healed as any).name = msg.name;
             loadProject(healed);
+            // What the person changed on the shots page since they saved this cut (the website's timeline-state `updates`).
+            const since = Array.isArray((msg as any).updates) ? (msg as any).updates as BoardUpdate[] : [];
+            const missing = since.length ? await applyForRender(since) : "";
+            if (missing) {
+              reply({ type: "voidspace:error", requestId: msg.requestId, error: `${missing} Ask for it in the chat.` });
+              break;
+            }
             reply({ type: "voidspace:load-project", requestId: msg.requestId, ok: true, ...loadedProjectSummary() });
             break;
           }

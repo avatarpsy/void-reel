@@ -267,12 +267,12 @@ window.__rpc = (p, t = 60000) => new Promise((res) => {
   f.contentWindow.postMessage({ ...p, requestId: id }, location.origin);
 });
 window.__ready = async () => { const r = await window.__rpc({ type: 'voidspace:get-state' }, 2500); return !!(r && r.state); };
-window.__load = async (job, kind, sceneListId) => {
+window.__load = async (job, kind, sceneListId, updates) => {
   const json = await (await fetch('/__export/job/' + job + '/project.json')).text();
   // A project no editor has opened: the editor builds the cut from its scenes
   // (and downloads their media while it does), so it gets longer.
   if (kind === 'scene-list') return window.__rpc({ type: 'voidspace:load-scene-list', sceneListId, tree: json }, 600000);
-  return window.__rpc({ type: 'voidspace:load-project', project: json }, 120000);
+  return window.__rpc({ type: 'voidspace:load-project', project: json, updates }, updates.length ? 600000 : 120000);
 };
 window.__export = (job, settings) => {
   window.__done = null;
@@ -539,7 +539,7 @@ async function loadProjectJson(spec) {
     const text = await fsp.readFile(spec.file, 'utf8');
     const j = JSON.parse(text);
     // Accept either the bare project or the timeline-state reply.
-    if (j && typeof j.json === 'string') return { json: j.json, name: path.basename(spec.file, '.json') };
+    if (j && typeof j.json === 'string') return { json: j.json, name: path.basename(spec.file, '.json'), updates: Array.isArray(j.updates) ? j.updates : [] };
     return { json: text, name: j?.name || path.basename(spec.file, '.json') };
   }
   if (!TOKEN) throw new Error(`no credentials: set ${opt('token-env', 'VOIDSPACE_TOKEN')} to an ID token or a vsk_ API key`);
@@ -551,7 +551,8 @@ async function loadProjectJson(spec) {
   if (body?.hasBlob && typeof body.json === 'string') {
     let name = spec.id;
     try { name = JSON.parse(body.json)?.name || spec.id; } catch { /* keep id */ }
-    return { kind: 'project', json: body.json, name };
+    // What the person changed on the shots page since: the editor puts it in before it renders.
+    return { kind: 'project', json: body.json, name, updates: Array.isArray(body.updates) ? body.updates : [] };
   }
   // No editor has saved this project (it was made only as data). Its scenes,
   // read with the same credentials, are what the editor builds the cut from.
@@ -581,7 +582,7 @@ async function runJob(spec, port, chrome) {
   const job = { projectJson: '', fd: null, tmp: '', final: '', bytes: 0, sinkClosed: false };
   jobs.set(jobId, job);
   try {
-    const { json, name, kind = 'project', sceneListId = '' } = await loadProjectJson(spec);
+    const { json, name, kind = 'project', sceneListId = '', updates = [] } = await loadProjectJson(spec);
     job.projectJson = json;
     await fsp.mkdir(OUT_DIR, { recursive: true });
     job.final = path.join(OUT_DIR, `${safeName(opt('name', name))}${jobsIn.length > 1 ? ' ' + jobId : ''}.mp4`);
@@ -625,7 +626,7 @@ async function runJob(spec, port, chrome) {
       try { if (await ev('window.__ready ? window.__ready() : false')) break; } catch (e) { if (crashed) throw e; }
     }
     if (kind === 'scene-list') emit({ event: 'progress', job: jobId, phase: 'Building the cut from the project\'s scenes', fraction: 0 });
-    const loaded = await ev(`window.__load(${JSON.stringify(jobId)}, ${JSON.stringify(kind)}, ${JSON.stringify(sceneListId)})`);
+    const loaded = await ev(`window.__load(${JSON.stringify(jobId)}, ${JSON.stringify(kind)}, ${JSON.stringify(sceneListId)}, ${JSON.stringify(updates)})`);
     if (loaded?.__timeout) throw new Error(kind === 'scene-list' ? 'the editor did not finish building the cut within 10 minutes' : 'the editor did not open the project within 2 minutes');
     if (!loaded?.ok) throw new Error(`could not open the project: ${loaded?.error || JSON.stringify(loaded).slice(0, 200)}`);
     if (kind === 'scene-list' && !(loaded.clips > 0)) throw new Error('the project has no clips or pictures to render yet');
