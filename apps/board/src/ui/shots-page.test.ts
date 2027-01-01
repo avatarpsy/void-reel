@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const f = vi.hoisted(() => ({ shots: [] as any[], change: () => {}, wrote: [] as any[] }));
+const f = vi.hoisted(() => ({ shots: [] as any[], change: () => {}, wrote: [] as any[], steps: [] as any[] }));
 vi.mock('../shot/shots', () => ({
   readShots: () => f.shots.map(s => ({ ...s })),
   readShot: (_: unknown, id: string) => f.shots.find(s => s.id === id) ?? null,
   chooseTake: (_: unknown, id: string, take: string) => { f.wrote.push([id, { chosenTakeId: take }]); return true; },
   removeMedia: (_: unknown, id: string, media: string) => { f.wrote.push([id, { removed: media }]); return true; },
   addMedia: vi.fn(),
-  deleteShot: (_: unknown, id: string) => { f.shots = f.shots.filter(s => s.id !== id); f.wrote.push([id, 'out']); f.change(); return true; },
+  deleteShot: (_: unknown, id: string) => { const was = f.shots; f.steps.push(() => { f.shots = was; }); f.shots = f.shots.filter(s => s.id !== id); f.wrote.push([id, 'out']); f.change(); return true; },
   setShotFields: (_: unknown, id: string, patch: any) => { f.wrote.push([id, patch]); Object.assign(f.shots.find(s => s.id === id), patch); f.change(); return true; },
 }));
 vi.mock('../board/document-export', () => ({ uploadBlob: vi.fn() }));
@@ -27,7 +27,7 @@ const shot = (id: string, more = {}) => ({ id, kind: 'clip', voiceover: `words $
 const page = (readonly = false, board = 'b1') => {
   history.replaceState(null, '', `/?board=${board}`);
   document.body.innerHTML = '';
-  const store = { readonly, slots: { blockUpdated: { subscribe: (fn: () => void) => { f.change = fn; return { unsubscribe() {} }; } } } };
+  const store = { readonly, history: { undoManager: { undoStack: f.steps } }, captureSync: () => {}, undo: () => { f.steps.pop()(); f.change(); }, slots: { blockUpdated: { subscribe: (fn: () => void) => { f.change = fn; return { unsubscribe() {} }; } } } };
   const p = installShotsPage({ std: {}, store } as any, document.body);
   p.open('shot_1');
   return p;
@@ -41,7 +41,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   setModelCatalogue([model('Fast'), model('Grand', { textOnly: false })], 'Fast');
   setCreditConversion(null);
-  f.shots = [shot('shot_1'), shot('shot_2')]; f.wrote = []; f.change = () => {};
+  f.shots = [shot('shot_1'), shot('shot_2')]; f.wrote = []; f.steps.length = 0; f.change = () => {};
 });
 
 describe('the shots as one page on a phone', () => {
@@ -169,6 +169,20 @@ describe('the shots as one page on a phone', () => {
     button('Tap again to take this shot out').click();
     expect(f.wrote).toEqual([['shot_1', 'out']]);
     expect(document.querySelectorAll('.vs-shots__shot')).toHaveLength(1);
+  });
+  it('a shot taken out can be put back, until something else is changed', () => {
+    f.shots[0].takes = [take('vs_take_1')]; f.shots[1].takes = [take('vs_take_2')];
+    page(false, 'bv_p1');
+    const out = () => { button('Take this shot out').click(); button('Tap again to take this shot out').click(); };
+    out();
+    expect(document.body.textContent).toContain('Shot 1 is out.');
+    button('Put it back').click();
+    expect(document.querySelectorAll('.vs-shots__shot')).toHaveLength(2);
+    expect(document.body.textContent).toContain('Shot 1 of 2');
+    expect(document.body.textContent).not.toContain('Put it back');
+    out();
+    f.steps.push(() => {}); f.change();
+    expect(document.body.textContent).not.toContain('Put it back');
   });
   it('picks a take', () => {
     f.shots[0].takes = [take('vs_take_1'), take('z')];

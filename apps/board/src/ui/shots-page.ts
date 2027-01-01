@@ -94,6 +94,9 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
   const said = new Map<string, string>();
   /** The shot a first tap on "Take this shot out" was for. */
   let leaving = '';
+  /** The shot just taken out, and its undo step: it can be put back until something else is changed. */
+  let gone: { id: string; n: number; step: unknown } | null = null;
+  const lastStep = (): unknown => store.history.undoManager.undoStack.at(-1);
   const adding = new Set<string>();
   const ratios = new Map<string, number>();
   const waiting = new Map<HTMLTextAreaElement, ReturnType<typeof setTimeout>>();
@@ -268,8 +271,27 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
     leaving = '';
     const shots = readShots(std); const at = shots.findIndex(x => x.id === s.id);
     current = (shots[at + 1] ?? shots[at - 1])?.id ?? '';
-    deleteShot(std, s.id);
+    if (deleteShot(std, s.id)) {
+      // What they change next is a step of its own.
+      store.captureSync();
+      gone = { id: s.id, n: at + 1, step: lastStep() };
+    }
     draw();
+  }
+
+  function putBack(): void {
+    if (!gone) return;
+    const { id } = gone;
+    gone = null;
+    store.undo();
+    current = id;
+    draw();
+    stay();
+  }
+
+  function backBar() {
+    if (gone && (gone.step === undefined || lastStep() !== gone.step)) gone = null;
+    return gone ? html`<div class="vs-video-bar" role="status"><span>Shot ${gone.n} is out.</span><button type="button" @click=${putBack}>Put it back</button></div>` : nothing;
   }
 
   function shotPage(s: ShotView, i: number, at: number, count: number) {
@@ -361,6 +383,7 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
           class=${running(x) || asked.has(x.id) ? 'is-making' : ''} @click=${() => go(i)}>${pic ? html`<img src=${pic} alt="" loading="lazy" />` : nothing}<span>${i + 1}</span></button>`;
       })}</nav>` : nothing}
       <div class="vs-shots__pager" @scroll=${onSwipe}>${repeat(shots, x => x.id, (x, i) => shotPage(x, i, at, shots.length))}</div>
+      ${backBar()}
       ${video.bar()}
       ${s ? foot(s) : nothing}
       ${s ? setup(s) : nothing}
