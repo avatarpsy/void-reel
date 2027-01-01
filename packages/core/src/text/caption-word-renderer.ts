@@ -12,6 +12,7 @@
 import type { CaptionWord } from "./types";
 import type { CaptionAnimationStyle, Subtitle } from "../types/timeline";
 import { renderAnimatedCaption, type WordSegment } from "./caption-animation-renderer";
+import { drawFaded } from "./faded-text";
 
 type DrawingContext =
   | CanvasRenderingContext2D
@@ -185,7 +186,6 @@ export function renderCaptionWordHighlight(
 
     if (color !== null && (again ? seg.opacity >= 1 : seg.opacity > 0)) {
       ctx.save();
-      ctx.globalAlpha = seg.opacity;
       ctx.translate(x + w / 2, centerY + seg.offsetY);
       // A popped word grows into the gaps on both sides of it. Keep that growth
       // inside 40% of each gap so the space between words never closes, however
@@ -194,15 +194,17 @@ export function renderCaptionWordHighlight(
         seg.scale > 1 ? Math.min(seg.scale, 1 + (gap * 0.8) / Math.max(w, 1)) : seg.scale;
       if (scale !== 1) ctx.scale(scale, scale);
 
-      if (opts.strokeColor && opts.strokeWidth && opts.strokeWidth > 0) {
-        ctx.strokeStyle = opts.strokeColor;
-        ctx.lineWidth = opts.strokeWidth;
-        ctx.lineJoin = "round";
-        ctx.miterLimit = 2;
-        ctx.strokeText(seg.text, 0, 0);
-      }
-      ctx.fillStyle = color;
-      ctx.fillText(seg.text, 0, 0);
+      drawFaded(ctx, seg.opacity, ctx.shadowColor, (on) => {
+        if (opts.strokeColor && opts.strokeWidth && opts.strokeWidth > 0) {
+          on.strokeStyle = opts.strokeColor;
+          on.lineWidth = opts.strokeWidth;
+          on.lineJoin = "round";
+          on.miterLimit = 2;
+          on.strokeText(seg.text, 0, 0);
+        }
+        on.fillStyle = color;
+        on.fillText(seg.text, 0, 0);
+      });
       ctx.restore();
     }
     x += w + gap;

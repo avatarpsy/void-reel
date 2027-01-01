@@ -17,6 +17,7 @@ import { DEFAULT_TEXT_STYLE, DEFAULT_TEXT_TRANSFORM } from "./types";
 import { textAnimationEngine, type AnimatedTextState } from "./text-animation";
 import { drawTurned } from "../video/picture-draw";
 import { renderCaptionWordHighlight, wrapTextToWidth } from "./caption-word-renderer";
+import { drawFaded } from "./faded-text";
 
 export interface CreateTextClipOptions {
   id?: string;
@@ -304,7 +305,8 @@ export class TitleEngine {
       return this.measureText("", clip.style, width);
     }
     drawTurned(ctx, transform, width, height, (to, pose) =>
-      this.paintPosed(to, clip, width, height, time, { ...animatedState, opacity, transform: pose }));
+      drawFaded(to, opacity, clip.style.shadowColor, (on) =>
+        this.paintPosed(on, clip, width, height, time, { ...animatedState, transform: pose })));
     return this.measureText(visibleText, style, width);
   }
 
@@ -317,16 +319,17 @@ export class TitleEngine {
     time: number,
     animatedState: AnimatedTextState,
   ): void {
-    const { opacity, transform, style, characterStates } = animatedState;
+    const { transform, style, characterStates } = animatedState;
     let { visibleText } = animatedState;
 
     const posX = transform.position.x * width;
     const posY = transform.position.y * height;
+    // How much of the title is seen: on a sheet of its own it is all there, and the sheet fades.
+    const base = ctx.globalAlpha;
 
     ctx.translate(posX, posY);
     ctx.rotate((transform.rotation * Math.PI) / 180);
     ctx.scale(transform.scale.x, transform.scale.y);
-    ctx.globalAlpha = opacity;
     if (transform.blur) ctx.filter = `blur(${transform.blur}px)`;
 
     this.applyTextStyle(ctx, style);
@@ -402,7 +405,6 @@ export class TitleEngine {
             const charWidth = ctx.measureText(char).width;
 
             ctx.save();
-            ctx.globalAlpha = opacity * charState.opacity;
             ctx.translate(
               startX + xOffset + charState.offsetX + charWidth / 2,
               y + charState.offsetY,
@@ -412,13 +414,15 @@ export class TitleEngine {
             ctx.rotate((charState.rotation * Math.PI) / 180);
             ctx.scale(charState.scale, charState.scale);
 
-            if (style.strokeColor && style.strokeWidth) {
-              ctx.strokeStyle = style.strokeColor;
-              ctx.lineWidth = style.strokeWidth;
-              ctx.strokeText(char, 0, 0);
-            }
-            ctx.fillStyle = style.color;
-            ctx.fillText(char, 0, 0);
+            drawFaded(ctx, base * charState.opacity, style.shadowColor, (on) => {
+              if (style.strokeColor && style.strokeWidth) {
+                on.strokeStyle = style.strokeColor;
+                on.lineWidth = style.strokeWidth;
+                on.strokeText(char, 0, 0);
+              }
+              on.fillStyle = style.color;
+              on.fillText(char, 0, 0);
+            });
             ctx.restore();
 
             xOffset += charWidth;
