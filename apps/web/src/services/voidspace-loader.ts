@@ -818,17 +818,39 @@ function probeAudioDuration(blob: Blob | null): Promise<number> {
 
 /** Same probe for any media element kind (a video's metadata gives its length). */
 export async function probeMediaDuration(blob: Blob | null, kind: "audio" | "video"): Promise<number> {
-  const sec = await readFromElement(blob, kind, (el) => (el as HTMLMediaElement).duration);
+  const sec = (await readFromFile(blob))?.seconds ?? await readFromElement(blob, kind, (el) => (el as HTMLMediaElement).duration);
   return sec !== null && Number.isFinite(sec) && sec > 0 ? sec : 0;
 }
 
 /** How large a picture or a clip really is, from the file itself; nothing when it cannot be read. */
 export async function probePictureSize(blob: Blob | null, kind: "image" | "video"): Promise<{ width: number; height: number } | null> {
-  return readFromElement(blob, kind, (el) => {
+  const read = kind === "video" ? (await readFromFile(blob))?.size : null;
+  return read ?? readFromElement(blob, kind, (el) => {
     const width = el instanceof HTMLImageElement ? el.naturalWidth : (el as HTMLVideoElement).videoWidth;
     const height = el instanceof HTMLImageElement ? el.naturalHeight : (el as HTMLVideoElement).videoHeight;
     return width > 0 && height > 0 ? { width, height } : null;
   });
+}
+
+/**
+ * The file's own word, from the bytes already here. In the page a phone makes its video in, no player ever answered:
+ * every voice line cost its whole 5 s limit, one after the other, 20 s of a 12 s video's wait (iPhone, 1 Jan 2027).
+ * Null when it is no such file; what it does not know is null, and the element below is asked.
+ */
+async function readFromFile(blob: Blob | null): Promise<{ seconds: number | null; size: { width: number; height: number } | null } | null> {
+  if (!blob) return null;
+  try {
+    const { ALL_FORMATS, BlobSource, Input } = await import("mediabunny");
+    const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
+    const seconds = await input.computeDuration();
+    const track = await input.getPrimaryVideoTrack();
+    return {
+      seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : null,
+      size: track && track.displayWidth > 0 && track.displayHeight > 0 ? { width: track.displayWidth, height: track.displayHeight } : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Loads only a file's metadata into an element and reads one fact off it. Null when it does not load within 5 s. */
