@@ -5,15 +5,20 @@
  */
 import { html, nothing } from 'lit';
 
+import type { ShotCard } from '../shot/shots';
+
 /** The board's own save goes first; the answer is read from what was saved. */
 const ASK_AFTER_MS = 3500;
 
-export interface VideoChanges { bar(): unknown; changed(): void; start(): void; stop(): void }
+/** A shot taken out of the video that it still keeps whole. */
+export interface ShotOut { id: string; n: number; card: ShotCard }
+
+export interface VideoChanges { bar(): unknown; out(): ShotOut[]; changed(): void; start(): void; stop(): void }
 
 export function videoChanges(draw: () => void, saveAll: () => void): VideoChanges {
   const boardId = new URLSearchParams(location.search).get('board') ?? '';
   const projectId = boardId.startsWith('bv_') ? boardId.slice(3) : '';
-  let now: { finished?: boolean; changes?: string; note?: string; credits?: number; /** Done by the agent in the chat, not by this button alone. */ in_chat?: boolean } = {};
+  let now: { finished?: boolean; changes?: string; note?: string; credits?: number; /** Done by the agent in the chat, not by this button alone. */ in_chat?: boolean; out?: ShotOut[] } = {};
   let state: '' | 'sending' | 'sent' = '';
   let said = '';
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -38,6 +43,7 @@ export function videoChanges(draw: () => void, saveAll: () => void): VideoChange
       clearTimeout(timer);
       timer = setTimeout(ask, ASK_AFTER_MS);
     },
+    out: () => (now.finished && Array.isArray(now.out) ? now.out.filter(s => /^shot_\d+$/.test(String(s?.id)) && s.n > 0 && !!s.card) : []),
     bar() {
       if (!projectId || (!said && !(now.finished && (now.changes || now.note)))) return nothing;
       const free = !(now.credits! > 0);

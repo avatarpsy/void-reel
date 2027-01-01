@@ -21,11 +21,11 @@ import {
   priceLine, priceSize, refKindsTaken, refLimit, resolutionFor, resolveInputMode, sentMedia, takeLengthNote, takesFirstFrame,
   takesLastFrame, type CardNote, type ModelCaps, type NoteFix,
 } from '../shot/models';
-import { addMedia, chooseTake, deleteShot, readShot, readShots, removeMedia, setShotFields, type ShotView } from '../shot/shots';
+import { addMedia, chooseTake, deleteShot, putShotBack, readShot, readShots, removeMedia, setShotFields, type ShotView } from '../shot/shots';
 import { onTakeProgress, takeProgress } from '../shot/take-progress';
 import { copyBlockLink } from './copy-link';
 import { NARROW_PANE } from './focus-lock';
-import { videoChanges } from './video-changes';
+import { videoChanges, type ShotOut } from './video-changes';
 
 import type { MountedBoard } from '../blocksuite/editor';
 
@@ -289,12 +289,30 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
     stay();
   }
 
+  /** Taken out in an earlier visit: the video keeps such a shot whole, so it comes back as it was. */
+  function putBackKept(s: ShotOut): void {
+    if (!putShotBack(std, board.surfaceId, s.id, s.card)) return;
+    store.captureSync();
+    gone = null;
+    current = s.id;
+    draw();
+    stay();
+  }
+
+  /** Quiet, under "Take this shot out": most shots that are out are meant to be. */
+  function keptShots(shots: ShotView[]) {
+    if (store.readonly) return nothing;
+    return video.out().filter(s => s.id !== gone?.id && !shots.some(x => x.id === s.id))
+      .map(s => html`<button type="button" class="vs-shots__out" @click=${() => putBackKept(s)}>Put shot ${s.n} back</button>`);
+  }
+
   function backBar() {
     if (gone && (gone.step === undefined || lastStep() !== gone.step)) gone = null;
     return gone ? html`<div class="vs-video-bar" role="status"><span>Shot ${gone.n} is out.</span><button type="button" @click=${putBack}>Put it back</button></div>` : nothing;
   }
 
-  function shotPage(s: ShotView, i: number, at: number, count: number) {
+  function shotPage(s: ShotView, i: number, at: number, shots: ShotView[]) {
+    const count = shots.length;
     const graphic = s.kind === 'hyperframes';
     const caps = graphic ? null : effectiveModel(s.model);
     const theirs = madeByVideo(boardId, s);
@@ -312,6 +330,7 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
         ${store.readonly || !take ? nothing : html`<p>${takeLengthNote(take) || 'What is seen and how it moves change when the shot is made again.'}</p>`}
         ${store.readonly || theirs || !boardId.startsWith('bv_') || count < 2 ? nothing : html`<button type="button" class="vs-shots__out"
           @click=${() => takeOut(s)}>${leaving === s.id ? 'Tap again to take this shot out' : 'Take this shot out'}</button>`}
+        ${keptShots(shots)}
       </div>
     </section>`;
   }
@@ -382,7 +401,7 @@ export function installShotsPage(board: MountedBoard, container: HTMLElement): S
         return html`<button type="button" aria-label="Shot ${i + 1}" aria-current=${i === at ? 'true' : nothing}
           class=${running(x) || asked.has(x.id) ? 'is-making' : ''} @click=${() => go(i)}>${pic ? html`<img src=${pic} alt="" loading="lazy" />` : nothing}<span>${i + 1}</span></button>`;
       })}</nav>` : nothing}
-      <div class="vs-shots__pager" @scroll=${onSwipe}>${repeat(shots, x => x.id, (x, i) => shotPage(x, i, at, shots.length))}</div>
+      <div class="vs-shots__pager" @scroll=${onSwipe}>${repeat(shots, x => x.id, (x, i) => shotPage(x, i, at, shots))}</div>
       ${backBar()}
       ${video.bar()}
       ${s ? foot(s) : nothing}

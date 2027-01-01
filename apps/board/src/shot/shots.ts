@@ -490,6 +490,40 @@ export function deleteShot(std: BlockStdScope, id: string): boolean {
   return true;
 }
 
+/** What a video's shot kept of its card when it was taken out: the block's own fields. */
+export type ShotCard = Partial<Pick<ShotBlockModel['props'],
+  'title' | 'action' | 'voiceover' | 'lines' | 'camera' | 'media' | 'takes' | 'chosenTakeId' | 'voiceMode' | 'model'
+  | 'durationSec' | 'resolution' | 'aspect' | 'sceneKey' | 'inputMode'>>;
+
+const numbered = (id: string): number => Number(/^shot_(\d+)$/.exec(id)?.[1] ?? NaN);
+
+/**
+ * A video's shot, taken out in an earlier visit, comes back under its own id (`shot_<n>`): by that id the video finds
+ * the clip and voice it kept. It stands before the first shot with a higher number, as it did.
+ */
+export function putShotBack(std: BlockStdScope, surfaceId: string, id: string, card: ShotCard): boolean {
+  const n = numbered(id);
+  if (!(n > 0) || std.store.getBlock(id)) return false;
+  const order = readShots(std).map(s => s.id);
+  const at = order.findIndex(x => numbered(x) > n);
+  const b = shotBounds(order.length);
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  const list = <T,>(v: T[] | undefined): T[] => (Array.isArray(v) ? v.filter(x => !!x && typeof x === 'object') : []);
+  std.store.captureSync();
+  std.store.addBlock('voidspace:shot', {
+    id,
+    title: text(card.title), action: text(card.action), voiceover: text(card.voiceover), lines: text(card.lines),
+    camera: text(card.camera), model: text(card.model), resolution: text(card.resolution), aspect: text(card.aspect),
+    sceneKey: text(card.sceneKey), chosenTakeId: text(card.chosenTakeId),
+    voiceMode: card.voiceMode ?? '', inputMode: card.inputMode ?? '', durationSec: Number(card.durationSec) || 0,
+    media: list(card.media), takes: list(card.takes),
+    xywh: `[${b.x},${b.y},${b.w},${b.h}]`, index: std.get(GfxControllerIdentifier).layer.generateIndex(),
+  }, surfaceId);
+  order.splice(at < 0 ? order.length : at, 0, id);
+  relayoutShots(std, order, { capture: false });
+  return true;
+}
+
 export function setShotFields(
   std: BlockStdScope,
   id: string,

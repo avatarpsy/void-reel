@@ -11,7 +11,7 @@ import { makeTestBoard } from '../blocksuite/test-board';
 import { SHOT_GAP, SHOT_W, isFieldShown, trimWindow, type ShotMedia } from './model';
 import {
   addMedia, createShots, deleteShot, moveMedia, readShot, readShots,
-  normaliseShotTitles,
+  normaliseShotTitles, putShotBack,
   relayoutShots, removeMedia, setMediaRole, setShotFields, shotAtPoint, tagMedia, trimMedia,
 } from './shots';
 
@@ -62,6 +62,33 @@ describe('shots', () => {
 
     relayoutShots(board.std, [c, a, b]);
     expect(readShots(board.std).map(s => s.title)).toEqual(['C', 'A', 'B']);
+  });
+
+  /** "Put it back" after the video was updated and the page closed: no undo is left, only what the video kept. */
+  it('a shot of a video comes back under its own id, in its own place, with its clip', () => {
+    const board = makeTestBoard();
+    const take = { id: 't1', status: 'ready', url: 'https://example.test/c.mp4', src: 'https://example.test/c.mp4' };
+    for (const n of [4, 1, 2]) expect(putShotBack(board.std, board.surfaceId, `shot_${n}`, { title: `S${n}` })).toBe(true);
+    expect(putShotBack(board.std, board.surfaceId, 'shot_3', {
+      title: 'S3', voiceover: 'Cut fresh', durationSec: 4, chosenTakeId: 't1', takes: [take as never], media: [{ id: 'm1', ...media({ role: 'firstFrame' }) }],
+    })).toBe(true);
+    expect(readShots(board.std).map(s => s.id)).toEqual(['shot_1', 'shot_2', 'shot_3', 'shot_4']);
+    const back = readShot(board.std, 'shot_3')!;
+    expect(back).toMatchObject({ voiceover: 'Cut fresh', durationSec: 4, chosenTakeId: 't1' });
+    expect([back.takes[0]!.url, back.media[0]!.role]).toEqual(['https://example.test/c.mp4', 'firstFrame']);
+
+    // Out and back once more: the id is free again. One step undoes it.
+    deleteShot(board.std, 'shot_3');
+    expect(putShotBack(board.std, board.surfaceId, 'shot_3', { title: 'S3' })).toBe(true);
+    board.store.undo();
+    expect(readShots(board.std).map(s => s.id)).toEqual(['shot_1', 'shot_2', 'shot_4']);
+  });
+  it('puts back only a video shot that is not there', () => {
+    const board = makeTestBoard();
+    expect(putShotBack(board.std, board.surfaceId, 'shot_1', {})).toBe(true);
+    expect(putShotBack(board.std, board.surfaceId, 'shot_1', { title: 'twice' })).toBe(false);
+    expect(putShotBack(board.std, board.surfaceId, 'something', {})).toBe(false);
+    expect(readShots(board.std)).toHaveLength(1);
   });
 
   it('closes the gap when a shot is deleted, so shot numbers stay contiguous', () => {

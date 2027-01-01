@@ -8,6 +8,7 @@ vi.mock('../shot/shots', () => ({
   chooseTake: (_: unknown, id: string, take: string) => { f.wrote.push([id, { chosenTakeId: take }]); return true; },
   removeMedia: (_: unknown, id: string, media: string) => { f.wrote.push([id, { removed: media }]); return true; },
   addMedia: vi.fn(),
+  putShotBack: (_: unknown, _s: string, id: string, card: any) => { f.shots = [...f.shots, { ...f.shots[0], ...card, id }]; f.wrote.push([id, 'back']); f.change(); return true; },
   deleteShot: (_: unknown, id: string) => { const was = f.shots; f.steps.push(() => { f.shots = was; }); f.shots = f.shots.filter(s => s.id !== id); f.wrote.push([id, 'out']); f.change(); return true; },
   setShotFields: (_: unknown, id: string, patch: any) => { f.wrote.push([id, patch]); Object.assign(f.shots.find(s => s.id === id), patch); f.change(); return true; },
 }));
@@ -183,6 +184,19 @@ describe('the shots as one page on a phone', () => {
     out();
     f.steps.push(() => {}); f.change();
     expect(document.body.textContent).not.toContain('Put it back');
+  });
+  it('a shot taken out before the last update can still be put back, offered once', () => {
+    f.shots[0].takes = [take('vs_take_1')]; f.shots[1].takes = [take('vs_take_2')];
+    page(false, 'bv_p1');
+    const hear = (data: unknown) => window.dispatchEvent(new MessageEvent('message', { data, source: window.parent as Window }));
+    const out = [{ id: 'shot_4', n: 4, card: { voiceover: 'Come by' } }, { id: 'shot_2', n: 2, card: {} }, { id: 'x', n: 1, card: {} }];
+    hear({ type: 'voidspace:video-changes', finished: true, changes: '', out });
+    const offers = () => [...document.querySelectorAll('.vs-shots__shot:first-child .vs-shots__out')].map(b => b.textContent);
+    expect(offers()).toEqual(['Take this shot out', 'Put shot 4 back']);
+    button('Put shot 4 back').click();
+    expect(f.wrote).toEqual([['shot_4', 'back']]);
+    expect(document.body.textContent).toContain('Shot 3 of 3');
+    expect(offers()).toEqual(['Take this shot out']);
   });
   it('picks a take', () => {
     f.shots[0].takes = [take('vs_take_1'), take('z')];
