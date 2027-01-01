@@ -33,6 +33,7 @@ import { captureBoard, type ShotScope } from './screenshot';
 
 import { listDocuments, outline, readSections } from '../document/sections';
 import type { MountedBoard } from '../blocksuite/editor';
+import type { AgentTouch } from '../ui/agent-touch';
 import type { DocumentView } from '../ui/document-view';
 import type { DocumentFocus } from '../ui/document-focus';
 import { sheetCatalogue, sheetHandlers } from '../sheet/rpc';
@@ -727,6 +728,8 @@ export interface BoardRpcOptions {
    * never save and reads would be of an old copy.
    */
   refusal?: () => string | null;
+  /** Lights up what each call changes (ui/agent-touch.ts). */
+  touch?: () => AgentTouch | null;
   /**
    * The screenplay focus overlay, fetched lazily.
    *
@@ -4073,7 +4076,8 @@ export function installBoardRpc(board: MountedBoard, opts: BoardRpcOptions = {})
            * cut our undo unit in half with its own checkpoint.
            */
           try { board.std.store.captureSync(); } catch { /* never block an action over undo */ }
-          return handler(data!);
+          const seen = opts.touch?.()?.watch();
+          return Promise.resolve(handler(data!)).finally(() => seen?.(data!));
         })) as object;
       reply({
         type: `${type}-result`,

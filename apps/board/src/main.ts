@@ -64,6 +64,7 @@ import { installCanvasFocus } from './ui/canvas-focus';
 import { installHistoryKeys } from './ui/history-keys';
 import { installPen } from './ui/pen';
 import { installSpine } from './ui/spine';
+import { installAgentTouch } from './ui/agent-touch';
 import { installToasts, toast } from './ui/toast';
 import { installSaveStatus } from './ui/save-status';
 import { installViewportAnchor, installPaneShift, fitBoard, focusOnBounds } from './ui/viewport';
@@ -373,7 +374,11 @@ async function boot(): Promise<void> {
   installPostSync(board.std);
   let sheets: SheetFocus | null = null;
 
+  // Changes from the server light up on a person's own board. On a shared one they are other people's.
+  const touch = installAgentTouch(board, root, { remote: !sharedId });
+
   installBoardRpc(board, {
+    touch: () => touch,
     sheets: () => sheets,
     flushCloud: () => cloud.flush(),
     // Every agent edit waits (bounded) for its save and reports `saved`.
