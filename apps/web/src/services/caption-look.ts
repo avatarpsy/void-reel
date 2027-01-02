@@ -6,6 +6,9 @@
  *   caption_color   the avatar's own highlight colour, used when they chose none
  *   loudness        the finished file's loudness, LUFS
  *
+ * A project started from the person's own clip has no `video_route` (that is a video agreed on a card): the same three
+ * are kept in its `video_look`. Without them such a video got the old large captions, over the speaker's mouth.
+ *
  * A video saved before looks existed has no `caption_style`: it keeps the captions it was made with.
  */
 import type { Project, TextStyle } from "@openreel/core";
@@ -48,8 +51,17 @@ function olderLook(quiet: boolean, color: string, height: number): CaptionLook {
   };
 }
 
+const lookKept = (sceneList: Record<string, unknown> | null | undefined) =>
+  (sceneList?.video_route ?? sceneList?.video_look ?? {}) as Record<string, unknown>;
+
+/** The same, kept with the open project, so a caption added later looks like the rest. */
+export function captionSettingsOf(sceneList: Record<string, unknown> | null | undefined): Pick<Project["settings"], "captions"> {
+  const { caption_style, caption_color } = lookKept(sceneList);
+  return caption_style && typeof caption_style === "object" ? { captions: { caption_style, caption_color } } : {};
+}
+
 export function captionLookOf(sceneList: Record<string, unknown> | null | undefined, height: number): CaptionLook {
-  const route = (sceneList?.video_route ?? {}) as Record<string, unknown>;
+  const route = lookKept(sceneList);
   const brand = hex(route.caption_color);
   const saved = route.caption_style as Record<string, unknown> | null | undefined;
   if (!saved || typeof saved !== "object") return olderLook(route.caption_look === "quiet", brand ?? "#FFE600", height);
@@ -80,6 +92,6 @@ export function captionLookOf(sceneList: Record<string, unknown> | null | undefi
 
 /** The loudness the finished file is brought to; undefined for a video that says none (it is left as mixed). */
 export function loudnessOf(sceneList: Record<string, unknown> | null | undefined): Pick<Project["settings"], "loudness"> {
-  const v = Number((sceneList?.video_route as Record<string, unknown> | undefined)?.loudness);
+  const v = Number(lookKept(sceneList).loudness);
   return Number.isFinite(v) && v <= -10 && v >= -30 ? { loudness: v } : {};
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { captionLookOf, loudnessOf } from "./caption-look";
+import { captionLookOf, captionSettingsOf, loudnessOf } from "./caption-look";
 
 const route = (r: Record<string, unknown>) => ({ video_route: r });
 const H = 1920;
@@ -38,6 +38,18 @@ describe("a video's captions", () => {
   it("ignores values it cannot draw", () => {
     const at = captionLookOf(route({ caption_style: { look: "clean", font: "Comic Unknown", weight: 650, color: "red", size: "huge", place: "moon" } }), H);
     expect(at).toEqual(captionLookOf(route({ caption_style: { look: "clean" } }), H));
+  });
+
+  it("a video cut from the person's own clip has its look too, clear of a speaker's mouth", () => {
+    const own = { video_look: { caption_style: { look: "clean", size: "small", place: "bottom" }, caption_color: "#7FD4FF", loudness: -14 } };
+    const look = captionLookOf(own, H);
+    expect(look).toMatchObject({ id: "clean", highlight: "#7FD4FF", y: 0.82 });
+    // Two lines stay under 0.75 of the height, where a close-up face has its mouth.
+    expect(look.y - (look.style.fontSize * look.style.lineHeight) / H).toBeGreaterThan(0.75);
+    expect(loudnessOf(own)).toEqual({ loudness: -14 });
+    // Kept with the open project: a caption added by hand or by the agent is drawn the same.
+    expect(captionLookOf({ video_look: captionSettingsOf(own).captions }, H)).toEqual(look);
+    expect(captionSettingsOf(null)).toEqual({});
   });
 
   it("asks for a loudness only when the video says one a person could want", () => {

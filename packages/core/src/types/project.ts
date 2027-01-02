@@ -16,6 +16,8 @@ export interface ProjectSettings {
   readonly masterVolume?: number | null;
   /** Loudness the finished file is brought to, LUFS. Absent: left as mixed. */
   readonly loudness?: number | null;
+  /** How this video's captions look, as agreed (`caption-look.ts` in the editor reads it). Absent: the usual look. */
+  readonly captions?: Readonly<Record<string, unknown>> | null;
 }
 
 export interface Project {

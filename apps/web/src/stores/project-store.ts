@@ -3774,7 +3774,7 @@ export const useProjectStore = create<ProjectState>()(
         // Like the captions this video already has, else the look a new video gets.
         const titles = useEngineStore.getState().getTitleEngine();
         const beside = titles?.getAllTextClips().find((c) => c.trackId === captionsTrack!.id);
-        const look = captionLookOf({ video_route: { caption_style: { look: DEFAULT_CAPTION_LOOK } } }, get().project.settings?.height || 1080);
+        const look = captionLookOf({ video_look: get().project.settings?.captions ?? { caption_style: { look: DEFAULT_CAPTION_LOOK } } }, get().project.settings?.height || 1080);
         const captionStyle: Partial<TextStyle> = beside?.style ?? look.style;
 
         const created = createTextClip(

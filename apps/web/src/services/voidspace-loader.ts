@@ -919,7 +919,7 @@ async function resolveMediaUrl(rawUrl?: string | null): Promise<string | null> {
 import { rewriteToProxy } from "@openreel/core";
 
 import { isAuthedMediaUrl } from "./authed-media";
-import { captionLookOf, loudnessOf } from "./caption-look";
+import { captionLookOf, captionSettingsOf, loudnessOf } from "./caption-look";
 
 /**
  * Stamp a Firebase ID token onto same-origin authenticated media urls (the
@@ -3703,6 +3703,7 @@ export async function loadSceneListAsProject(
     sampleRate: 44100,
     channels: 2,
     ...loudnessOf(slData),
+    ...captionSettingsOf(slData),
   };
 
   const now = Date.now();
